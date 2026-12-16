@@ -1,0 +1,354 @@
+import { newUuid, preflight, type PlannedStep, type RunBlocker, type RunPlan } from "@atomy/core";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { restoreAndCapture } from "./framing-runtime.js";
+import {
+  executeAction,
+  executeAssertion,
+  settle,
+  StepFailure,
+  type CredentialPair,
+  type ExecutionContext,
+} from "./step-execution.js";
+
+/** RUN-05 outcomes. "incomplete" ran cleanly but cannot earn a pass. */
+export type RunOutcome = "passed" | "failed" | "blocked" | "cancelled" | "incomplete";
+export type StepStatus = "passed" | "failed" | "skipped" | "unexecuted" | "manual-gap";
+export type ErrorCategory = "assertion" | "capture" | "environment" | "validation" | "cancelled";
+
+export interface RunStepRecord {
+  readonly occurrence: string;
+  readonly stepId: string;
+  readonly instruction: string;
+  readonly status: StepStatus;
+  readonly expected?: string;
+  readonly observed?: string;
+  readonly reason?: string;
+  readonly errorCategory?: ErrorCategory;
+  readonly durationMs: number;
+}
+
+/** REPORT-01: the identity and events a run record carries. */
+export interface RunRecord {
+  readonly runId: string;
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly caseName: string;
+  readonly revisionId: string;
+  readonly environmentLabel: string;
+  readonly baseUrl: string;
+  readonly startedAt: string;
+  readonly durationMs: number;
+  readonly outcome: RunOutcome;
+  readonly reason: string | null;
+  readonly steps: readonly RunStepRecord[];
+}
+
+export interface RunOptions {
+  readonly credentials?: CredentialPair;
+  readonly headless?: boolean;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly startedAt?: string;
+  /** Where run evidence is written. */
+  readonly artifactsRoot?: string;
+  onProgress?(step: RunStepRecord, index: number, total: number): void;
+}
+
+/**
+ * OPS-01: neither session value may appear in an observation, an error or anything
+ * else a run record carries. They are replaced with their alias at the point the
+ * record is built, not filtered later.
+ */
+function redactor(credentials: CredentialPair | undefined): (value: string) => string {
+  if (credentials === undefined) return (value) => value;
+  const pairs: readonly { secret: string; alias: string }[] = [
+    { secret: credentials.password, alias: "{credential: qa.password}" },
+    { secret: credentials.username, alias: "{credential: qa.username}" },
+  ].filter((entry) => entry.secret !== "");
+
+  return (value) => pairs.reduce((text, pair) => text.split(pair.secret).join(pair.alias), value);
+}
+
+function redactStep(step: RunStepRecord, redact: (value: string) => string): RunStepRecord {
+  return {
+    ...step,
+    instruction: redact(step.instruction),
+    ...(step.expected === undefined ? {} : { expected: redact(step.expected) }),
+    ...(step.observed === undefined ? {} : { observed: redact(step.observed) }),
+    ...(step.reason === undefined ? {} : { reason: redact(step.reason) }),
+  };
+}
+
+function aliasesFor(credentials: CredentialPair | undefined): readonly string[] {
+  return credentials === undefined ? [] : ["qa.username", "qa.password"];
+}
+
+function blockedRecord(
+  plan: RunPlan,
+  blockers: readonly RunBlocker[],
+  startedAt: string,
+): RunRecord {
+  return {
+    runId: newUuid(),
+    caseUuid: plan.caseUuid,
+    tcid: plan.tcid,
+    caseName: plan.caseName,
+    revisionId: plan.revisionId,
+    environmentLabel: plan.environmentLabel,
+    baseUrl: plan.baseUrl,
+    startedAt,
+    durationMs: 0,
+    outcome: "blocked",
+    reason: blockers.map((blocker) => blocker.detail).join("; "),
+    // Nothing ran, so every step is unexecuted with the blocking reason.
+    steps: plan.steps.map((planned) => ({
+      occurrence: planned.occurrence,
+      stepId: planned.stepId,
+      instruction: planned.instruction,
+      status: "unexecuted" as const,
+      reason: "the run was blocked before launch",
+      durationMs: 0,
+    })),
+  };
+}
+
+function unexecuted(planned: PlannedStep, reason: string): RunStepRecord {
+  return {
+    occurrence: planned.occurrence,
+    stepId: planned.stepId,
+    instruction: planned.instruction,
+    status: "unexecuted",
+    reason,
+    durationMs: 0,
+  };
+}
+
+/**
+ * RUN-05: a full pass needs every required step to succeed and at least one
+ * behavioural check to pass. Evidence or actions alone are "incomplete", never a pass.
+ */
+export function classifyRun(
+  plan: RunPlan,
+  steps: readonly RunStepRecord[],
+): { outcome: RunOutcome; reason: string | null } {
+  if (steps.some((step) => step.errorCategory === "cancelled")) {
+    return { outcome: "cancelled", reason: "the run was cancelled" };
+  }
+
+  const failure = steps.find((step) => step.status === "failed");
+  if (failure !== undefined) {
+    return {
+      outcome: "failed",
+      reason: failure.reason ?? `${failure.stepId} failed`,
+    };
+  }
+
+  // A step that never ran — skipped or unexecuted — cannot be part of a pass.
+  const notRun = steps.find((step) => step.status === "unexecuted" || step.status === "skipped");
+  if (notRun !== undefined) {
+    return {
+      outcome: "incomplete",
+      reason: `${notRun.stepId} ${notRun.status === "skipped" ? "was skipped" : "did not run"}`,
+    };
+  }
+
+  const gaps = steps.filter((step) => step.status === "manual-gap");
+  if (gaps.length > 0) {
+    return {
+      outcome: "incomplete",
+      reason: `${gaps.length} manual ${gaps.length === 1 ? "step" : "steps"} must be performed by hand`,
+    };
+  }
+
+  if (plan.diagnostic) {
+    // EDIT-04 / RUN-05: a partial range is diagnostic, whatever its steps did.
+    return { outcome: "incomplete", reason: "this was a diagnostic range, not a full run" };
+  }
+
+  const behavioural = plan.steps.filter((planned) => planned.step.kind === "assert");
+  const passedChecks = behavioural.filter((planned) =>
+    steps.some((step) => step.stepId === planned.stepId && step.status === "passed"),
+  );
+  if (passedChecks.length === 0) {
+    return { outcome: "incomplete", reason: "no behavioural check was executed" };
+  }
+
+  return { outcome: "passed", reason: null };
+}
+
+/**
+ * RUN-03: a fresh browser context per run, serial execution, no automatic retries of
+ * state-changing actions, and a stop at the first required failure.
+ */
+export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<RunRecord> {
+  const startedAt = options.startedAt ?? new Date().toISOString();
+  const blockers = preflight(plan, { credentials: aliasesFor(options.credentials) });
+  if (blockers.length > 0) return blockedRecord(plan, blockers, startedAt);
+
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const began = Date.now();
+  const steps: RunStepRecord[] = [];
+
+  const browser = await chromium.launch({ headless: options.headless ?? true });
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const execution: ExecutionContext = {
+      page,
+      baseUrl: plan.baseUrl,
+      ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
+      timeoutMs,
+    };
+
+    let stopped: string | null = null;
+
+    for (const [index, planned] of plan.steps.entries()) {
+      if (stopped !== null) {
+        steps.push(unexecuted(planned, stopped));
+        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+        continue;
+      }
+
+      if (options.signal?.aborted === true) {
+        // Cancellation keeps completed results and marks the rest unexecuted.
+        steps.push({
+          occurrence: planned.occurrence,
+          stepId: planned.stepId,
+          instruction: planned.instruction,
+          status: "unexecuted",
+          reason: "the run was cancelled",
+          errorCategory: "cancelled",
+          durationMs: 0,
+        });
+        stopped = "the run was cancelled";
+        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+        continue;
+      }
+
+      const stepBegan = Date.now();
+
+      if (planned.step.kind === "screenshot") {
+        const checkpoint = planned.step.checkpoint;
+        if (checkpoint === undefined) {
+          steps.push({
+            occurrence: planned.occurrence,
+            stepId: planned.stepId,
+            instruction: planned.instruction,
+            status: "failed",
+            reason: "this screenshot step has no saved framing",
+            errorCategory: "validation",
+            durationMs: 0,
+          });
+          stopped = `${planned.stepId} failed, so later steps did not run`;
+          options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+          continue;
+        }
+
+        const root = options.artifactsRoot ?? join(process.cwd(), "artifacts", "runs");
+        const outcome = await restoreAndCapture(page, checkpoint, {
+          path: join(root, `${checkpoint.id}.png`),
+          echoes: [options.credentials?.username ?? "", options.credentials?.password ?? ""].filter(
+            (value) => value !== "",
+          ),
+        });
+
+        // SHOT-04: a warning never fails the checkpoint; a hard failure always does.
+        const failed = outcome.status === "failed" || outcome.status === "unavailable";
+        steps.push({
+          occurrence: planned.occurrence,
+          stepId: planned.stepId,
+          instruction: planned.instruction,
+          status: failed ? "failed" : "passed",
+          expected: `${outcome.saved} landmarks`,
+          observed: `${outcome.matched} of ${outcome.saved} in frame`,
+          ...(outcome.detail === null ? {} : { reason: outcome.detail }),
+          ...(failed ? { errorCategory: "capture" as const } : {}),
+          durationMs: Date.now() - stepBegan,
+        });
+        if (failed) stopped = `${planned.stepId} failed, so later steps did not run`;
+        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+        continue;
+      }
+
+      if (planned.step.kind === "manual") {
+        steps.push({
+          occurrence: planned.occurrence,
+          stepId: planned.stepId,
+          instruction: planned.instruction,
+          status: "manual-gap",
+          reason: "this step is performed by hand",
+          durationMs: 0,
+        });
+        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+        continue;
+      }
+
+      try {
+        if (planned.step.kind === "assert") {
+          const outcome = await executeAssertion(execution, planned.step);
+          steps.push({
+            occurrence: planned.occurrence,
+            stepId: planned.stepId,
+            instruction: planned.instruction,
+            status: "passed",
+            expected: outcome.expected,
+            observed: outcome.observed,
+            durationMs: Date.now() - stepBegan,
+          });
+        } else {
+          await executeAction(execution, planned.step);
+          steps.push({
+            occurrence: planned.occurrence,
+            stepId: planned.stepId,
+            instruction: planned.instruction,
+            status: "passed",
+            durationMs: Date.now() - stepBegan,
+          });
+        }
+      } catch (cause) {
+        const failure = cause instanceof StepFailure ? cause : null;
+        const message =
+          cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+        steps.push({
+          occurrence: planned.occurrence,
+          stepId: planned.stepId,
+          instruction: planned.instruction,
+          status: "failed",
+          ...(failure?.expected === undefined ? {} : { expected: failure.expected }),
+          ...(failure?.observed === undefined ? {} : { observed: failure.observed }),
+          reason: message,
+          // An application assertion failure is not an environment error (RUN-05).
+          errorCategory: planned.step.kind === "assert" ? "assertion" : "environment",
+          durationMs: Date.now() - stepBegan,
+        });
+        stopped = `${planned.stepId} failed, so later steps did not run`;
+      }
+
+      options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+    }
+
+    await settle(page, Math.min(timeoutMs, 2000));
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+
+  const redact = redactor(options.credentials);
+  const sanitized = steps.map((step) => redactStep(step, redact));
+  const { outcome, reason } = classifyRun(plan, sanitized);
+  return {
+    runId: newUuid(),
+    caseUuid: plan.caseUuid,
+    tcid: plan.tcid,
+    caseName: plan.caseName,
+    revisionId: plan.revisionId,
+    environmentLabel: plan.environmentLabel,
+    baseUrl: plan.baseUrl,
+    startedAt,
+    durationMs: Date.now() - began,
+    outcome,
+    reason: reason === null ? null : redact(reason),
+    steps: sanitized,
+  };
+}

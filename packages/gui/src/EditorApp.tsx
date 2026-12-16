@@ -1,0 +1,785 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type {
+  CaseDefinition,
+  FieldCandidateMessage,
+  LibraryCaseRow,
+  RecorderStep,
+  RevisionSummary,
+  RunStepMessage,
+  RunSummaryMessage,
+  ServerEvent,
+  TargetState,
+} from "@atomy/core";
+import { createDraft, definitionToDraft, draftToDefinition, freezePlan, newUuid } from "@atomy/core";
+import { connect, type Connection, type ConnectionState } from "./connection.js";
+import { useWorkspace, type RecordingMode } from "./workspace/useWorkspace.js";
+import { StepList } from "./workspace/StepList.js";
+import { PropertiesPanel } from "./workspace/PropertiesPanel.js";
+import { InstructionsPanel } from "./workspace/InstructionsPanel.js";
+import { ResultsPanel } from "./workspace/ResultsPanel.js";
+import { RecordingPanel } from "./workspace/RecordingPanel.js";
+import { LibraryPanel } from "./workspace/LibraryPanel.js";
+
+interface SessionInfo {
+  readonly editorUrl: string;
+  readonly prefillUrl: string | null;
+}
+
+const TARGET_WORDING: Record<TargetState, string> = {
+  closed: "No target open",
+  opening: "Opening the target",
+  open: "Target open",
+  failed: "The target could not be opened",
+};
+
+const MODE_WORDING: Record<RecordingMode, string> = {
+  idle: "Not recording",
+  recording: "Recording",
+  paused: "Paused",
+  stopped: "Recording finished",
+  disconnected: "Disconnected — capture paused",
+};
+
+/** Reserved for later milestones. Each one explains itself rather than going nowhere. */
+const RESERVED = [
+  { id: "library", label: "Library", note: "Saved cases arrive with local storage." },
+  { id: "blocks", label: "Blocks", note: "Reusable blocks arrive with the block library." },
+  { id: "reports", label: "Reports", note: "Run history arrives with reporting." },
+  { id: "settings", label: "Settings", note: "Profiles and retention arrive with settings." },
+] as const;
+
+type Place = "case" | (typeof RESERVED)[number]["id"];
+type Tab = "instructions" | "results";
+
+export function EditorApp({ token }: { token: string }): ReactNode {
+  const workspace = useWorkspace();
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [targetState, setTargetState] = useState<TargetState>("closed");
+  const [openUrl, setOpenUrl] = useState<string | null>(null);
+  const [detail, setDetail] = useState("");
+  const [error, setError] = useState("");
+  const [draftUrl, setDraftUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [place, setPlace] = useState<Place>("case");
+  const [recorderSteps, setRecorderSteps] = useState<readonly RecorderStep[]>([]);
+  const [gapFlagged, setGapFlagged] = useState(false);
+  const [pauseReason, setPauseReason] = useState<string | null>(null);
+  const [credentialsSet, setCredentialsSet] = useState(false);
+  const [candidates, setCandidates] = useState<readonly FieldCandidateMessage[]>([]);
+  // GUI-05: inspection is a mode of its own; Record returns from it.
+  const [inspecting, setInspecting] = useState(false);
+  const [library, setLibrary] = useState<readonly LibraryCaseRow[]>([]);
+  const [openCaseUuid, setOpenCaseUuid] = useState<string | null>(null);
+  const [openTcid, setOpenTcid] = useState<string>("");
+  const [activeRevisionId, setActiveRevisionId] = useState<string | null>(null);
+  const [history, setHistory] = useState<readonly RevisionSummary[]>([]);
+  const [draftPayload, setDraftPayload] = useState<string | null>(null);
+  const [runSteps, setRunSteps] = useState<readonly RunStepMessage[]>([]);
+  const [runSummary, setRunSummary] = useState<RunSummaryMessage | null>(null);
+  const [runHistory, setRunHistory] = useState<readonly RunSummaryMessage[]>([]);
+  const [running, setRunning] = useState(false);
+  const [runProgress, setRunProgress] = useState<{ index: number; total: number } | null>(null);
+  const [viewingPastRun, setViewingPastRun] = useState(false);
+  const [diagnostic, setDiagnostic] = useState(false);
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const [rangePreview, setRangePreview] = useState<{
+    throughStepId: string;
+    setup: readonly string[];
+    warnings: readonly string[];
+  } | null>(null);
+  const [tab, setTab] = useState<Tab>("instructions");
+  const channel = useRef<Connection | null>(null);
+  const prefilled = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(`/session?token=${encodeURIComponent(token)}`)
+      .then(async (response) => (response.ok ? ((await response.json()) as SessionInfo) : null))
+      .then((info) => {
+        if (cancelled || info === null) return;
+        setSession(info);
+        if (!prefilled.current && info.prefillUrl !== null) {
+          prefilled.current = true;
+          setDraftUrl((current) => (current === "" ? (info.prefillUrl ?? "") : current));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const { setMode } = workspace;
+  useEffect(() => {
+    const handleEvent = (event: ServerEvent): void => {
+      if (event.type === "status") {
+        setTargetState(event.target);
+        setOpenUrl(event.targetUrl);
+        setDetail(event.detail ?? "");
+        return;
+      }
+      if (event.type === "fields") {
+        setCandidates(event.candidates);
+        return;
+      }
+      if (event.type === "library") {
+        setLibrary(event.cases);
+        return;
+      }
+      if (event.type === "case-opened") {
+        setOpenCaseUuid(event.caseUuid);
+        setOpenTcid(event.tcid);
+        setActiveRevisionId(event.activeRevisionId);
+        setHistory(event.history);
+        setDraftPayload(event.draftPayload);
+        setRunHistory(event.runs);
+        if (event.reason === "opened") {
+          setRunSteps([]);
+          setRunSummary(null);
+          setViewingPastRun(false);
+        }
+        if (event.reason === "opened") {
+          const definition = event.definition as CaseDefinition | null;
+          // A case with no saved revision yet still opens as its own named draft.
+          workspace.replace(
+            definition === null ? createDraft(event.name) : definitionToDraft(definition),
+          );
+        }
+        return;
+      }
+      if (event.type === "checkpoint") {
+        const checkpoint = event.checkpoint as { id: string; caption: string };
+        setPreviewUrls((current) => ({ ...current, [checkpoint.id]: event.previewUrl }));
+        if (event.reason === "captured") {
+          workspace.add({
+            kind: "screenshot",
+            caption: checkpoint.caption,
+            checkpoint: event.checkpoint as never,
+          });
+        } else {
+          const stepId = workspace.draft.sections
+            .flatMap((section) => section.steps)
+            .find((step) => step.checkpoint?.id === checkpoint.id)?.id;
+          if (stepId !== undefined) {
+            workspace.update(stepId, { checkpoint: event.checkpoint as never });
+          }
+        }
+        return;
+      }
+      if (event.type === "run-progress") {
+        setRunning(true);
+        setViewingPastRun(false);
+        setRunProgress({ index: event.index, total: event.total });
+        setRunSteps((current) => [...current.filter((step) => step.stepId !== event.step.stepId), event.step]);
+        return;
+      }
+      if (event.type === "run-finished") {
+        setDiagnostic(event.diagnostic);
+        setRunning(false);
+        setRunProgress(null);
+        setRunSummary(event.summary);
+        setRunSteps(event.steps);
+        setViewingPastRun(false);
+        return;
+      }
+      if (event.type === "run-opened") {
+        setRunning(false);
+        setRunProgress(null);
+        setTab("results");
+        setRunSummary(event.summary);
+        setRunSteps(event.steps);
+        setViewingPastRun(true);
+        return;
+      }
+      if (event.type === "recorder") {
+        setRecorderSteps(event.steps);
+        setGapFlagged(event.gapFlagged);
+        setPauseReason(event.pauseReason);
+        setCredentialsSet(event.credentialsSet);
+        setMode(event.mode === "idle" ? "idle" : event.mode);
+      }
+    };
+    const live = connect(token, {
+      onEvent: handleEvent,
+      onState: (state) => {
+        setConnection(state);
+        // GUI-06: losing the connection pauses capture rather than dropping it.
+        if (state === "closed") setMode("disconnected");
+      },
+    });
+    channel.current = live;
+    return () => {
+      channel.current = null;
+      live.close();
+    };
+  }, [token, setMode]);
+
+  const openTarget = useCallback(async (): Promise<void> => {
+    setBusy(true);
+    setError("");
+    const result = await channel.current?.send({ type: "open-target", url: draftUrl });
+    if (result !== undefined && !result.ok) setError(result.error ?? "The target could not be opened.");
+    setBusy(false);
+  }, [draftUrl]);
+
+  const closeTarget = useCallback(async (): Promise<void> => {
+    setBusy(true);
+    setError("");
+    await channel.current?.send({ type: "close-target" });
+    setBusy(false);
+  }, []);
+
+  const goToStep = useCallback(
+    (stepId: string): void => {
+      workspace.select(stepId);
+      setTab("results");
+      window.requestAnimationFrame(() => {
+        const field =
+          document.querySelector<HTMLElement>("#step-target[aria-invalid='true']") ??
+          document.querySelector<HTMLElement>("#step-value[aria-invalid='true']") ??
+          document.querySelector<HTMLElement>("#step-target") ??
+          document.querySelector<HTMLElement>("#step-description");
+        field?.focus();
+      });
+    },
+    [workspace],
+  );
+
+  const send = useCallback(async (body: Parameters<NonNullable<typeof channel.current>["send"]>[0]) => {
+    setBusy(true);
+    setError("");
+    const result = await channel.current?.send(body);
+    if (result !== undefined && !result.ok) setError(result.error ?? "That command did not succeed.");
+    setBusy(false);
+    return result;
+  }, []);
+
+  const connected = connection === "open";
+
+  useEffect(() => {
+    if (!connected) return;
+    if (place !== "library") return;
+    void send({ type: "list-cases" });
+  }, [connected, place, send]);
+  const recordable = connected && targetState === "open";
+  const mode = workspace.mode;
+
+  return (
+    <div className="editor">
+      <header className="editor-header">
+        <h1>Atomy</h1>
+        <p className="muted" id="editor-url">
+          Editor at <code>{session?.editorUrl ?? "…"}</code>
+        </p>
+        <p className="muted" id="connection-state">
+          {connected ? "Connected" : connection === "connecting" ? "Connecting" : "Disconnected"}
+        </p>
+        <p id="recording-mode" className={mode === "recording" && !inspecting ? "status-recording" : "muted"}>
+          {inspecting ? "Inspecting" : MODE_WORDING[mode]}
+        </p>
+        {workspace.draft.dirty && (
+          <p className="muted" id="unsaved-state">
+            Unsaved changes
+          </p>
+        )}
+        {error !== "" && (
+          <p className="error" role="alert" id="editor-error">
+            {error}
+          </p>
+        )}
+      </header>
+
+      <div className="editor-main">
+        <nav className="rail" aria-label="Workspace">
+          <button
+            type="button"
+            className={`rail-item${place === "case" ? " current" : ""}`}
+            aria-current={place === "case" ? "page" : undefined}
+            onClick={() => setPlace("case")}
+          >
+            Case
+          </button>
+          {RESERVED.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`rail-item${place === item.id ? " current" : ""}`}
+              aria-current={place === item.id ? "page" : undefined}
+              onClick={() => setPlace(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <main className="editor-body">
+          {place !== "case" ? (
+            place === "library" ? (
+              <LibraryPanel
+                cases={library}
+                openCaseUuid={openCaseUuid}
+                history={history}
+                runs={runHistory}
+                busy={busy}
+                onOpenRun={(runId) => {
+                  void send({ type: "open-run", runId }).then(() => setPlace("case"));
+                }}
+                onSearch={(query, includeArchived) =>
+                  void send({ type: "list-cases", query, includeArchived })
+                }
+                onCreate={(tcid, name) => void send({ type: "create-case", tcid, name })}
+                onOpen={(caseUuid) => {
+                  void send({ type: "open-case", caseUuid }).then(() => setPlace("case"));
+                }}
+                onArchive={(caseUuid, archived) => void send({ type: "archive-case", caseUuid, archived })}
+                onDuplicate={(caseUuid, tcid) => {
+                  const source = library.find((row) => row.uuid === caseUuid);
+                  void send({
+                    type: "duplicate-case",
+                    caseUuid,
+                    tcid,
+                    name: `${source?.name ?? tcid} (copy)`,
+                  });
+                }}
+                onRestore={(revisionId) => {
+                  if (openCaseUuid !== null) void send({ type: "restore-revision", caseUuid: openCaseUuid, revisionId });
+                }}
+              />
+            ) : (
+            <section className="panel" aria-labelledby="reserved-heading">
+              <h2 id="reserved-heading">{RESERVED.find((item) => item.id === place)?.label}</h2>
+              <p className="muted" id="reserved-note">
+                {RESERVED.find((item) => item.id === place)?.note}
+              </p>
+              <div className="actions">
+                <button type="button" onClick={() => setPlace("case")}>
+                  Back to the case
+                </button>
+              </div>
+            </section>
+            )
+          ) : (
+            <>
+              <section className="panel" aria-labelledby="target-setup-heading">
+                <div className="panel-head">
+                  <h2 id="target-setup-heading">Target</h2>
+                  <span
+                    id="target-state"
+                    className={targetState === "open" ? "status-open" : "muted"}
+                  >
+                    {TARGET_WORDING[targetState]}
+                  </span>
+                </div>
+                <p className="muted">
+                  Atomy opens this destination in a separate browser window. Opening it does not
+                  start recording.
+                </p>
+
+                <div className="field">
+                  <label htmlFor="target-url">Target URL</label>
+                  <input
+                    id="target-url"
+                    name="target_url"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={draftUrl}
+                    placeholder="http://127.0.0.1:8751/login"
+                    onChange={(event) => setDraftUrl(event.target.value)}
+                  />
+                </div>
+
+                <div className="actions">
+                  <button id="open-target" type="button" disabled={busy || !connected} onClick={() => void openTarget()}>
+                    Open target
+                  </button>
+                  <button
+                    id="close-target"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || !connected || targetState !== "open"}
+                    onClick={() => void closeTarget()}
+                  >
+                    Close target
+                  </button>
+                </div>
+
+                {openUrl !== null && targetState === "open" && (
+                  <p className="muted" id="target-open-url">
+                    Showing <code>{openUrl}</code>
+                  </p>
+                )}
+                {detail !== "" && (
+                  <p className="muted" id="target-detail">
+                    {detail}
+                  </p>
+                )}
+              </section>
+
+              <section className="panel" aria-labelledby="case-heading">
+                <div className="panel-head">
+                  <h2 id="case-heading">Case</h2>
+                </div>
+                {openCaseUuid !== null && (
+                  <p className="muted" id="open-case-id">
+                    {openTcid}
+                    {activeRevisionId === null ? " (unsaved)" : ` (v${history.at(-1)?.number ?? 1})`}
+                  </p>
+                )}
+                {draftPayload !== null && (
+                  <div className="panel-notice" role="alert" id="draft-recovery">
+                    <p>A recovered draft of this case is waiting. Recover it or discard it.</p>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        id="recover-draft"
+                        onClick={() => {
+                          const recovered = JSON.parse(draftPayload) as Parameters<
+                            typeof workspace.replace
+                          >[0];
+                          workspace.replace({ ...recovered, dirty: true });
+                          setDraftPayload(null);
+                        }}
+                      >
+                        Recover draft
+                      </button>
+                      <button
+                        type="button"
+                        id="discard-draft"
+                        className="secondary"
+                        onClick={() => {
+                          if (openCaseUuid !== null) void send({ type: "discard-draft", caseUuid: openCaseUuid });
+                          setDraftPayload(null);
+                        }}
+                      >
+                        Discard draft
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="field">
+                  <label htmlFor="case-title">Case title</label>
+                  <input
+                    id="case-title"
+                    type="text"
+                    value={workspace.draft.title}
+                    onChange={(event) => workspace.setTitle(event.target.value)}
+                  />
+                </div>
+                <div className="actions">
+                  <button
+                    id="save-case"
+                    type="button"
+                    disabled={busy || openCaseUuid === null}
+                    onClick={() => {
+                      if (openCaseUuid === null) return;
+                      void send({
+                        type: "save-case",
+                        caseUuid: openCaseUuid,
+                        definition: draftToDefinition(workspace.draft, {
+                          uuid: openCaseUuid,
+                          id: openTcid,
+                          revisionId: newUuid(),
+                        }),
+                        expectedActiveRevisionId: activeRevisionId,
+                      }).then((result) => {
+                        if (result?.ok === true) workspace.markSaved();
+                      });
+                    }}
+                  >
+                    Save
+                  </button>
+                  <button
+                    id="autosave"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || openCaseUuid === null}
+                    onClick={() => {
+                      if (openCaseUuid === null) return;
+                      void send({
+                        type: "save-draft",
+                        caseUuid: openCaseUuid,
+                        payload: JSON.stringify(workspace.draft),
+                        baseRevisionId: activeRevisionId,
+                      });
+                    }}
+                  >
+                    Autosave draft
+                  </button>
+                  <button
+                    id="run-case"
+                    type="button"
+                    disabled={busy || running || openCaseUuid === null || targetState !== "open"}
+                    onClick={() => {
+                      if (openCaseUuid === null) return;
+                      setRunSteps([]);
+                      setRunSummary(null);
+                      setRunning(true);
+                      setTab("results");
+                      void send({ type: "run-case", caseUuid: openCaseUuid }).then(() =>
+                        setRunning(false),
+                      );
+                    }}
+                  >
+                    Run
+                  </button>
+                  <button
+                    id="cancel-run"
+                    type="button"
+                    className="secondary"
+                    disabled={!running}
+                    onClick={() => void send({ type: "cancel-run" })}
+                  >
+                    Cancel run
+                  </button>
+                  <button
+                    id="record"
+                    type="button"
+                    disabled={busy || !recordable || (mode === "recording" && !inspecting)}
+                    onClick={() => {
+                      setInspecting(false);
+                      void send({ type: mode === "paused" ? "resume-recording" : "start-recording" });
+                    }}
+                  >
+                    {mode === "paused" ? "Resume" : "Record"}
+                  </button>
+                  <button
+                    id="pause"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || mode !== "recording"}
+                    onClick={() => void send({ type: "pause-recording" })}
+                  >
+                    Pause
+                  </button>
+                  <button
+                    id="finish"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || (mode !== "recording" && mode !== "paused")}
+                    onClick={() => void send({ type: "finish-recording" })}
+                  >
+                    Finish
+                  </button>
+                  <button
+                    id="screenshot"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || targetState !== "open"}
+                    onClick={() => void send({ type: "capture-checkpoint" })}
+                  >
+                    Screenshot
+                  </button>
+                  <button
+                    id="inspect"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || targetState !== "open" || inspecting}
+                    onClick={() => {
+                      setInspecting(true);
+                      void send({ type: "inspect" });
+                    }}
+                  >
+                    Inspect
+                  </button>
+                </div>
+              </section>
+
+              <RecordingPanel
+                mode={mode === "disconnected" ? "paused" : mode}
+                steps={recorderSteps}
+                gapFlagged={gapFlagged}
+                pauseReason={pauseReason}
+                credentialsSet={credentialsSet}
+                candidates={candidates}
+                targetOrigin={openUrl === null ? null : new URL(openUrl).origin}
+                busy={busy}
+                onSetCredentials={(username, password) =>
+                  void send({ type: "set-credentials", username, password })
+                }
+                onClearCredentials={() => {
+                  setCandidates([]);
+                  void send({ type: "clear-credentials" });
+                }}
+                onDiscoverFields={() => void send({ type: "discover-fields" })}
+                onFill={(mappings) => void send({ type: "fill-fields", mappings })}
+                onApplyEdits={(edits) => {
+                  void send({ type: "apply-field-edits", edits }).then((result) => {
+                    // Only refresh on success: a chained command would clear the error.
+                    if (result?.ok === true) void send({ type: "discover-fields" });
+                  });
+                }}
+                onInsert={() => {
+                  for (const step of recorderSteps) {
+                    // A screenshot step is already in the draft, added when it was
+                    // captured, and a gap is a manual step — neither is an action.
+                    if (step.kind === "screenshot") continue;
+                    if (step.kind === "manual") {
+                      workspace.add({
+                        kind: "manual",
+                        ...(step.value === undefined ? {} : { description: step.value }),
+                      });
+                      continue;
+                    }
+                    const target = {
+                      ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
+                      ...(step.targetName === undefined ? {} : { name: step.targetName }),
+                      ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
+                    };
+                    workspace.add({
+                      kind: "action",
+                      ...(step.action === undefined ? {} : { action: step.action as never }),
+                      ...(Object.keys(target).length === 0 ? {} : { target }),
+                      ...(step.value === undefined ? {} : { value: step.value }),
+                      ...(step.unresolved === true ? { unresolved: true } : {}),
+                    });
+                  }
+                  setRecorderSteps([]);
+                }}
+                onDiscard={() => {
+                  setRecorderSteps([]);
+                  void send({ type: "cancel-recording" });
+                }}
+              />
+
+              <div className="workspace-columns">
+                <StepList
+                  workspace={workspace}
+                  canRun={openCaseUuid !== null && targetState === "open" && !running}
+                  onRunToHere={(stepId) => {
+                    const plan = freezePlan(
+                      draftToDefinition(workspace.draft, {
+                        uuid: openCaseUuid ?? workspace.draft.uuid,
+                        id: openTcid,
+                        revisionId: activeRevisionId ?? newUuid(),
+                      }),
+                      { baseUrl: openUrl ?? "http://127.0.0.1", range: { throughStepId: stepId } },
+                    );
+                    setRangePreview({
+                      throughStepId: stepId,
+                      setup: plan.setupStepIds.map(
+                        (id) => plan.steps.find((planned) => planned.stepId === id)?.instruction ?? id,
+                      ),
+                      warnings: plan.repeatedSubmissions.map((entry) => entry.instruction),
+                    });
+                  }}
+                />
+                <PropertiesPanel
+                  workspace={workspace}
+                  previewUrls={previewUrls}
+                  token={token}
+                  onRecapture={(checkpoint) =>
+                    void send({ type: "recapture-checkpoint", checkpoint })
+                  }
+                />
+              </div>
+
+              {rangePreview !== null && (
+                <section className="panel" aria-labelledby="range-heading">
+                  <div className="panel-head">
+                    <h2 id="range-heading">Run to {rangePreview.throughStepId}</h2>
+                  </div>
+                  <p className="muted" id="range-note">
+                    A partial range is diagnostic. It cannot earn a full pass.
+                  </p>
+                  {rangePreview.warnings.length > 0 && (
+                    <p className="error" role="alert" id="range-warning">
+                      {`This range repeats ${rangePreview.warnings.length} submission${rangePreview.warnings.length === 1 ? "" : "s"}: ${rangePreview.warnings.join("; ")}`}
+                    </p>
+                  )}
+                  <ol className="recorded-list" aria-label="Setup that will run first">
+                    {rangePreview.setup.map((instruction, index) => (
+                      <li key={`${instruction}-${index}`}>{instruction}</li>
+                    ))}
+                  </ol>
+                  <div className="actions">
+                    <button
+                      id="run-range"
+                      type="button"
+                      disabled={busy || running || openCaseUuid === null}
+                      onClick={() => {
+                        if (openCaseUuid === null) return;
+                        const stepId = rangePreview.throughStepId;
+                        setRangePreview(null);
+                        setRunSteps([]);
+                        setRunSummary(null);
+                        setRunning(true);
+                        setTab("results");
+                        void send({ type: "run-case", caseUuid: openCaseUuid, throughStepId: stepId }).then(
+                          () => setRunning(false),
+                        );
+                      }}
+                    >
+                      Run this range
+                    </button>
+                    <button
+                      id="cancel-range"
+                      type="button"
+                      className="secondary"
+                      onClick={() => setRangePreview(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              <section className="panel" aria-labelledby="views-heading">
+                <div className="panel-head">
+                  <h2 id="views-heading">Preview</h2>
+                </div>
+                <div className="tabs" role="tablist" aria-label="Preview">
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-instructions"
+                    aria-selected={tab === "instructions"}
+                    aria-controls="panel-instructions"
+                    className={`tab${tab === "instructions" ? " current" : ""}`}
+                    onClick={() => setTab("instructions")}
+                  >
+                    Instructions
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-results"
+                    aria-selected={tab === "results"}
+                    aria-controls="panel-results"
+                    className={`tab${tab === "results" ? " current" : ""}`}
+                    onClick={() => setTab("results")}
+                  >
+                    Results
+                  </button>
+                </div>
+                <div
+                  role="tabpanel"
+                  id={tab === "instructions" ? "panel-instructions" : "panel-results"}
+                  aria-labelledby={tab === "instructions" ? "tab-instructions" : "tab-results"}
+                  className="tabpanel"
+                >
+                  {tab === "instructions" ? (
+                    <InstructionsPanel workspace={workspace} />
+                  ) : (
+                    <ResultsPanel
+                      workspace={workspace}
+                      onGoToStep={goToStep}
+                      run={{
+                        summary: runSummary,
+                        steps: runSteps,
+                        running,
+                        progress: runProgress,
+                        readOnly: viewingPastRun,
+                        diagnostic,
+                      }}
+                    />
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

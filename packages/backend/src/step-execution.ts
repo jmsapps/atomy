@@ -1,0 +1,384 @@
+import {
+  applyTextOptions,
+  isCredentialTarget,
+  isPageProperty,
+  textOptions,
+  validateAssertion,
+  type AssertProperty,
+} from "@atomy/core";
+import type { Step, StepTarget } from "@atomy/core";
+import type { Locator, Page } from "playwright";
+
+export interface CredentialPair {
+  readonly username: string;
+  readonly password: string;
+}
+
+const CREDENTIAL_PATTERN = /^\{credential:\s*(qa\.username|qa\.password)\}$/;
+
+export class StepFailure extends Error {
+  readonly expected: string | undefined;
+  readonly observed: string | undefined;
+
+  constructor(message: string, expected?: string, observed?: string) {
+    super(message);
+    this.name = "StepFailure";
+    this.expected = expected;
+    this.observed = observed;
+  }
+}
+
+/** REC-02: resolve by role and accessible name, label or scoped text — never by position. */
+export function locatorFor(page: Page, target: StepTarget | undefined, scope?: StepTarget): Locator {
+  if (target === undefined) throw new StepFailure("the step has no target");
+
+  // A scope narrows an otherwise ambiguous target to one containing region.
+  const root: Page | Locator =
+    scope?.name === undefined || scope.name === ""
+      ? page
+      : page.getByRole((scope.role ?? "group") as never, { name: scope.name, exact: true });
+
+  if (target.role !== undefined && target.name !== undefined) {
+    return root.getByRole(target.role as never, { name: target.name, exact: true });
+  }
+  if (target.label !== undefined) return root.getByLabel(target.label, { exact: true });
+  if (target.name !== undefined) return root.getByText(target.name, { exact: true });
+  throw new StepFailure("the step's target cannot be resolved");
+}
+
+/** FORM-05: credential values exist only in memory, resolved at execution. */
+export function resolveValue(value: string | undefined, credentials: CredentialPair | undefined): string {
+  if (value === undefined) return "";
+  const match = CREDENTIAL_PATTERN.exec(value);
+  if (match === null) return value;
+  if (credentials === undefined) throw new StepFailure(`${value} is required but no credentials are set`);
+  return match[1] === "qa.username" ? credentials.username : credentials.password;
+}
+
+export function isCredentialReference(value: string | undefined): boolean {
+  return value !== undefined && CREDENTIAL_PATTERN.test(value);
+}
+
+export const ALLOWED_ACTIONS = new Set([
+  "goto",
+  "fill",
+  "click",
+  "select",
+  "check",
+  "uncheck",
+  "press",
+  "scrollUntil",
+]);
+
+export interface ExecutionContext {
+  readonly page: Page;
+  readonly baseUrl: string;
+  readonly credentials?: CredentialPair;
+  readonly timeoutMs: number;
+}
+
+/** RUN-01: an allowlisted handler per operation. No definition ever supplies code. */
+export async function executeAction(context: ExecutionContext, step: Step): Promise<void> {
+  const page = context.page;
+  const timeout = context.timeoutMs;
+  const action = step.action ?? "";
+  if (!ALLOWED_ACTIONS.has(action)) throw new StepFailure(`${action} is not a runnable action`);
+
+  switch (action) {
+    case "goto": {
+      const value = resolveValue(step.value, context.credentials);
+      await page.goto(new URL(value, context.baseUrl).toString(), {
+        timeout,
+        waitUntil: "domcontentloaded",
+      });
+      return;
+    }
+    case "fill": {
+      // FORM-05 / AT-21: a credential is applied only on the plan's own origin.
+      if (isCredentialReference(step.value)) {
+        const planned = new URL(context.baseUrl).origin;
+        const current = new URL(page.url()).origin;
+        if (current !== planned) {
+          throw new StepFailure(
+            `refusing to fill a credential on ${current}; this case runs against ${planned}`,
+          );
+        }
+      }
+      await locatorFor(page, step.target, step.scope).fill(resolveValue(step.value, context.credentials), { timeout });
+      return;
+    }
+    case "click":
+      await locatorFor(page, step.target, step.scope).click({ timeout });
+      return;
+    case "select":
+      await locatorFor(page, step.target, step.scope).selectOption(resolveValue(step.value, context.credentials), {
+        timeout,
+      });
+      return;
+    case "check":
+      await locatorFor(page, step.target, step.scope).check({ timeout });
+      return;
+    case "uncheck":
+      await locatorFor(page, step.target, step.scope).uncheck({ timeout });
+      return;
+    case "press":
+      await page.keyboard.press(step.value ?? "Enter");
+      return;
+
+    case "scrollUntil": {
+      // REC-01: a deliberate scroll has a target and a stop condition, and is bounded.
+      const locator = locatorFor(page, step.target, step.scope);
+      const deadline = Date.now() + timeout;
+      for (let attempt = 0; ; attempt += 1) {
+        if ((await locator.count()) > 0 && (await locator.first().isVisible())) {
+          await locator.first().scrollIntoViewIfNeeded({ timeout });
+          return;
+        }
+        if (Date.now() >= deadline) {
+          throw new StepFailure(
+            `scrolled ${attempt} times without reaching ${step.target?.name ?? step.target?.label ?? "the target"}`,
+          );
+        }
+        await page.mouse.wheel(0, 400);
+        await page.waitForTimeout(100);
+      }
+    }
+    default:
+      throw new StepFailure(`${action} has no handler`);
+  }
+}
+
+export interface AssertionOutcome {
+  readonly expected: string;
+  readonly observed: string;
+  readonly elapsedMs: number;
+}
+
+interface Reading {
+  readonly observed: string;
+  readonly satisfied: boolean;
+}
+
+async function readVisibility(locator: Locator, operator: string): Promise<Reading> {
+  const count = await locator.count();
+  if (count === 0) {
+    // ASSERT-02: a missing element satisfies hidden or detached when chosen.
+    return { observed: "detached", satisfied: operator === "hidden" || operator === "detached" };
+  }
+  const visible = await locator.first().isVisible();
+  const observed = visible ? "visible" : "hidden";
+  return {
+    observed,
+    satisfied:
+      operator === "visible"
+        ? visible
+        : operator === "hidden"
+          ? !visible
+          : operator === "attached"
+            ? true
+            : false,
+  };
+}
+
+async function readText(locator: Locator, step: Step): Promise<Reading> {
+  if ((await locator.count()) === 0) return { observed: "no matching element", satisfied: false };
+  const raw = (await locator.first().textContent()) ?? "";
+  const options = textOptions(step);
+  const observed = applyTextOptions(raw, options);
+  const expected = applyTextOptions(step.expected ?? "", options);
+
+  switch (step.operator) {
+    case "equals":
+      return { observed: raw.trim(), satisfied: observed === expected };
+    case "contains":
+      return { observed: raw.trim(), satisfied: observed.includes(expected) };
+    case "matches":
+      return {
+        observed: raw.trim(),
+        satisfied: new RegExp(step.expected ?? "", options.caseSensitive ? "" : "i").test(raw),
+      };
+    default:
+      return { observed: raw.trim(), satisfied: false };
+  }
+}
+
+async function readValue(locator: Locator, step: Step): Promise<Reading> {
+  if ((await locator.count()) === 0) return { observed: "no matching element", satisfied: false };
+  const raw = await locator.first().inputValue();
+  const credential = isCredentialTarget(step);
+  // ASSERT-01: a credential control reports only whether it holds anything.
+  const observed = credential ? (raw === "" ? "empty" : "nonempty") : raw;
+
+  switch (step.operator) {
+    case "empty":
+      return { observed: credential ? observed : raw, satisfied: raw === "" };
+    case "nonempty":
+      return { observed: credential ? observed : raw, satisfied: raw !== "" };
+    case "equals":
+      return { observed: raw, satisfied: raw === (step.expected ?? "") };
+    default:
+      return { observed, satisfied: false };
+  }
+}
+
+async function readState(locator: Locator, operator: string): Promise<Reading> {
+  if ((await locator.count()) === 0) return { observed: "no matching element", satisfied: false };
+  const first = locator.first();
+  if (operator === "enabled" || operator === "disabled") {
+    const enabled = await first.isEnabled();
+    return { observed: enabled ? "enabled" : "disabled", satisfied: enabled === (operator === "enabled") };
+  }
+  const checked = await first.isChecked();
+  return { observed: checked ? "ticked" : "not ticked", satisfied: checked === (operator === "checked") };
+}
+
+async function readCount(locator: Locator, step: Step): Promise<Reading> {
+  const count = await locator.count();
+  const expected = Number(step.expected ?? "0");
+  const satisfied =
+    step.operator === "equals"
+      ? count === expected
+      : step.operator === "greaterThan"
+        ? count > expected
+        : step.operator === "lessThan"
+          ? count < expected
+          : false;
+  return { observed: String(count), satisfied };
+}
+
+function readUrl(page: Page, step: Step): Reading {
+  const url = page.url();
+  switch (step.operator) {
+    case "equals":
+      return { observed: url, satisfied: url === (step.expected ?? "") };
+    case "contains":
+      return { observed: url, satisfied: url.includes(step.expected ?? "") };
+    case "matches":
+      return { observed: url, satisfied: new RegExp(step.expected ?? "").test(url) };
+    default:
+      return { observed: url, satisfied: false };
+  }
+}
+
+async function readGeometry(locator: Locator, page: Page, step: Step): Promise<Reading> {
+  if ((await locator.count()) === 0) return { observed: "no matching element", satisfied: false };
+  const box = await locator.first().boundingBox();
+  if (box === null) return { observed: "not rendered", satisfied: false };
+
+  if (step.operator === "inViewport") {
+    const viewport = page.viewportSize();
+    const inside =
+      viewport !== null &&
+      box.y >= 0 &&
+      box.x >= 0 &&
+      box.y + box.height <= viewport.height &&
+      box.x + box.width <= viewport.width;
+    return { observed: inside ? "in the viewport" : "outside the viewport", satisfied: inside };
+  }
+
+  // above/below compare against a second target named in the expected value.
+  const other = page.getByRole("heading", { name: step.expected ?? "", exact: true });
+  const otherBox = (await other.count()) === 0 ? null : await other.first().boundingBox();
+  if (otherBox === null) {
+    return { observed: `no element named “${step.expected ?? ""}”`, satisfied: false };
+  }
+  const relation = box.y + box.height <= otherBox.y ? "above" : box.y >= otherBox.y + otherBox.height ? "below" : "overlapping";
+  return { observed: relation, satisfied: relation === step.operator };
+}
+
+async function read(context: ExecutionContext, step: Step): Promise<Reading> {
+  const property = (step.property ?? "visibility") as AssertProperty;
+  if (isPageProperty(property)) return readUrl(context.page, step);
+
+  const locator = locatorFor(context.page, step.target, step.scope);
+  switch (property) {
+    case "visibility":
+      return await readVisibility(locator, step.operator ?? "");
+    case "text":
+      return await readText(locator, step);
+    case "value":
+      return await readValue(locator, step);
+    case "state":
+      return await readState(locator, step.operator ?? "");
+    case "count":
+      return await readCount(locator, step);
+    case "geometry":
+      return await readGeometry(locator, context.page, step);
+    default:
+      return { observed: "", satisfied: false };
+  }
+}
+
+function expectationOf(step: Step): string {
+  const property = (step.property ?? "visibility") as AssertProperty;
+  switch (step.operator) {
+    case "equals":
+      return property === "count" ? `${step.expected ?? ""} matches` : (step.expected ?? "");
+    case "contains":
+      return `text containing “${step.expected ?? ""}”`;
+    case "matches":
+      return `text matching /${step.expected ?? ""}/`;
+    case "greaterThan":
+      return `more than ${step.expected ?? ""} matches`;
+    case "lessThan":
+      return `fewer than ${step.expected ?? ""} matches`;
+    case "checked":
+      return "ticked";
+    case "unchecked":
+      return "not ticked";
+    case "above":
+    case "below":
+      return `${step.operator} “${step.expected ?? ""}”`;
+    default:
+      return step.operator ?? "";
+  }
+}
+
+/**
+ * ASSERT-02: retry until satisfied or timed out, then report expected, last observed
+ * and elapsed time. An invalid selector is always an error, never a pass.
+ */
+export async function executeAssertion(
+  context: ExecutionContext,
+  step: Step,
+): Promise<AssertionOutcome> {
+  // An incompatible operator or an unusable pattern is an error, never a pass.
+  const problems = validateAssertion(step);
+  if (problems.length > 0) throw new StepFailure(problems[0]!.message);
+
+  const expected = expectationOf(step);
+  const budget = step.timeoutMs ?? context.timeoutMs;
+  const began = Date.now();
+  const deadline = began + budget;
+  let observed = "not observed";
+
+  for (;;) {
+    const reading = await read(context, step);
+    observed = reading.observed;
+    if (reading.satisfied) return { expected, observed, elapsedMs: Date.now() - began };
+    if (Date.now() >= deadline) {
+      throw new StepFailure(`expected ${expected}, observed ${observed}`, expected, observed);
+    }
+    await context.page.waitForTimeout(100);
+  }
+}
+
+/**
+ * A target can navigate after the last step. Give the page a bounded chance to settle
+ * without assuming any particular framework.
+ */
+export async function settle(page: Page, budgetMs: number): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  let url = page.url();
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(100);
+    const current = page.url();
+    if (current !== url) {
+      url = current;
+      stableSince = Date.now();
+      continue;
+    }
+    if (Date.now() - stableSince >= 600) return;
+  }
+}

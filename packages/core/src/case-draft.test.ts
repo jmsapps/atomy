@@ -1,0 +1,237 @@
+import { describe, expect, it } from "vitest";
+import {
+  allSteps,
+  createDraft,
+  draftErrors,
+  duplicateStep,
+  findStep,
+  generatedInstruction,
+  insertStep,
+  instructionFor,
+  moveStep,
+  removeStep,
+  updateStep,
+  validateStep,
+  type CaseDraft,
+} from "./case-draft.js";
+
+function withThreeSteps(): CaseDraft {
+  let draft = createDraft("Login");
+  draft = insertStep(draft, "steps", { kind: "action", action: "goto", value: "/login" }).draft;
+  draft = insertStep(draft, "steps", {
+    kind: "action",
+    action: "fill",
+    target: { label: "Email" },
+    value: "qa@example.test",
+  }).draft;
+  draft = insertStep(draft, "steps", {
+    kind: "assert",
+    target: { role: "heading", name: "Dashboard" },
+    property: "visibility",
+    operator: "visible",
+  }).draft;
+  return draft;
+}
+
+describe("case draft", () => {
+  it("starts empty and not dirty", () => {
+    const draft = createDraft();
+    expect(allSteps(draft)).toEqual([]);
+    expect(draft.selectedStepId).toBeNull();
+    expect(draft.dirty).toBe(false);
+  });
+
+  it("gives every step a stable unique id and selects the new one", () => {
+    const draft = withThreeSteps();
+    const ids = allSteps(draft).map((step) => step.id);
+    expect(new Set(ids).size).toBe(3);
+    expect(draft.selectedStepId).toBe(ids[2]);
+  });
+
+  it("disambiguates ids when two steps would collide", () => {
+    let draft = createDraft();
+    draft = insertStep(draft, "steps", { kind: "action", action: "click", target: { name: "Save" } }).draft;
+    draft = insertStep(draft, "steps", { kind: "action", action: "click", target: { name: "Save" } }).draft;
+    const ids = allSteps(draft).map((step) => step.id);
+    expect(ids).toEqual(["click-save", "click-save-2"]);
+  });
+
+  it("inserts at an explicit insertion point", () => {
+    let draft = withThreeSteps();
+    const before = allSteps(draft).map((step) => step.id);
+    draft = insertStep(draft, "steps", { kind: "manual", description: "Wait for the email." }, 1).draft;
+    const after = allSteps(draft).map((step) => step.id);
+    expect(after[1]).toBe("manual-step");
+    expect([after[0], after[2], after[3]]).toEqual(before);
+  });
+
+  it("keeps a step's identity across edits and moves", () => {
+    let draft = withThreeSteps();
+    const target = allSteps(draft)[1]!;
+    draft = updateStep(draft, target.id, { value: "someone@example.test" });
+    draft = moveStep(draft, target.id, -1);
+    const moved = findStep(draft, target.id);
+    expect(moved?.id).toBe(target.id);
+    expect(moved?.value).toBe("someone@example.test");
+    expect(allSteps(draft)[0]?.id).toBe(target.id);
+  });
+
+  it("refuses to let an edit change a step id", () => {
+    let draft = withThreeSteps();
+    const target = allSteps(draft)[0]!;
+    draft = updateStep(draft, target.id, { id: "hijacked" } as never);
+    expect(findStep(draft, target.id)).toBeDefined();
+    expect(findStep(draft, "hijacked")).toBeUndefined();
+  });
+
+  it("edits only the named step", () => {
+    let draft = withThreeSteps();
+    const [first, second, third] = allSteps(draft);
+    draft = updateStep(draft, second!.id, { value: "changed" });
+    expect(findStep(draft, first!.id)).toEqual(first);
+    expect(findStep(draft, third!.id)).toEqual(third);
+  });
+
+  it("gives a duplicate a new id and leaves the source alone", () => {
+    const draft = withThreeSteps();
+    const source = allSteps(draft)[1]!;
+    const result = duplicateStep(draft, source.id);
+    expect(result.stepId).not.toBe(source.id);
+    expect(findStep(result.draft, source.id)).toEqual(source);
+    expect(findStep(result.draft, result.stepId!)).toMatchObject({ value: source.value });
+    expect(allSteps(result.draft)[2]?.id).toBe(result.stepId);
+  });
+
+  it("clamps a move at both ends", () => {
+    const draft = withThreeSteps();
+    const first = allSteps(draft)[0]!;
+    expect(allSteps(moveStep(draft, first.id, -5))[0]?.id).toBe(first.id);
+    expect(allSteps(moveStep(draft, first.id, 99)).at(-1)?.id).toBe(first.id);
+  });
+
+  it("moves the selection off a removed step", () => {
+    const draft = withThreeSteps();
+    const selected = draft.selectedStepId!;
+    const after = removeStep(draft, selected);
+    expect(findStep(after, selected)).toBeUndefined();
+    expect(after.selectedStepId).not.toBe(selected);
+    expect(allSteps(after)).toHaveLength(2);
+  });
+
+  it("generates an instruction for every step kind", () => {
+    expect(generatedInstruction({ id: "a", kind: "action", enabled: true, action: "goto", value: "/login" })).toBe(
+      "Open /login.",
+    );
+    expect(
+      generatedInstruction({
+        id: "b",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Email" },
+        value: "qa@example.test",
+      }),
+    ).toBe("Enter “qa@example.test” in “Email”.");
+    expect(
+      generatedInstruction({
+        id: "c",
+        kind: "assert",
+        enabled: true,
+        target: { role: "heading", name: "Dashboard" },
+        operator: "visible",
+      }),
+    ).toBe("Check that the heading “Dashboard” is visible.");
+    expect(generatedInstruction({ id: "d", kind: "screenshot", enabled: true, caption: "the dashboard" })).toBe(
+      "Capture the dashboard.",
+    );
+  });
+
+  it("prefers an override and falls back to the generated wording", () => {
+    const step = { id: "a", kind: "action", enabled: true, action: "click", target: { name: "Sign in" } } as const;
+    expect(instructionFor(step)).toBe("Select “Sign in”.");
+    expect(instructionFor({ ...step, description: "Submit the form." })).toBe("Submit the form.");
+    expect(instructionFor({ ...step, description: "" })).toBe("Select “Sign in”.");
+  });
+
+  it("reports validation errors against the field that owns them", () => {
+    expect(validateStep({ id: "a", kind: "action", enabled: true, action: "goto" })).toEqual([
+      { field: "value", message: "Enter the path to open." },
+    ]);
+    expect(validateStep({ id: "b", kind: "action", enabled: true, action: "click" })).toEqual([
+      { field: "target", message: "Choose the element this step acts on." },
+    ]);
+    expect(
+      validateStep({
+        id: "c",
+        kind: "assert",
+        enabled: true,
+        target: { name: "Total" },
+        property: "text",
+        operator: "equals",
+      }),
+    ).toEqual([{ field: "expected", message: "Enter the expected value." }]);
+    expect(validateStep({ id: "d", kind: "manual", enabled: true })).toEqual([
+      { field: "description", message: "Describe what to do by hand." },
+    ]);
+  });
+
+  it("ignores disabled steps when collecting draft errors", () => {
+    let draft = createDraft();
+    draft = insertStep(draft, "steps", { kind: "action", action: "click" }).draft;
+    expect(draftErrors(draft).size).toBe(1);
+    draft = updateStep(draft, draft.selectedStepId!, { enabled: false });
+    expect(draftErrors(draft).size).toBe(0);
+  });
+});
+
+describe("friendly credential labels (DOC-01)", () => {
+  it("names the session credential rather than printing its reference", () => {
+    expect(
+      generatedInstruction({
+        id: "a",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Email" },
+        value: "{credential: qa.username}",
+      }),
+    ).toBe("Enter the session username in “Email”.");
+
+    expect(
+      generatedInstruction({
+        id: "b",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Password" },
+        value: "{credential: qa.password}",
+      }),
+    ).toBe("Enter the session password in “Password”.");
+  });
+
+  it("still quotes an ordinary test value", () => {
+    expect(
+      generatedInstruction({
+        id: "c",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "City" },
+        value: "Toronto",
+      }),
+    ).toBe("Enter “Toronto” in “City”.");
+  });
+
+  it("never prints a credential value, only its alias", () => {
+    const instruction = generatedInstruction({
+      id: "d",
+      kind: "action",
+      enabled: true,
+      action: "fill",
+      target: { label: "Password" },
+      value: "{credential: qa.password}",
+    });
+    expect(instruction).not.toContain("credential:");
+    expect(instruction).not.toContain("qa.password");
+  });
+});

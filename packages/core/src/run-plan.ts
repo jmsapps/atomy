@@ -1,0 +1,225 @@
+import type { Step } from "./case-draft.js";
+import type { CaseDefinition } from "./definition.js";
+import { instructionFor } from "./case-draft.js";
+import { validateAssertion } from "./assertions.js";
+
+export interface PlannedStep {
+  readonly occurrence: string;
+  readonly sectionId: string;
+  readonly stepId: string;
+  readonly step: Step;
+  readonly instruction: string;
+  readonly required: boolean;
+}
+
+/** RUN-01: the frozen plan a run executes. Nothing here can change mid-run. */
+/** EDIT-04: run everything, run through one step, or replay one section. */
+export interface RunRange {
+  readonly throughStepId?: string;
+  readonly sectionId?: string;
+}
+
+export interface RunPlan {
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly caseName: string;
+  readonly revisionId: string;
+  readonly baseUrl: string;
+  readonly environmentLabel: string;
+  readonly steps: readonly PlannedStep[];
+  readonly requiredCredentials: readonly string[];
+  /** EDIT-04: a partial range is diagnostic and can never be a full pass. */
+  readonly diagnostic: boolean;
+  /** Steps that run only to reach the range, in the order they will run. */
+  readonly setupStepIds: readonly string[];
+  /** EDIT-04: setup actions whose replay repeats something the application did. */
+  readonly repeatedSubmissions: readonly { stepId: string; instruction: string }[];
+}
+
+const CREDENTIAL_REFERENCE = /\{credential:\s*([^}]+)\}/g;
+
+export const RUNNABLE_ACTIONS = new Set([
+  "goto",
+  "fill",
+  "click",
+  "select",
+  "check",
+  "uncheck",
+  "press",
+  "scrollUntil",
+]);
+
+function credentialsIn(steps: readonly Step[]): readonly string[] {
+  const found = new Set<string>();
+  for (const step of steps) {
+    for (const match of (step.value ?? "").matchAll(CREDENTIAL_REFERENCE)) {
+      const alias = match[1]?.trim();
+      if (alias !== undefined && alias !== "") found.add(alias);
+    }
+  }
+  return [...found].sort();
+}
+
+/**
+ * RUN-01: freeze the selected revision into a plan. Disabled steps are dropped here,
+ * so an edit made after this point cannot change what the run does.
+ */
+const SUBMIT_LIKE = /sign in|log ?in|submit|save|create|delete|confirm|pay|send/i;
+
+export function freezePlan(
+  definition: CaseDefinition,
+  options: { baseUrl: string; environmentLabel?: string; range?: RunRange },
+): RunPlan {
+  const all: PlannedStep[] = [];
+
+  for (const section of definition.sections) {
+    if (section.enabled === false) continue;
+    for (const step of section.steps) {
+      if (step.enabled === false) continue;
+      all.push({
+        occurrence: `${definition.uuid}/${section.id}/${step.id}`,
+        sectionId: section.id,
+        stepId: step.id,
+        step,
+        instruction: instructionFor(step),
+        // Manual steps are gaps, not required executable work (RUN-05).
+        required: step.kind !== "manual",
+      });
+    }
+  }
+
+  const range = options.range;
+  let steps = all;
+  let setup: readonly PlannedStep[] = [];
+  let diagnostic = false;
+
+  if (range?.throughStepId !== undefined) {
+    const end = all.findIndex((planned) => planned.stepId === range.throughStepId);
+    steps = end === -1 ? all : all.slice(0, end + 1);
+    diagnostic = steps.length !== all.length;
+    // Everything before the chosen step runs only to reach it.
+    setup = steps.slice(0, Math.max(steps.length - 1, 0));
+  } else if (range?.sectionId !== undefined) {
+    const first = all.findIndex((planned) => planned.sectionId === range.sectionId);
+    const chosen = all.filter((planned) => planned.sectionId === range.sectionId);
+    // EDIT-04: a section replays with its preceding setup.
+    setup = first === -1 ? [] : all.slice(0, first);
+    steps = [...setup, ...chosen];
+    diagnostic = steps.length !== all.length || chosen.length !== all.length;
+  }
+
+  const repeatedSubmissions = setup
+    .filter(
+      (planned) =>
+        planned.step.kind === "action" &&
+        planned.step.action === "click" &&
+        SUBMIT_LIKE.test(planned.step.target?.name ?? planned.step.target?.label ?? ""),
+    )
+    .map((planned) => ({ stepId: planned.stepId, instruction: planned.instruction }));
+
+  return {
+    diagnostic,
+    setupStepIds: setup.map((planned) => planned.stepId),
+    repeatedSubmissions,
+    caseUuid: definition.uuid,
+    tcid: definition.id,
+    caseName: definition.name,
+    revisionId: definition.revisionId,
+    baseUrl: options.baseUrl,
+    environmentLabel: options.environmentLabel ?? "Local",
+    steps,
+    requiredCredentials: credentialsIn(steps.map((planned) => planned.step)),
+  };
+}
+
+export type BlockerKind =
+  | "missing-credential"
+  | "unsupported-action"
+  | "unsupported-kind"
+  | "invalid-base-url"
+  | "invalid-check"
+  | "ambiguous-target"
+  | "no-steps";
+
+export interface RunBlocker {
+  readonly kind: BlockerKind;
+  readonly detail: string;
+  readonly stepId?: string;
+}
+
+/**
+ * RUN-01: validate capabilities, destination and required aliases before a browser is
+ * launched. A blocked plan never starts.
+ */
+export function preflight(
+  plan: RunPlan,
+  available: { credentials: readonly string[] },
+): readonly RunBlocker[] {
+  const blockers: RunBlocker[] = [];
+
+  try {
+    const parsed = new URL(plan.baseUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      blockers.push({ kind: "invalid-base-url", detail: `${plan.baseUrl} is not an http(s) destination` });
+    }
+  } catch {
+    blockers.push({ kind: "invalid-base-url", detail: `${plan.baseUrl} is not a valid URL` });
+  }
+
+  if (plan.steps.length === 0) {
+    blockers.push({ kind: "no-steps", detail: "the case has no enabled steps to run" });
+  }
+
+  for (const alias of plan.requiredCredentials) {
+    if (!available.credentials.includes(alias)) {
+      blockers.push({ kind: "missing-credential", detail: `${alias} is required but not set` });
+    }
+  }
+
+  for (const planned of plan.steps) {
+    const { step } = planned;
+    if (step.kind === "action" && (step.action === undefined || !RUNNABLE_ACTIONS.has(step.action))) {
+      blockers.push({
+        kind: "unsupported-action",
+        detail: `${String(step.action)} cannot be executed`,
+        stepId: step.id,
+      });
+    }
+    // REC-02: an ambiguous target must be scoped before a run can start.
+    if (step.ambiguous === true && (step.scope?.name ?? "") === "") {
+      blockers.push({
+        kind: "ambiguous-target",
+        detail: `${step.id} matched more than one element and must be scoped`,
+        stepId: step.id,
+      });
+    }
+
+    // AT-06: an incompatible operator or unusable pattern is caught before launch.
+    if (step.kind === "assert") {
+      for (const problem of validateAssertion(step)) {
+        blockers.push({ kind: "invalid-check", detail: problem.message, stepId: step.id });
+      }
+    }
+    if (step.kind === "screenshot" && step.checkpoint === undefined) {
+      blockers.push({
+        kind: "unsupported-kind",
+        detail: "a screenshot step needs saved framing before it can run",
+        stepId: step.id,
+      });
+    }
+    if (
+      step.kind !== "action" &&
+      step.kind !== "assert" &&
+      step.kind !== "manual" &&
+      step.kind !== "screenshot"
+    ) {
+      blockers.push({
+        kind: "unsupported-kind",
+        detail: `${step.kind} steps are not executable yet`,
+        stepId: step.id,
+      });
+    }
+  }
+
+  return blockers;
+}

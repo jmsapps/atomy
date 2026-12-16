@@ -1,0 +1,655 @@
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import type { Duplex } from "node:stream";
+import { timingSafeEqual } from "node:crypto";
+import type { CaseDefinition } from "@atomy/core";
+import {
+  newSessionToken,
+  parseCommand,
+  parseTargetUrl,
+  PROTOCOL_VERSION,
+  type ServerEvent,
+} from "@atomy/core";
+import { WebSocketServer, type WebSocket } from "ws";
+import { TargetController } from "./target-controller.js";
+import type { RecorderSession } from "./recorder-session.js";
+import type { ScreenshotCheckpoint } from "@atomy/core";
+import { StaleWriteError, type StoredRunSummary, type WorkspaceStore } from "./workspace-store.js";
+import { runCase, type RunRecord, type RunStepRecord } from "./runner.js";
+import { freezePlan, type RunRange } from "@atomy/core";
+import type { Page } from "playwright";
+
+function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
+  return {
+    runId: run.runId,
+    outcome: run.outcome,
+    reason: run.reason,
+    startedAt: run.startedAt,
+    environmentLabel: run.environmentLabel,
+    stale: run.stale,
+  };
+}
+
+function stepMessage(step: RunStepRecord) {
+  return {
+    stepId: step.stepId,
+    instruction: step.instruction,
+    status: step.status,
+    ...(step.expected === undefined ? {} : { expected: step.expected }),
+    ...(step.observed === undefined ? {} : { observed: step.observed }),
+    ...(step.reason === undefined ? {} : { reason: step.reason }),
+    durationMs: step.durationMs,
+  };
+}
+
+const MEDIA_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+};
+
+export interface EditorServerOptions {
+  /** Directory holding the built GUI. Assets are local; nothing is fetched remotely. */
+  readonly guiRoot: string;
+  readonly controller: TargetController;
+  /** Supplying a recorder enables the REC and FORM commands. */
+  readonly recorder?: RecorderSession;
+  /** Supplying a store enables the LIB, EDIT and STORE commands. */
+  readonly store?: WorkspaceStore;
+  readonly workspaceId?: string;
+  /** Runs are headed for QA; automated verification sets this. */
+  readonly runHeadless?: boolean;
+  /** 0 selects a free loopback port (GUI-01). */
+  readonly port?: number;
+  /** Prefills the target field from the --url launch argument (GUI-01). */
+  readonly prefillUrl?: string;
+}
+
+export interface EditorAddress {
+  readonly url: string;
+  readonly port: number;
+  readonly token: string;
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+/**
+ * The localhost editor service (GUI-01, GUI-07, OPS-01).
+ *
+ * Loopback only, a per-session token on every privileged exchange, and an Origin
+ * check on the socket upgrade. The application under test talks to none of this.
+ */
+export class EditorServer {
+  readonly #options: EditorServerOptions;
+  readonly #token = newSessionToken();
+  readonly #sockets = new Set<WebSocket>();
+  #http: Server | null = null;
+  #wss: WebSocketServer | null = null;
+  #address: EditorAddress | null = null;
+  #cancelRun: AbortController | null = null;
+  #unsubscribe: (() => void) | null = null;
+
+  constructor(options: EditorServerOptions) {
+    this.#options = options;
+  }
+
+  get address(): EditorAddress | null {
+    return this.#address;
+  }
+
+  async start(): Promise<EditorAddress> {
+    const http = createServer((request, response) => {
+      this.#serve(request, response).catch(() => {
+        response.writeHead(500, { "content-type": "text/plain" }).end("editor error");
+      });
+    });
+
+    await new Promise<void>((ready, failed) => {
+      http.once("error", failed);
+      http.listen(this.#options.port ?? 0, "127.0.0.1", ready);
+    });
+
+    const bound = http.address();
+    if (bound === null || typeof bound === "string") {
+      await new Promise<void>((done) => http.close(() => done()));
+      throw new Error("the editor could not bind a loopback port");
+    }
+
+    const url = `http://127.0.0.1:${bound.port}/?token=${this.#token}`;
+    this.#http = http;
+    this.#address = { url, port: bound.port, token: this.#token };
+
+    const wss = new WebSocketServer({ noServer: true });
+    this.#wss = wss;
+    http.on("upgrade", (request, socket, head) => this.#upgrade(request, socket, head));
+    wss.on("connection", (socket) => this.#connect(socket));
+
+    this.#options.recorder?.onChange(() => this.#publishRecorder());
+
+    this.#unsubscribe = this.#options.controller.onChange((snapshot) => {
+      this.#broadcast({
+        type: "status",
+        target: snapshot.state,
+        targetUrl: snapshot.url,
+        environmentLabel: snapshot.environmentLabel,
+        ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
+      });
+    });
+
+    return this.#address;
+  }
+
+  #editorOrigin(): string {
+    return `http://127.0.0.1:${this.#address?.port ?? 0}`;
+  }
+
+  #authorized(request: IncomingMessage): boolean {
+    const requested = new URL(request.url ?? "/", this.#editorOrigin());
+    const token = requested.searchParams.get("token");
+    if (token === null) return false;
+    return constantTimeEquals(token, this.#token);
+  }
+
+  async #serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const origin = request.headers.origin;
+    if (origin !== undefined && origin !== this.#editorOrigin()) {
+      response.writeHead(403, { "content-type": "text/plain" }).end("forbidden origin");
+      return;
+    }
+
+    const requested = new URL(request.url ?? "/", this.#editorOrigin());
+
+    if (requested.pathname === "/session") {
+      if (!this.#authorized(request)) {
+        response.writeHead(401, { "content-type": "application/json" }).end('{"error":"unauthorized"}');
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(
+        JSON.stringify({
+          protocolVersion: PROTOCOL_VERSION,
+          editorUrl: this.#address?.url ?? "",
+          prefillUrl: this.#options.prefillUrl ?? null,
+        }),
+      );
+      return;
+    }
+
+    // SHOT-01: previews are local files served only to the authenticated editor.
+    if (requested.pathname.startsWith("/preview/")) {
+      if (!this.#authorized(request)) {
+        response.writeHead(401, { "content-type": "text/plain" }).end("unauthorized");
+        return;
+      }
+      const id = decodeURIComponent(requested.pathname.slice("/preview/".length));
+      const preview = this.#options.recorder?.previewFor(id);
+      if (preview === undefined) {
+        response.writeHead(404, { "content-type": "text/plain" }).end("no preview");
+        return;
+      }
+      response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+      createReadStream(preview).pipe(response);
+      return;
+    }
+
+    const base = resolve(this.#options.guiRoot);
+    const relative = normalize(decodeURIComponent(requested.pathname));
+    const candidate = relative === sep || relative === "/" ? join(base, "index.html") : join(base, relative);
+    const target = candidate.startsWith(base + sep) || candidate === base ? candidate : join(base, "index.html");
+
+    try {
+      const info = await stat(target);
+      if (!info.isFile()) throw new Error("not a file");
+      response.writeHead(200, {
+        "content-type": MEDIA_TYPES[extname(target)] ?? "application/octet-stream",
+        "cache-control": "no-store",
+      });
+      createReadStream(target).pipe(response);
+    } catch {
+      // The GUI is a single page; unknown paths fall back to it.
+      try {
+        const index = join(base, "index.html");
+        await stat(index);
+        response.writeHead(200, { "content-type": MEDIA_TYPES[".html"], "cache-control": "no-store" });
+        createReadStream(index).pipe(response);
+      } catch {
+        response.writeHead(404, { "content-type": "text/plain" }).end("not found");
+      }
+    }
+  }
+
+  #upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const requested = new URL(request.url ?? "/", this.#editorOrigin());
+    const origin = request.headers.origin;
+
+    const rejected =
+      requested.pathname !== "/ws" ||
+      !this.#authorized(request) ||
+      (origin !== undefined && origin !== this.#editorOrigin());
+
+    if (rejected) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    this.#wss?.handleUpgrade(request, socket, head, (ws) => this.#wss?.emit("connection", ws, request));
+  }
+
+  #connect(socket: WebSocket): void {
+    this.#sockets.add(socket);
+    socket.on("close", () => this.#sockets.delete(socket));
+
+    this.#send(socket, {
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      editorUrl: this.#address?.url ?? "",
+    });
+    const snapshot = this.#options.controller.snapshot();
+    this.#send(socket, {
+      type: "status",
+      target: snapshot.state,
+      targetUrl: snapshot.url,
+      environmentLabel: snapshot.environmentLabel,
+      ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
+    });
+
+    socket.on("message", (data) => {
+      void this.#handle(socket, data.toString());
+    });
+  }
+
+  async #handle(socket: WebSocket, text: string): Promise<void> {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      socket.close(1008, "malformed command");
+      return;
+    }
+
+    const command = parseCommand(raw);
+    if (command === null) {
+      socket.close(1008, "unsupported command");
+      return;
+    }
+
+    const { controller, recorder } = this.#options;
+    try {
+      const ok = (): void => this.#send(socket, { type: "ack", id: command.id, ok: true });
+      const page = (): Page => {
+        const open = controller.page;
+        if (open === null) throw new Error("No target is open.");
+        return open;
+      };
+
+      switch (command.body.type) {
+        case "ping":
+          return ok();
+
+        case "close-target":
+          await recorder?.finish(controller.page);
+          await controller.closeTarget();
+          return ok();
+
+        case "open-target": {
+          const parsed = parseTargetUrl(command.body.url);
+          if (!parsed.ok) {
+            this.#send(socket, { type: "ack", id: command.id, ok: false, error: parsed.message });
+            return;
+          }
+          await controller.openTarget(parsed.url);
+          return ok();
+        }
+
+        case "set-credentials":
+          recorder?.setCredentials({
+            username: command.body.username,
+            password: command.body.password,
+          });
+          this.#publishRecorder();
+          return ok();
+
+        case "clear-credentials":
+          // FORM-05: clearing cancels credential-dependent activity.
+          recorder?.clearCredentials();
+          this.#publishRecorder();
+          return ok();
+
+        case "start-recording":
+          await recorder?.start(page());
+          return ok();
+
+        case "pause-recording":
+          await recorder?.pause(page(), "Paused by the analyst.");
+          return ok();
+
+        case "resume-recording":
+          await recorder?.resume(page());
+          return ok();
+
+        case "finish-recording":
+          await recorder?.finish(page());
+          return ok();
+
+        case "cancel-recording":
+          await recorder?.cancel(page());
+          return ok();
+
+        case "inspect":
+          await recorder?.inspect(page());
+          return ok();
+
+        case "discover-fields": {
+          const candidates = (await recorder?.discoverFields(page())) ?? [];
+          this.#broadcast({ type: "fields", candidates });
+          return ok();
+        }
+
+        case "fill-fields":
+          await recorder?.fillConfirmed(page(), command.body.mappings);
+          return ok();
+
+        case "apply-field-edits":
+          await recorder?.applyFieldEdits(
+            page(),
+            command.body.edits.map((edit) => ({ ...edit, kind: edit.kind as never })),
+          );
+          return ok();
+
+        case "list-cases":
+          this.#publishLibrary(command.body);
+          return ok();
+
+        case "create-case": {
+          const store = this.#store();
+          store.createCase(this.#workspaceId(), command.body.tcid, command.body.name);
+          this.#publishLibrary({});
+          return ok();
+        }
+
+        case "duplicate-case": {
+          const store = this.#store();
+          store.duplicateCase(command.body.caseUuid, command.body.tcid, command.body.name);
+          this.#publishLibrary({});
+          return ok();
+        }
+
+        case "archive-case":
+          this.#store().setArchived(command.body.caseUuid, command.body.archived);
+          this.#publishLibrary({});
+          return ok();
+
+        case "open-case":
+        case "list-history":
+          this.#publishCase(command.body.caseUuid, socket);
+          return ok();
+
+        case "save-case": {
+          const store = this.#store();
+          store.saveSnapshot(command.body.caseUuid, command.body.definition as CaseDefinition, {
+            expectedActiveRevisionId: command.body.expectedActiveRevisionId,
+            ...(command.body.note === undefined ? {} : { note: command.body.note }),
+          });
+          // A save must not overwrite what the analyst has typed since.
+          this.#publishCase(command.body.caseUuid, socket, "saved");
+          this.#publishLibrary({});
+          return ok();
+        }
+
+        case "restore-revision":
+          this.#store().restoreRevision(command.body.caseUuid, command.body.revisionId);
+          this.#publishCase(command.body.caseUuid, socket);
+          this.#publishLibrary({});
+          return ok();
+
+        case "save-draft":
+          this.#store().saveDraft(
+            command.body.caseUuid,
+            command.body.payload,
+            command.body.baseRevisionId,
+          );
+          this.#publishLibrary({});
+          return ok();
+
+        case "discard-draft":
+          this.#store().discardDraft(command.body.caseUuid);
+          this.#publishCase(command.body.caseUuid, socket);
+          this.#publishLibrary({});
+          return ok();
+
+        case "recover-draft":
+          this.#publishCase(command.body.caseUuid, socket);
+          return ok();
+
+        case "capture-checkpoint": {
+          const checkpoint = await this.#recorderOrThrow().captureCheckpoint(page(), {
+            ...(command.body.caption === undefined ? {} : { caption: command.body.caption }),
+          });
+          this.#send(socket, {
+            type: "checkpoint",
+            reason: "captured",
+            checkpoint,
+            previewUrl: `/preview/${checkpoint.id}`,
+          });
+          return ok();
+        }
+
+        case "recapture-checkpoint": {
+          const previous = command.body.checkpoint as ScreenshotCheckpoint;
+          const checkpoint = await this.#recorderOrThrow().captureCheckpoint(page(), {
+            preserve: previous,
+          });
+          this.#send(socket, {
+            type: "checkpoint",
+            reason: "recaptured",
+            checkpoint,
+            previewUrl: `/preview/${checkpoint.id}`,
+          });
+          return ok();
+        }
+
+        case "run-case":
+          await this.#run(command.body.caseUuid, socket, {
+            ...(command.body.throughStepId === undefined ? {} : { throughStepId: command.body.throughStepId }),
+            ...(command.body.sectionId === undefined ? {} : { sectionId: command.body.sectionId }),
+          });
+          return ok();
+
+        case "cancel-run":
+          this.#cancelRun?.abort();
+          return ok();
+
+        case "open-run": {
+          const stored = this.#store().readRun(command.body.runId);
+          if (stored === null) throw new Error(`unknown run ${command.body.runId}`);
+          this.#send(socket, {
+            type: "run-opened",
+            summary: summaryOf(stored),
+            steps: stored.steps.map((step) => ({ ...step })),
+          });
+          return ok();
+        }
+      }
+    } catch (cause) {
+      const message =
+        cause instanceof StaleWriteError
+          ? cause.message
+          : cause instanceof Error
+            ? cause.message
+            : String(cause);
+      this.#send(socket, { type: "ack", id: command.id, ok: false, error: message });
+    }
+  }
+
+  /** EDIT-04 / RUN-04: run the active revision against the open target, headed. */
+  async #run(caseUuid: string, socket: WebSocket, range: RunRange = {}): Promise<void> {
+    const store = this.#store();
+    const definition = store.readActive(caseUuid);
+    if (definition === null) throw new Error("Save the case before running it.");
+
+    const profile = this.#options.controller.profile;
+    if (profile === null) throw new Error("Open a target before running the case.");
+
+    const credentials = this.#options.recorder?.credentials;
+    const controller = new AbortController();
+    this.#cancelRun = controller;
+
+    const plan = freezePlan(definition, {
+      baseUrl: profile.baseUrl,
+      environmentLabel: profile.environmentLabel,
+      range,
+    });
+
+    try {
+      const record = await runCase(plan, {
+        ...(credentials === undefined ? {} : { credentials }),
+        headless: this.#options.runHeadless ?? false,
+        signal: controller.signal,
+        onProgress: (step, index, total) => {
+          this.#send(socket, { type: "run-progress", caseUuid, index, total, step: stepMessage(step) });
+        },
+      });
+
+      store.recordRun(record);
+      this.#send(socket, {
+        type: "run-finished",
+        diagnostic: plan.diagnostic,
+        caseUuid,
+        summary: summaryOf({ ...record, stale: false }),
+        steps: record.steps.map(stepMessage),
+      });
+      this.#publishCase(caseUuid, socket, "saved");
+      this.#publishLibrary({});
+    } finally {
+      this.#cancelRun = null;
+    }
+  }
+
+  #recorderOrThrow(): RecorderSession {
+    const recorder = this.#options.recorder;
+    if (recorder === undefined) throw new Error("This editor has no recorder.");
+    return recorder;
+  }
+
+  #store(): WorkspaceStore {
+    const store = this.#options.store;
+    if (store === undefined) throw new Error("This editor has no local library.");
+    return store;
+  }
+
+  #workspaceId(): string {
+    const id = this.#options.workspaceId;
+    if (id === undefined) throw new Error("No workspace is open.");
+    return id;
+  }
+
+  #publishLibrary(filter: { query?: string; tag?: string; includeArchived?: boolean }): void {
+    const store = this.#store();
+    const rows = store.listCases(this.#workspaceId(), filter);
+    this.#broadcast({
+      type: "library",
+      cases: rows.map((row) => ({
+        uuid: row.uuid,
+        tcid: row.tcid,
+        name: row.name,
+        suite: row.suite,
+        tags: row.tags,
+        archived: row.archived,
+        activeNumber: row.activeNumber,
+        hasDraft: store.readDraft(row.uuid) !== null,
+        lastRun: (() => {
+          const latest = store.latestRun(row.uuid);
+          return latest === null ? null : summaryOf(latest);
+        })(),
+      })),
+    });
+  }
+
+  /**
+   * EDIT-05: a case opens into the window that asked for it. Broadcasting it would
+   * overwrite the draft another window is editing.
+   */
+  #publishCase(caseUuid: string, socket: WebSocket, reason: "opened" | "saved" = "opened"): void {
+    const store = this.#store();
+    const row = store.getCase(caseUuid);
+    if (row === null) throw new Error(`unknown case ${caseUuid}`);
+    this.#send(socket, {
+      type: "case-opened",
+      reason,
+      caseUuid,
+      tcid: row.tcid,
+      name: row.name,
+      definition: store.readActive(caseUuid),
+      activeRevisionId: row.activeRevisionId,
+      history: store.history(caseUuid),
+      draftPayload: store.readDraft(caseUuid)?.payload ?? null,
+      runs: store.listRuns(caseUuid).map(summaryOf),
+    });
+  }
+
+  #publishRecorder(): void {
+    const recorder = this.#options.recorder;
+    if (recorder === undefined) return;
+    const snapshot = recorder.snapshot();
+    this.#broadcast({
+      type: "recorder",
+      mode: snapshot.mode,
+      steps: snapshot.steps.map((entry) => ({
+        kind: entry.step.kind,
+        ...(entry.step.action === undefined ? {} : { action: entry.step.action }),
+        ...(entry.step.target?.role === undefined ? {} : { targetRole: entry.step.target.role }),
+        ...(entry.step.target?.name === undefined ? {} : { targetName: entry.step.target.name }),
+        ...(entry.step.target?.label === undefined ? {} : { targetLabel: entry.step.target.label }),
+        ...(entry.step.value === undefined
+          ? entry.step.description === undefined
+            ? {}
+            : { value: entry.step.description }
+          : { value: entry.step.value }),
+        ...(entry.step.unresolved === true ? { unresolved: true } : {}),
+      })),
+      gapFlagged: snapshot.gapFlagged,
+      pauseReason: snapshot.pauseReason,
+      credentialsSet: recorder.hasCredentials,
+    });
+  }
+
+  #send(socket: WebSocket, event: ServerEvent): void {
+    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(event));
+  }
+
+  #broadcast(event: ServerEvent): void {
+    for (const socket of this.#sockets) this.#send(socket, event);
+  }
+
+  /** Stops every service this process owns (GUI-01, OPS-01). */
+  async stop(): Promise<void> {
+    this.#unsubscribe?.();
+    this.#unsubscribe = null;
+    for (const socket of this.#sockets) socket.terminate();
+    this.#sockets.clear();
+    await new Promise<void>((done) => {
+      if (this.#wss === null) return done();
+      this.#wss.close(() => done());
+    });
+    this.#wss = null;
+    const http = this.#http;
+    this.#http = null;
+    if (http !== null) {
+      http.closeAllConnections();
+      await new Promise<void>((done) => http.close(() => done()));
+    }
+    this.#address = null;
+    await this.#options.controller.dispose();
+  }
+}

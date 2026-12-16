@@ -1,0 +1,656 @@
+import {
+  admit,
+  createAdmissionState,
+  forgetDocument,
+  newUuid,
+  reduceEvents,
+  type AdmissionState,
+  type RecorderEvent,
+  type ReducedStep,
+  type RejectionReason,
+} from "@atomy/core";
+import type { Frame, Page } from "playwright";
+import { join } from "node:path";
+import {
+  defaultCheckpoint,
+  type Landmark,
+  type ScreenshotCheckpoint,
+} from "@atomy/core";
+import { captureViewport, CaptureSuppressed } from "./capture.js";
+import type { CredentialPair } from "./step-execution.js";
+
+export type RecorderMode = "idle" | "recording" | "paused" | "stopped";
+
+export interface RecorderSnapshot {
+  readonly sessionId: string;
+  readonly mode: RecorderMode;
+  readonly steps: readonly ReducedStep[];
+  readonly acknowledged: number;
+  readonly rejected: readonly RejectionReason[];
+  /** GUI-06: set when events were produced while capture was paused. */
+  readonly gapFlagged: boolean;
+  readonly pauseReason: string | null;
+}
+
+/** FORM-02: the kinds of ordinary control the editor can offer to edit. */
+export type FieldKind = "text" | "number" | "textarea" | "select" | "checkbox" | "radio" | "unsupported";
+
+export interface FieldCandidate {
+  readonly selector: string;
+  readonly label: string;
+  readonly inputType: string;
+  readonly kind: FieldKind;
+  readonly formName: string;
+  readonly groupName: string;
+  readonly disabled: boolean;
+  readonly readOnly: boolean;
+  readonly hidden: boolean;
+  /** Only a visible, enabled, writable control of a supported kind can be edited. */
+  readonly editable: boolean;
+  readonly options: readonly string[];
+  readonly checked: boolean;
+  /** FORM-02: a password control is always bound to the session password. */
+  readonly proposed: "qa.username" | "qa.password" | null;
+}
+
+/** FORM-04: one confirmed edit to an ordinary control. */
+export interface FieldEdit {
+  readonly selector: string;
+  readonly kind: FieldKind;
+  readonly value?: string;
+  readonly checked?: boolean;
+}
+
+export interface FillMapping {
+  readonly selector: string;
+  readonly credential: "qa.username" | "qa.password";
+}
+
+/**
+ * Owns recording state for one target session (GUI-06, REC-05).
+ *
+ * Credentials live here, in memory, and are applied only through Playwright on a
+ * confirmed origin. They are never sent through the page binding (FORM-03).
+ */
+export class RecorderSession {
+  readonly sessionId = newUuid();
+  #mode: RecorderMode = "idle";
+  #events: RecorderEvent[] = [];
+  #admission: AdmissionState;
+  #approvedOrigins: readonly string[] = [];
+  #rejected: RejectionReason[] = [];
+  #gapFlagged = false;
+  #pauseReason: string | null = null;
+  #acknowledged = 0;
+  /** Arrival order across page events and observed navigations alike. */
+  #ordinal = 0;
+  #startPath: string | undefined;
+  #credentials: CredentialPair | null = null;
+  #sawInitialNavigation = false;
+  readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
+  /** SHOT-01: previews stay local and never enter a definition. */
+  readonly #previews = new Map<string, string>();
+  #artifactsRoot = join(process.cwd(), "artifacts", "previews");
+
+  constructor() {
+    this.#admission = createAdmissionState(this.sessionId, []);
+  }
+
+  onChange(listener: (snapshot: RecorderSnapshot) => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  snapshot(): RecorderSnapshot {
+    return {
+      sessionId: this.sessionId,
+      mode: this.#mode,
+      steps: this.steps(),
+      acknowledged: this.#acknowledged,
+      rejected: [...this.#rejected],
+      gapFlagged: this.#gapFlagged,
+      pauseReason: this.#pauseReason,
+    };
+  }
+
+  get mode(): RecorderMode {
+    return this.#mode;
+  }
+
+  get hasCredentials(): boolean {
+    return this.#credentials !== null;
+  }
+
+  /** In-memory only; handed to a run at execution and never persisted (FORM-01). */
+  get credentials(): CredentialPair | undefined {
+    return this.#credentials ?? undefined;
+  }
+
+  steps(): readonly ReducedStep[] {
+    return reduceEvents(
+      this.#events,
+      this.#startPath === undefined ? {} : { seedStartPath: this.#startPath },
+    );
+  }
+
+  #publish(): void {
+    const snapshot = this.snapshot();
+    for (const listener of this.#listeners) listener(snapshot);
+  }
+
+  setArtifactsRoot(root: string): void {
+    this.#artifactsRoot = root;
+  }
+
+  previewFor(checkpointId: string): string | undefined {
+    return this.#previews.get(checkpointId);
+  }
+
+  /**
+   * SHOT-01: one click captures the current view once, without moving the page, and
+   * inserts one evidence checkpoint. Recording continues in whatever mode it was in.
+   */
+  async captureCheckpoint(
+    page: Page,
+    options: { caption?: string; checkpointId?: string; preserve?: ScreenshotCheckpoint } = {},
+  ): Promise<ScreenshotCheckpoint> {
+    const resumeTo = this.#mode;
+    // SHOT-01: a recapture refreshes the same checkpoint and keeps its ID.
+    const id = options.preserve?.id ?? options.checkpointId ?? `shot-${this.#previews.size + 1}`;
+    const path = join(this.#artifactsRoot, `${id}.png`);
+
+    const echoes = [this.#credentials?.username ?? "", this.#credentials?.password ?? ""].filter(
+      (value) => value !== "",
+    );
+
+    try {
+      const result = await captureViewport(page, { path, echoes });
+      const previous = options.preserve;
+      // A recapture keeps the analyst's required and removed choices, matched by name.
+      const choices = new Map(
+        (previous?.landmarks ?? []).map((landmark) => [
+          landmark.target.name ?? "",
+          { required: landmark.required, removed: landmark.removed },
+        ]),
+      );
+      const landmarks = (result.survey.landmarks as readonly Landmark[]).map((landmark) => {
+        const choice = choices.get(landmark.target.name ?? "");
+        return choice === undefined ? landmark : { ...landmark, ...choice };
+      });
+
+      const checkpoint: ScreenshotCheckpoint = {
+        ...defaultCheckpoint(id, options.caption ?? previous?.caption ?? "the current view"),
+        ...(previous === undefined
+          ? {}
+          : {
+              purpose: previous.purpose,
+              framing: previous.framing,
+              scope: previous.scope,
+              profile: previous.profile,
+              required: previous.required,
+              masks: previous.masks,
+              onFailure: previous.onFailure,
+              mustAlreadyBeInFrame: previous.mustAlreadyBeInFrame,
+              timeoutMs: previous.timeoutMs,
+            }),
+        viewport: result.survey.viewport,
+        landmarks,
+        // Diagnostics only: never replayed as a fixed offset (SHOT-03).
+        recordedScroll: result.survey.scroll,
+      };
+      this.#previews.set(id, result.path);
+
+      if (this.#mode === "recording") {
+        this.#ordinal += 1;
+        this.#events.push({
+          sessionId: this.sessionId,
+          documentId: `shot:${id}`,
+          frameUrl: page.url(),
+          sequence: this.#ordinal,
+          type: "screenshot",
+          checkpoint,
+        });
+      }
+      this.#publish();
+      return checkpoint;
+    } finally {
+      // GUI-05: restore the prior inspection mode after success or failure.
+      this.#mode = resumeTo;
+      await this.#applyMode(page).catch(() => undefined);
+    }
+  }
+
+  configure(approvedOrigins: readonly string[], startPath: string): void {
+    this.#approvedOrigins = approvedOrigins;
+    this.#startPath = startPath;
+    this.#admission = createAdmissionState(this.sessionId, approvedOrigins);
+  }
+
+  // ------------------------------------------------------------------- modes
+
+  async start(page: Page): Promise<void> {
+    this.#mode = "recording";
+    this.#pauseReason = null;
+    await this.#applyMode(page);
+    this.#publish();
+  }
+
+  async pause(page: Page | null, reason: string): Promise<void> {
+    if (this.#mode !== "recording") return;
+    this.#mode = "paused";
+    this.#pauseReason = reason;
+    if (page !== null) await this.#applyMode(page);
+    this.#publish();
+  }
+
+  async resume(page: Page): Promise<void> {
+    if (this.#mode !== "paused") return;
+    // REC-03: the gap becomes a visible manual step carrying its reason, so replay
+    // cannot quietly depend on whatever happened while capture was paused.
+    if (this.#gapFlagged) this.#recordGap(page, this.#pauseReason ?? "Capture was paused.");
+    this.#mode = "recording";
+    this.#pauseReason = null;
+    this.#gapFlagged = false;
+    await this.#applyMode(page);
+    this.#publish();
+  }
+
+  #recordGap(page: Page, reason: string): void {
+    this.#ordinal += 1;
+    this.#events.push({
+      sessionId: this.sessionId,
+      documentId: "gap",
+      frameUrl: page.url(),
+      sequence: this.#ordinal,
+      type: "manual-gap",
+      value: reason,
+    });
+  }
+
+  async finish(page: Page | null): Promise<void> {
+    this.#mode = "stopped";
+    this.#pauseReason = null;
+    if (page !== null) await this.#teardown(page);
+    this.#publish();
+  }
+
+  async cancel(page: Page | null): Promise<void> {
+    this.#mode = "stopped";
+    this.#events = [];
+    this.#acknowledged = 0;
+    if (page !== null) await this.#teardown(page);
+    this.#publish();
+  }
+
+  /**
+   * GUI-06: reconnect each new document. A full-document navigation gives the page
+   * a fresh instrumentation instance that starts idle, so the current mode has to
+   * be reapplied against the new DOM.
+   */
+  async reattach(page: Page): Promise<void> {
+    await this.#applyMode(page);
+  }
+
+  async inspect(page: Page): Promise<void> {
+    await page.evaluate(() => window.__atomySetMode?.("inspect")).catch(() => undefined);
+  }
+
+  async #applyMode(page: Page): Promise<void> {
+    const wanted =
+      this.#mode === "recording" ? "record" : this.#mode === "paused" ? "paused" : "idle";
+    for (const frame of page.frames()) {
+      await frame.evaluate((next) => window.__atomySetMode?.(next), wanted).catch(() => undefined);
+    }
+  }
+
+  /** GUI-06: detach observers, invalidate the session and prevent further capture. */
+  async #teardown(page: Page): Promise<void> {
+    for (const frame of page.frames()) {
+      await frame.evaluate(() => window.__atomyTeardown?.()).catch(() => undefined);
+    }
+  }
+
+  // ------------------------------------------------------------------ events
+
+  handleRawEvent(raw: unknown): void {
+    const result = admit(this.#admission, raw);
+    if (!result.ok) {
+      this.#rejected.push(result.reason);
+      this.#publish();
+      return;
+    }
+
+    if (this.#mode !== "recording" || result.event.type === "gap") {
+      // Capture is paused: the gesture is not recorded, but the gap is flagged.
+      this.#gapFlagged = true;
+      this.#publish();
+      return;
+    }
+
+    this.#ordinal += 1;
+    this.#events.push({ ...result.event, sequence: this.#ordinal });
+    this.#acknowledged = result.event.sequence;
+    this.#publish();
+  }
+
+  /**
+   * Navigation is observed by the controller, not reported by the page.
+   *
+   * The first navigation opened the recording; every later observed navigation is
+   * the result of a recorded gesture. Neither becomes a step. A URL the analyst
+   * enters deliberately comes through `noteDeliberateNavigation` instead, because
+   * the target window has no address bar of its own.
+   */
+  noteNavigation(url: string, documentId: string): void {
+    const kind = this.#sawInitialNavigation ? "caused" : "initial";
+    this.#sawInitialNavigation = true;
+    forgetDocument(this.#admission, documentId);
+    this.#pushNavigation(url, documentId, kind);
+  }
+
+  noteDeliberateNavigation(url: string, documentId: string): void {
+    this.#sawInitialNavigation = true;
+    forgetDocument(this.#admission, documentId);
+    this.#pushNavigation(url, documentId, "deliberate");
+  }
+
+  #pushNavigation(url: string, documentId: string, kind: "initial" | "caused" | "deliberate"): void {
+    if (this.#mode !== "recording") return;
+    this.#ordinal += 1;
+    this.#events.push({
+      sessionId: this.sessionId,
+      documentId,
+      frameUrl: url,
+      sequence: this.#ordinal,
+      type: "navigate",
+      url,
+      navigationKind: kind,
+    });
+    this.#publish();
+  }
+
+  /** GUI-02: capture pauses outside the approved origins. */
+  async checkOrigin(page: Page, url: string): Promise<void> {
+    let origin: string;
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      return;
+    }
+    if (this.#approvedOrigins.includes(origin)) return;
+    await this.pause(page, `Capture paused: ${origin} is outside the approved origins.`);
+  }
+
+  // ------------------------------------------------------------- credentials
+
+  setCredentials(pair: CredentialPair | null): void {
+    this.#credentials = pair;
+  }
+
+  /** FORM-05: clearing cancels credential-dependent activity. */
+  clearCredentials(): void {
+    this.#credentials = null;
+  }
+
+  requiredCredentials(): readonly string[] {
+    return this.#credentials === null ? ["qa.username", "qa.password"] : [];
+  }
+
+  /** FORM-02: describe the controls, never their prefilled values. */
+  async discoverFields(frame: Frame | Page): Promise<readonly FieldCandidate[]> {
+    return await frame.evaluate(() => {
+      const sensitive = /pass|secret|otp|token/i;
+
+      const labelFor = (element: HTMLElement): string => {
+        const aria = element.getAttribute("aria-label");
+        if (aria !== null && aria !== "") return aria;
+        if (element.id !== "") {
+          const label = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
+          if (label !== null) return (label.textContent ?? "").trim();
+        }
+        const wrapping = element.closest("label");
+        return wrapping === null ? "" : (wrapping.textContent ?? "").trim();
+      };
+
+      const kindOf = (element: HTMLInputElement): string => {
+        if (element.tagName === "TEXTAREA") return "textarea";
+        if (element.tagName === "SELECT") return element.multiple ? "unsupported" : "select";
+        const type = (element.type || "text").toLowerCase();
+        if (type === "checkbox" || type === "radio") return type;
+        if (type === "number" || type === "range") return "number";
+        if (["text", "email", "search", "tel", "url", "password"].includes(type)) return "text";
+        // File uploads and custom widgets are a manual gap, not an edit (FORM-02).
+        return "unsupported";
+      };
+
+      const inputs = [...document.querySelectorAll("input, textarea, select")];
+
+      // A form is a sign-in form when it also carries a password control. Only there
+      // is a lone email field a sensible session-username suggestion (FORM-02).
+      const loginForms = new Set(
+        inputs
+          .filter((node) => (node as HTMLInputElement).type === "password")
+          .map((node) => (node as HTMLInputElement).form)
+          .filter((form): form is HTMLFormElement => form !== null),
+      );
+
+      return inputs.map((node) => {
+        const element = node as HTMLInputElement;
+        const type = (element.type || "text").toLowerCase();
+        const label = labelFor(element);
+        const hints = `${element.name} ${element.id} ${label}`;
+        const hidden = type === "hidden" || element.offsetParent === null;
+        const readOnly = element.readOnly === true;
+        const kind = kindOf(element);
+
+        const inLoginForm = element.form !== null && loginForms.has(element.form);
+        let proposed: "qa.username" | "qa.password" | null = null;
+        if (type === "password" || sensitive.test(hints)) proposed = "qa.password";
+        else if (/username|login/i.test(hints) || (inLoginForm && /user|email/i.test(hints))) {
+          proposed = "qa.username";
+        }
+
+        const blocked = hidden || element.disabled || readOnly || kind === "unsupported";
+
+        return {
+          selector: element.id !== "" ? `#${element.id}` : `[name="${element.name}"]`,
+          label,
+          inputType: type,
+          kind,
+          formName: element.form?.getAttribute("name") ?? element.form?.id ?? "",
+          groupName: element.name ?? "",
+          disabled: element.disabled,
+          readOnly,
+          hidden,
+          editable: !blocked,
+          options:
+            element.tagName === "SELECT"
+              ? [...(element as unknown as HTMLSelectElement).options].map((option) => option.value)
+              : [],
+          checked: element.checked === true,
+          // A hidden, disabled, read-only or unsupported control is never a candidate.
+          proposed: blocked ? null : proposed,
+        };
+      });
+    }) as readonly FieldCandidate[];
+  }
+
+  /**
+   * FORM-04: apply confirmed edits to ordinary controls, rechecking the live target
+   * before each one. Nothing is applied that the page does not currently allow.
+   */
+  async applyFieldEdits(page: Page, edits: readonly FieldEdit[]): Promise<void> {
+    for (const edit of edits) {
+      const locator = page.locator(edit.selector);
+      const count = await locator.count();
+      if (count !== 1) throw new Error(`${edit.selector} matched ${count} elements.`);
+
+      const state = await locator.evaluate((node) => {
+        const element = node as HTMLInputElement;
+        const aria = element.getAttribute("aria-label");
+        const forLabel =
+          element.id !== ""
+            ? (document.querySelector(`label[for="${CSS.escape(element.id)}"]`)?.textContent ?? "")
+            : "";
+        const wrapping = element.closest("label")?.textContent ?? "";
+        return {
+          disabled: element.disabled,
+          readOnly: element.readOnly === true,
+          hidden: element.offsetParent === null,
+          type: (element.type || "text").toLowerCase(),
+          label: (aria !== null && aria !== "" ? aria : forLabel !== "" ? forLabel : wrapping).trim(),
+        };
+      });
+      if (state.hidden) throw new Error(`${edit.selector} is hidden and cannot be edited.`);
+      if (state.disabled) throw new Error(`${edit.selector} is disabled and cannot be edited.`);
+      if (state.readOnly) throw new Error(`${edit.selector} is read-only and cannot be edited.`);
+
+      await this.#applyWithoutCapture(page, edit.selector, async () => {
+        switch (edit.kind) {
+          case "checkbox":
+            if (edit.checked === true) await locator.check();
+            else await locator.uncheck();
+            break;
+          case "radio":
+            // Selecting one radio releases the others in its group natively.
+            await locator.check();
+            break;
+          case "select":
+            await locator.selectOption(edit.value ?? "");
+            break;
+          case "text":
+          case "number":
+          case "textarea":
+            await locator.fill(edit.value ?? "");
+            break;
+          default:
+            throw new Error(`${edit.selector} is not a supported control.`);
+        }
+      });
+
+      this.#recordFieldEdit(page, edit, state.type, state.label);
+    }
+    this.#publish();
+  }
+
+  /**
+   * The controller records its own applied edits, so the page must not record them
+   * again — neither while the edit is applied nor on the commit that follows when
+   * focus later leaves the control.
+   */
+  async #applyWithoutCapture(page: Page, selector: string, apply: () => Promise<void>): Promise<void> {
+    await page.evaluate(() => window.__atomyControllerFill?.(true)).catch(() => undefined);
+    try {
+      await apply();
+    } finally {
+      await page
+        .evaluate((target) => {
+          window.__atomyControllerFilled?.(target);
+          window.__atomyControllerFill?.(false);
+        }, selector)
+        .catch(() => undefined);
+    }
+  }
+
+  #recordFieldEdit(page: Page, edit: FieldEdit, inputType: string, label: string): void {
+    if (this.#mode !== "recording") return;
+    this.#ordinal += 1;
+    const action =
+      edit.kind === "checkbox" || edit.kind === "radio"
+        ? edit.checked === false
+          ? "uncheck"
+          : "check"
+        : edit.kind === "select"
+          ? "select"
+          : "fill";
+
+    this.#events.push({
+      sessionId: this.sessionId,
+      documentId: `edit:${edit.selector}`,
+      frameUrl: page.url(),
+      sequence: this.#ordinal,
+      type: action === "fill" ? "input-commit" : "change",
+      target: {
+        tag: edit.kind === "textarea" ? "textarea" : "input",
+        inputType,
+        matchCount: 1,
+        ...(label === "" ? {} : { label }),
+      },
+      ...(edit.value === undefined ? {} : { value: edit.value }),
+      ...(edit.checked === undefined ? {} : { checked: edit.checked }),
+      confirmed: true,
+    });
+  }
+
+  /**
+   * FORM-03: apply only confirmed rows, in displayed order, on the correct origin,
+   * through Playwright. Never submits, and never sends a credential to the page
+   * binding. Records one fill step per field.
+   */
+  async fillConfirmed(page: Page, mappings: readonly FillMapping[]): Promise<void> {
+    if (this.#credentials === null) throw new Error("No session credentials are set.");
+
+    const origin = new URL(page.url()).origin;
+    if (!this.#approvedOrigins.includes(origin)) {
+      throw new Error(`Refusing to fill on ${origin}: it is outside the approved origins.`);
+    }
+
+    for (const mapping of mappings) {
+      const locator = page.locator(mapping.selector);
+      const count = await locator.count();
+      if (count !== 1) throw new Error(`${mapping.selector} matched ${count} elements.`);
+      const editable = await locator.isEditable();
+      if (!editable) throw new Error(`${mapping.selector} is not editable.`);
+
+      const value =
+        mapping.credential === "qa.username"
+          ? this.#credentials.username
+          : this.#credentials.password;
+
+      await this.#applyWithoutCapture(page, mapping.selector, () => locator.fill(value));
+
+      if (this.#mode === "recording") {
+        const describe = await locator.evaluate((node) => {
+          const element = node as HTMLInputElement;
+          const label =
+            element.getAttribute("aria-label") ??
+            (element.id !== ""
+              ? (document.querySelector(`label[for="${CSS.escape(element.id)}"]`)?.textContent ?? "")
+              : "");
+          return { tag: element.tagName.toLowerCase(), label: label.trim(), type: element.type };
+        });
+
+        this.#ordinal += 1;
+        this.#events.push({
+          sessionId: this.sessionId,
+          documentId: `fill:${mapping.selector}`,
+          frameUrl: page.url(),
+          sequence: this.#ordinal,
+          type: "input-commit",
+          target: { tag: describe.tag, label: describe.label, inputType: describe.type, matchCount: 1 },
+          sensitive: true,
+          credential: mapping.credential,
+        });
+      }
+    }
+    this.#publish();
+  }
+
+  /** Credential-bound fills carry an alias, so the step is portable (FORM-05). */
+  aliasFor(mapping: FillMapping): string {
+    return `{credential: ${mapping.credential}}`;
+  }
+}
+
+declare global {
+  interface Window {
+    __atomySetMode?: (mode: string) => string;
+    __atomyTeardown?: () => void;
+    __atomyDocumentId?: () => string;
+    __atomyControllerFill?: (active: boolean) => boolean;
+    __atomyControllerFilled?: (selector: string) => void;
+    __atomyEmit?: (payload: unknown) => void;
+  }
+}

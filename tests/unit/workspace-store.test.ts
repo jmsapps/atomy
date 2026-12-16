@@ -1,0 +1,384 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DuplicateTcidError, StaleWriteError, WorkspaceStore } from "@atomy/backend";
+import { newUuid, type CaseDefinition } from "@atomy/core";
+
+let root: string;
+let store: WorkspaceStore;
+let workspace: string;
+
+function definitionFor(uuid: string, tcid: string, name = "Successful login"): CaseDefinition {
+  return {
+    schemaVersion: 1,
+    kind: "case",
+    uuid,
+    id: tcid,
+    name,
+    revisionId: newUuid(),
+    sections: [
+      {
+        id: "credentials",
+        name: "Enter credentials",
+        steps: [
+          { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+          {
+            id: "email",
+            kind: "action",
+            enabled: true,
+            action: "fill",
+            target: { label: "Email" },
+            value: "{credential: qa.username}",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "atomy-store-"));
+  store = new WorkspaceStore(join(root, "workspace.sqlite"));
+  workspace = store.createWorkspace("Practice").id;
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("snapshots and the active pointer (ST-6.2)", () => {
+  it("round-trips a definition across a restart and keeps action order", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), { expectedActiveRevisionId: null });
+    const file = join(root, "workspace.sqlite");
+    store.close();
+
+    store = new WorkspaceStore(file);
+    const reopened = store.readActive(uuid);
+    expect(reopened?.sections[0]?.steps.map((step) => step.id)).toEqual(["open", "email"]);
+    expect(store.getCase(uuid)?.activeNumber).toBe(1);
+  });
+
+  it("keeps exactly one active revision as snapshots accumulate", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    let expected: string | null = null;
+    for (let index = 0; index < 4; index += 1) {
+      const saved = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+        expectedActiveRevisionId: expected,
+      });
+      expected = saved.revisionId;
+    }
+    const history = store.history(uuid);
+    expect(history.map((row) => row.number)).toEqual([1, 2, 3, 4]);
+    expect(history.filter((row) => row.active)).toHaveLength(1);
+    expect(history.at(-1)?.active).toBe(true);
+  });
+
+  it("gives every snapshot a fresh revision UUID", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const definition = definitionFor(uuid, "LOGIN-001");
+    const first = store.saveSnapshot(uuid, definition, { expectedActiveRevisionId: null });
+    const second = store.saveSnapshot(uuid, definition, { expectedActiveRevisionId: first.revisionId });
+    expect(second.revisionId).not.toBe(first.revisionId);
+    expect(store.readRevision(first.revisionId)?.revisionId).toBe(first.revisionId);
+  });
+
+  it("rolls back a failed transaction and leaves the previous bytes available", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const good = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+
+    const broken = definitionFor(uuid, "LOGIN-001");
+    const invalid = {
+      ...broken,
+      sections: [{ ...broken.sections[0]!, steps: [{ id: "x", kind: "evaluate" as never, enabled: true }] }],
+    };
+    expect(() => store.saveSnapshot(uuid, invalid, { expectedActiveRevisionId: good.revisionId })).toThrow();
+
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(good.revisionId);
+    expect(store.history(uuid)).toHaveLength(1);
+    expect(store.readActive(uuid)?.sections[0]?.steps).toHaveLength(2);
+  });
+
+  it("stores no credential value anywhere in the database", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), { expectedActiveRevisionId: null });
+    const serialized = JSON.stringify(store.readActive(uuid));
+    expect(serialized).toContain("{credential: qa.username}");
+    expect(serialized).not.toContain("practice-password");
+  });
+});
+
+describe("workspaces and case identity (ST-6.3)", () => {
+  it("allows identical TCIDs in different workspaces", () => {
+    const other = store.createWorkspace("Second").id;
+    const first = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const second = store.createCase(other, "LOGIN-001", "Successful login");
+    expect(first).not.toBe(second);
+    expect(store.listCases(workspace)).toHaveLength(1);
+    expect(store.listCases(other)).toHaveLength(1);
+  });
+
+  it("rejects a duplicate TCID in one workspace, including an archived case", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    expect(() => store.createCase(workspace, "LOGIN-001", "Another")).toThrow(DuplicateTcidError);
+
+    store.setArchived(uuid, true);
+    expect(() => store.createCase(workspace, "LOGIN-001", "Another")).toThrow(DuplicateTcidError);
+  });
+
+  it("archives and unarchives without losing history", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), { expectedActiveRevisionId: null });
+
+    store.setArchived(uuid, true);
+    expect(store.listCases(workspace)).toHaveLength(0);
+    expect(store.listCases(workspace, { includeArchived: true })).toHaveLength(1);
+    expect(store.history(uuid)).toHaveLength(1);
+
+    store.setArchived(uuid, false);
+    expect(store.listCases(workspace)).toHaveLength(1);
+  });
+
+  it("duplicates under a new UUID and TCID starting at v1, leaving the source intact", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), { expectedActiveRevisionId: null });
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: store.getCase(uuid)!.activeRevisionId,
+    });
+
+    const copy = store.duplicateCase(uuid, "LOGIN-002", "Copy of login");
+    expect(copy).not.toBe(uuid);
+    expect(store.history(copy)).toHaveLength(1);
+    expect(store.getCase(copy)?.activeNumber).toBe(1);
+    expect(store.readActive(copy)?.uuid).toBe(copy);
+    expect(store.readActive(copy)?.id).toBe("LOGIN-002");
+
+    expect(store.history(uuid)).toHaveLength(2);
+    expect(store.getCase(uuid)?.tcid).toBe("LOGIN-001");
+  });
+});
+
+describe("library search (ST-6.4)", () => {
+  beforeEach(() => {
+    for (const [tcid, name, suite, tags] of [
+      ["LOGIN-001", "Successful login", "Auth", ["smoke", "auth"]],
+      ["LOGIN-002", "Rejected login", "Auth", ["auth"]],
+      ["CUST-001", "Edit a customer", "Customers", ["smoke"]],
+    ] as const) {
+      const uuid = store.createCase(workspace, tcid, name);
+      store.setMetadata(uuid, { suite, tags });
+      store.saveSnapshot(uuid, definitionFor(uuid, tcid, name), { expectedActiveRevisionId: null });
+    }
+  });
+
+  it("searches by TCID and by title", () => {
+    expect(store.listCases(workspace, { query: "login-00" })).toHaveLength(2);
+    expect(store.listCases(workspace, { query: "customer" }).map((row) => row.tcid)).toEqual(["CUST-001"]);
+  });
+
+  it("filters by tag and suite, and combines filters", () => {
+    expect(store.listCases(workspace, { tag: "smoke" })).toHaveLength(2);
+    expect(store.listCases(workspace, { suite: "Auth" })).toHaveLength(2);
+    expect(store.listCases(workspace, { tag: "smoke", suite: "Auth" }).map((row) => row.tcid)).toEqual([
+      "LOGIN-001",
+    ]);
+  });
+
+  it("returns an empty result rather than failing", () => {
+    expect(store.listCases(workspace, { query: "no-such-case" })).toEqual([]);
+  });
+
+  it("reports the active revision number alongside each case", () => {
+    const rows = store.listCases(workspace);
+    expect(rows.every((row) => row.activeNumber === 1)).toBe(true);
+    expect(rows.every((row) => row.activeRevisionId !== null)).toBe(true);
+  });
+
+  it("changing one case's metadata leaves the others untouched", () => {
+    const before = store.listCases(workspace);
+    const target = before.find((row) => row.tcid === "LOGIN-002")!;
+    store.setMetadata(target.uuid, { tags: ["regression"] });
+
+    const after = store.listCases(workspace);
+    expect(after.find((row) => row.tcid === "LOGIN-002")?.tags).toEqual(["regression"]);
+    expect(after.find((row) => row.tcid === "LOGIN-001")?.tags).toEqual(["smoke", "auth"]);
+    expect(after.find((row) => row.tcid === "CUST-001")?.tags).toEqual(["smoke"]);
+  });
+});
+
+describe("revisions and restore (ST-6.5)", () => {
+  it("restoring v2 after v4 creates v5 holding v2's contents", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const names = ["v1", "v2", "v3", "v4"];
+    let expected: string | null = null;
+    const saved: string[] = [];
+    for (const name of names) {
+      const row = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", name), {
+        expectedActiveRevisionId: expected,
+      });
+      expected = row.revisionId;
+      saved.push(row.revisionId);
+    }
+
+    const second = saved[1]!;
+    const restored = store.restoreRevision(uuid, second);
+
+    expect(restored.number).toBe(5);
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(restored.revisionId);
+    expect(store.readActive(uuid)?.name).toBe("v2");
+    // The restored snapshot is a new revision, not a reused one.
+    expect(restored.revisionId).not.toBe(second);
+    // Every earlier snapshot is still readable.
+    expect(saved.every((revisionId) => store.readRevision(revisionId) !== null)).toBe(true);
+    expect(store.history(uuid)).toHaveLength(5);
+  });
+
+  it("records an optional note and marks exactly one revision active", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+      note: "first pass",
+    });
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+
+    const history = store.history(uuid);
+    expect(history[0]?.note).toBe("first pass");
+    expect(history[1]?.note).toBeNull();
+    expect(history.filter((row) => row.active)).toHaveLength(1);
+  });
+});
+
+describe("draft recovery (ST-6.6)", () => {
+  it("keeps a draft separate from the active revision and recovers it", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const saved = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "published"), {
+      expectedActiveRevisionId: null,
+    });
+
+    store.saveDraft(uuid, JSON.stringify({ title: "work in progress" }), saved.revisionId);
+
+    // Autosaving leaves the active revision exactly as it was.
+    expect(store.readActive(uuid)?.name).toBe("published");
+    expect(store.history(uuid)).toHaveLength(1);
+
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+
+    const draft = store.readDraft(uuid);
+    expect(draft?.payload).toContain("work in progress");
+    expect(draft?.baseRevisionId).toBe(saved.revisionId);
+  });
+
+  it("discards a draft without changing the active content", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "published"), {
+      expectedActiveRevisionId: null,
+    });
+    store.saveDraft(uuid, JSON.stringify({ title: "discard me" }), null);
+
+    store.discardDraft(uuid);
+
+    expect(store.readDraft(uuid)).toBeNull();
+    expect(store.readActive(uuid)?.name).toBe("published");
+  });
+
+  it("clears the draft once its edit is published", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+    store.saveDraft(uuid, JSON.stringify({ title: "pending" }), first.revisionId);
+
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "published"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+
+    expect(store.readDraft(uuid)).toBeNull();
+  });
+
+  it("lists recoverable drafts for a workspace", () => {
+    const first = store.createCase(workspace, "LOGIN-001", "One");
+    const second = store.createCase(workspace, "LOGIN-002", "Two");
+    store.saveDraft(first, "{}", null);
+    store.saveDraft(second, "{}", null);
+    expect(store.listDrafts(workspace)).toHaveLength(2);
+  });
+});
+
+describe("stale writes (ST-6.7)", () => {
+  it("blocks the second of two saves based on the same revision", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    let expected: string | null = null;
+    for (let index = 0; index < 4; index += 1) {
+      expected = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", `v${index + 1}`), {
+        expectedActiveRevisionId: expected,
+      }).revisionId;
+    }
+    const v4 = expected;
+
+    const winner = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "window one"), {
+      expectedActiveRevisionId: v4,
+    });
+    expect(winner.number).toBe(5);
+
+    // The second window still believes v4 is active.
+    store.saveDraft(uuid, JSON.stringify({ title: "window two" }), v4);
+    expect(() =>
+      store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "window two"), {
+        expectedActiveRevisionId: v4,
+      }),
+    ).toThrow(StaleWriteError);
+
+    // Only v5 is active, and the losing draft survives for review.
+    expect(store.history(uuid)).toHaveLength(5);
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(winner.revisionId);
+    expect(store.readActive(uuid)?.name).toBe("window one");
+    expect(store.readDraft(uuid)?.payload).toContain("window two");
+  });
+
+  it("survives a restart with the losing draft and every snapshot intact", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "v1"), {
+      expectedActiveRevisionId: null,
+    });
+    const second = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "v2"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+    store.saveDraft(uuid, JSON.stringify({ title: "loser" }), first.revisionId);
+    expect(() =>
+      store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "loser"), {
+        expectedActiveRevisionId: first.revisionId,
+      }),
+    ).toThrow(StaleWriteError);
+
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(second.revisionId);
+    expect(store.history(uuid)).toHaveLength(2);
+    expect(store.readDraft(uuid)?.payload).toContain("loser");
+  });
+
+  it("reports which revision it expected and which it found", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+    try {
+      store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), { expectedActiveRevisionId: null });
+      expect.unreachable("the stale save should have been blocked");
+    } catch (cause) {
+      expect(cause).toBeInstanceOf(StaleWriteError);
+      expect((cause as StaleWriteError).expected).toBeNull();
+      expect((cause as StaleWriteError).actual).toBe(first.revisionId);
+    }
+  });
+});

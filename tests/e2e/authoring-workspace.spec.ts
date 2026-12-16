@@ -1,0 +1,340 @@
+import { expect, test, type Page } from "@playwright/test";
+import { startEditor, type RunningEditor } from "../support/editor.js";
+import { PYSX_URL } from "../support/practice.js";
+
+async function openTarget(page: Page): Promise<void> {
+  await page.getByLabel("Target URL").fill(`${PYSX_URL}/login`);
+  await page.getByRole("button", { name: "Open target" }).click();
+  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+}
+
+/** Native <option> elements also carry the option role, so always scope to the list. */
+function steps(page: Page) {
+  return page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+}
+
+async function addSignInSteps(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Add action" }).click();
+  await page.getByLabel("Target element").fill("Sign in");
+  await page.getByRole("button", { name: "Add check" }).click();
+  await page.getByLabel("Target element").fill("Dashboard");
+}
+
+test.describe("first-run workspace (ST-4.1)", () => {
+  let editor: RunningEditor;
+
+  test.afterEach(async () => {
+    await editor?.stop();
+  });
+
+  test("guides an empty session to a target and a blank case by keyboard alone", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await expect(page.getByText("Connected")).toBeVisible();
+
+    // An empty session starts on the case, with a blank in-memory draft.
+    await expect(page.getByRole("button", { name: "Case" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByLabel("Case title")).toHaveValue("Untitled case");
+    await expect(page.getByText("This case has no steps yet.")).toBeVisible();
+    await expect(page.getByText("Not recording")).toBeVisible();
+
+    // Reach the target field and open it without touching the mouse.
+    const field = page.getByLabel("Target URL");
+    await field.focus();
+    await expect(field).toBeFocused();
+    await page.keyboard.type(`${PYSX_URL}/login`);
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Open target" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+  });
+
+  test("recovers from an invalid URL and reopens the same draft", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+
+    await page.getByLabel("Case title").fill("Successful login");
+    await page.getByRole("button", { name: "Add action" }).click();
+    await page.getByLabel("Target element").fill("Sign in");
+
+    await page.getByLabel("Target URL").fill("nonsense");
+    await page.getByRole("button", { name: "Open target" }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+
+    // The error costs neither the typed URL nor the draft.
+    await expect(page.getByLabel("Target URL")).toHaveValue("nonsense");
+    await expect(page.getByLabel("Case title")).toHaveValue("Successful login");
+    await expect(steps(page).filter({ hasText: "Select “Sign in”" })).toBeVisible();
+
+    await openTarget(page);
+    await expect(page.getByLabel("Case title")).toHaveValue("Successful login");
+    await expect(steps(page).filter({ hasText: "Select “Sign in”" })).toBeVisible();
+  });
+
+  test("has readable labels, visible focus and no dead navigation", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+
+    for (const label of ["Target URL", "Case title"]) {
+      await expect(page.getByLabel(label)).toBeVisible();
+    }
+
+    const button = page.getByRole("button", { name: "Open target" });
+    await button.focus();
+    const outline = await button.evaluate((node) => getComputedStyle(node).outlineStyle);
+    expect(outline).not.toBe("none");
+
+    // The library is a real destination.
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+    await expect(page.getByLabel("Search cases")).toBeVisible();
+    await page.getByRole("button", { name: "Case", exact: true }).click();
+    await expect(page.getByLabel("Case title")).toBeVisible();
+
+    // Every still-reserved destination explains itself and offers a way back.
+    for (const item of ["Blocks", "Reports", "Settings"]) {
+      await page.getByRole("button", { name: item }).click();
+      await expect(page.getByRole("heading", { name: item })).toBeVisible();
+      await expect(page.locator("#reserved-note")).not.toHaveText("");
+      await page.getByRole("button", { name: "Back to the case" }).click();
+      await expect(page.getByLabel("Case title")).toBeVisible();
+    }
+  });
+});
+
+test.describe("recording workspace (ST-4.2)", () => {
+  let editor: RunningEditor;
+
+  test.afterEach(async () => {
+    await editor?.stop();
+  });
+
+  test("moves through empty, recording, paused and stopped states", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+
+    // Empty: recording is unavailable until a target is open.
+    await expect(page.getByText("Not recording")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Finish" })).toBeDisabled();
+
+    await openTarget(page);
+    await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
+
+    await page.getByRole("button", { name: "Record" }).click();
+    await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeEnabled();
+
+    await page.getByRole("button", { name: "Pause" }).click();
+    await expect(page.getByText("Paused", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Resume" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeDisabled();
+
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Finish" }).click();
+    await expect(page.getByText("Recording finished")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Finish" })).toBeDisabled();
+  });
+
+  test("shows a disconnected state and pauses capture when the editor goes away", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await openTarget(page);
+    await page.getByRole("button", { name: "Record" }).click();
+    await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+
+    await editor.stop();
+
+    await expect(page.getByText("Disconnected — capture paused")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Open target" })).toBeDisabled();
+  });
+
+  test("selection follows stable step ids through edits and moves", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await addSignInSteps(page);
+
+    const selectedId = await page.locator("#selected-step-id").textContent();
+    expect(selectedId).not.toBe("");
+
+    await page.getByRole("textbox", { name: "Instruction", exact: true }).fill("Confirm the dashboard appears");
+    expect(await page.locator("#selected-step-id").textContent()).toBe(selectedId);
+
+    await page.getByRole("button", { name: "Move up" }).click();
+    expect(await page.locator("#selected-step-id").textContent()).toBe(selectedId);
+    await expect(steps(page).first()).toHaveAttribute("aria-selected", "true");
+
+    await page.getByRole("button", { name: "Duplicate step" }).click();
+    const duplicateId = await page.locator("#selected-step-id").textContent();
+    expect(duplicateId).not.toBe(selectedId);
+    await expect(page.getByText("3 steps")).toBeVisible();
+  });
+
+  test("keyboard editing changes only the selected row", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await addSignInSteps(page);
+
+    const options = steps(page);
+    await expect(options).toHaveCount(2);
+    const before = await options.first().innerText();
+
+    // Move the selection with the keyboard, then edit through the properties panel.
+    await options.nth(1).focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(options.first()).toHaveAttribute("aria-selected", "true");
+    await page.getByLabel("Target element").fill("Submit");
+
+    await expect(options.first()).toContainText("Submit");
+    await expect(options.nth(1)).toContainText("Dashboard");
+    expect(await options.nth(1).innerText()).not.toBe(before);
+  });
+
+  test("clicking in the editor never creates a step", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await openTarget(page);
+    await page.getByRole("button", { name: "Record" }).click();
+
+    await expect(page.getByText("This case has no steps yet.")).toBeVisible();
+
+    // Ordinary editor interaction while recording.
+    await page.getByLabel("Case title").click();
+    await page.getByLabel("Case title").fill("Login");
+    await page.getByRole("tab", { name: "Instructions" }).click();
+    await page.getByRole("button", { name: "Blocks" }).click();
+    await page.getByRole("button", { name: "Back to the case" }).click();
+
+    await expect(page.getByText("This case has no steps yet.")).toBeVisible();
+    await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+  });
+});
+
+test.describe("preview and result surfaces (ST-4.3)", () => {
+  let editor: RunningEditor;
+
+  test.afterEach(async () => {
+    await editor?.stop();
+  });
+
+  async function longCase(page: Page): Promise<void> {
+    await page.getByLabel("Case title").fill("Customer administration journey");
+    for (let index = 0; index < 5; index += 1) {
+      await page.getByRole("button", { name: "Add action" }).click();
+      await page.getByLabel("Target element").fill(`Control ${index + 1}`);
+      await page.getByRole("button", { name: "Add check" }).click();
+      await page.getByLabel("Target element").fill(`Heading ${index + 1}`);
+    }
+    await page.getByRole("button", { name: "Add screenshot" }).click();
+    await expect(page.getByText("11 steps")).toBeVisible();
+  }
+
+  test("previews instructions for a long case at narrow and wide desktop sizes", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await longCase(page);
+
+    await page.getByRole("tab", { name: "Instructions" }).click();
+    const rows = page.getByRole("tabpanel").getByRole("row");
+    await expect(rows).toHaveCount(12); // header + 11 steps
+
+    for (const size of [
+      { width: 1440, height: 900 },
+      { width: 1024, height: 700 },
+    ]) {
+      await page.setViewportSize(size);
+      await expect(page.getByRole("tabpanel").getByRole("row").nth(1)).toBeVisible();
+      await expect(page.getByText("Not recording")).toBeVisible();
+      // Wide content scrolls inside its own panel; the page itself never does.
+      const pageOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(pageOverflow).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("shows unsaved, running, failed and cancelled states", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+
+    await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+    await page.getByRole("button", { name: "Add check" }).click();
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+
+    await page.getByRole("tab", { name: "Results" }).click();
+    await expect(page.locator("#run-summary")).toHaveText("Outcome: Not run yet");
+
+    await page.getByLabel("Run state").selectOption("running");
+    await expect(page.locator("#run-summary")).toHaveText("Outcome: Running");
+
+    await page.getByLabel("Run state").selectOption("cancelled");
+    await expect(page.locator("#run-summary")).toHaveText("Outcome: Cancelled");
+
+    await page.getByLabel("Run state").selectOption("passed");
+    // A completed run with an unexecuted step cannot be a pass (RUN-05).
+    await expect(page.locator("#run-summary")).toHaveText("Outcome: Failed");
+  });
+
+  test("navigates from a failing result to the step without losing edits", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await openTarget(page);
+    await page.getByRole("button", { name: "Record" }).click();
+    await longCase(page);
+
+    const failing = (await steps(page).nth(3).getAttribute("data-step-id")) ?? "";
+    expect(failing).not.toBe("");
+
+    // An edit in progress on a different step.
+    await steps(page).nth(0).click();
+    await page.getByRole("textbox", { name: "Instruction", exact: true }).fill("Edit in progress");
+
+    await page.getByRole("tab", { name: "Results" }).click();
+    await page.getByLabel(`Outcome for ${failing}`).selectOption("failed");
+    await page.getByLabel(`Observed for ${failing}`).fill("Expected 3 items, observed 2");
+    await expect(page.locator("#run-summary")).toHaveText("Outcome: Failed");
+
+    await page.getByRole("button", { name: `Go to failing step ${failing}` }).click();
+
+    await expect(page.locator("#selected-step-id")).toHaveText(failing);
+    await expect(page.getByLabel("Target element")).toBeFocused();
+    // Recording status stays visible throughout.
+    await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+
+    // The earlier edit survived the trip through the results view.
+    await steps(page).nth(0).click();
+    await expect(page.getByRole("textbox", { name: "Instruction", exact: true })).toHaveValue(
+      "Edit in progress",
+    );
+    await expect(page.getByLabel(`Observed for ${failing}`)).toHaveValue(
+      "Expected 3 items, observed 2",
+    );
+  });
+
+  test("shows a validation error beside the property it belongs to", async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+
+    await page.getByRole("button", { name: "Add check" }).click();
+    const field = page.getByLabel("Target element");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+
+    const describedBy = await field.getAttribute("aria-describedby");
+    expect(describedBy).toBe("step-target-error");
+    await expect(page.locator("#step-target-error")).toHaveText(
+      "Choose the element this step acts on.",
+    );
+    await expect(steps(page).first()).toContainText("Needs attention");
+
+    await field.fill("Dashboard");
+    await expect(field).toHaveAttribute("aria-invalid", "false");
+    await expect(page.locator("#step-target-error")).toHaveCount(0);
+    await expect(steps(page).first()).not.toContainText("Needs attention");
+  });
+});

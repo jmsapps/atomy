@@ -1,0 +1,506 @@
+/** GUI-07: typed commands, acknowledgements and status events over one authenticated channel. */
+
+export const PROTOCOL_VERSION = 1;
+
+export type TargetState = "closed" | "opening" | "open" | "failed";
+
+export interface OpenTargetCommand {
+  readonly type: "open-target";
+  readonly url: string;
+}
+
+export interface CloseTargetCommand {
+  readonly type: "close-target";
+}
+
+export interface PingCommand {
+  readonly type: "ping";
+}
+
+/** FORM-01: one pair per running builder session, held in memory only. */
+export interface SetCredentialsCommand {
+  readonly type: "set-credentials";
+  readonly username: string;
+  readonly password: string;
+}
+
+export interface ClearCredentialsCommand {
+  readonly type: "clear-credentials";
+}
+
+export interface RecorderCommand {
+  readonly type:
+    | "start-recording"
+    | "pause-recording"
+    | "resume-recording"
+    | "finish-recording"
+    | "cancel-recording"
+    | "inspect"
+    | "discover-fields"
+    | "cancel-run";
+}
+
+export interface LibraryCommand {
+  readonly type: "list-cases";
+  readonly query?: string;
+  readonly tag?: string;
+  readonly includeArchived?: boolean;
+}
+
+export interface CreateCaseCommand {
+  readonly type: "create-case";
+  readonly tcid: string;
+  readonly name: string;
+}
+
+export interface CaseRefCommand {
+  readonly type: "open-case" | "list-history" | "discard-draft" | "recover-draft";
+  readonly caseUuid: string;
+}
+
+export interface SaveCaseCommand {
+  readonly type: "save-case";
+  readonly caseUuid: string;
+  readonly definition: unknown;
+  readonly expectedActiveRevisionId: string | null;
+  readonly note?: string;
+}
+
+export interface RestoreRevisionCommand {
+  readonly type: "restore-revision";
+  readonly caseUuid: string;
+  readonly revisionId: string;
+}
+
+export interface ArchiveCaseCommand {
+  readonly type: "archive-case";
+  readonly caseUuid: string;
+  readonly archived: boolean;
+}
+
+export interface DuplicateCaseCommand {
+  readonly type: "duplicate-case";
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+}
+
+export interface CaptureCheckpointCommand {
+  readonly type: "capture-checkpoint";
+  readonly caption?: string;
+}
+
+export interface RecaptureCheckpointCommand {
+  readonly type: "recapture-checkpoint";
+  readonly checkpoint: unknown;
+}
+
+export interface RunCaseCommand {
+  readonly type: "run-case";
+  readonly caseUuid: string;
+  /** EDIT-04: omit for a full run; supply one of these for a diagnostic range. */
+  readonly throughStepId?: string;
+  readonly sectionId?: string;
+}
+
+export interface OpenRunCommand {
+  readonly type: "open-run";
+  readonly runId: string;
+}
+
+export interface SaveDraftCommand {
+  readonly type: "save-draft";
+  readonly caseUuid: string;
+  readonly payload: string;
+  readonly baseRevisionId: string | null;
+}
+
+export interface ApplyFieldEditsCommand {
+  readonly type: "apply-field-edits";
+  readonly edits: readonly { selector: string; kind: string; value?: string; checked?: boolean }[];
+}
+
+export interface FillFieldsCommand {
+  readonly type: "fill-fields";
+  readonly mappings: readonly { selector: string; credential: "qa.username" | "qa.password" }[];
+}
+
+export type CommandBody =
+  | OpenTargetCommand
+  | CloseTargetCommand
+  | PingCommand
+  | SetCredentialsCommand
+  | ClearCredentialsCommand
+  | RecorderCommand
+  | FillFieldsCommand
+  | ApplyFieldEditsCommand
+  | LibraryCommand
+  | CreateCaseCommand
+  | CaseRefCommand
+  | SaveCaseCommand
+  | RestoreRevisionCommand
+  | ArchiveCaseCommand
+  | DuplicateCaseCommand
+  | SaveDraftCommand
+  | RunCaseCommand
+  | OpenRunCommand
+  | CaptureCheckpointCommand
+  | RecaptureCheckpointCommand;
+
+export interface Command {
+  readonly id: string;
+  readonly body: CommandBody;
+}
+
+export interface Acknowledgement {
+  readonly type: "ack";
+  readonly id: string;
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
+export interface StatusEvent {
+  readonly type: "status";
+  readonly target: TargetState;
+  readonly targetUrl: string | null;
+  readonly environmentLabel: string | null;
+  readonly detail?: string;
+}
+
+export interface HelloEvent {
+  readonly type: "hello";
+  readonly protocolVersion: number;
+  readonly editorUrl: string;
+}
+
+export interface RecorderStep {
+  readonly kind: string;
+  readonly action?: string;
+  /** REC-02: the role is carried so an inserted step keeps its semantic locator. */
+  readonly targetRole?: string;
+  readonly targetName?: string;
+  readonly targetLabel?: string;
+  readonly value?: string;
+  /** FORM-04: this captured value still needs review. */
+  readonly unresolved?: boolean;
+}
+
+export interface RecorderEventMessage {
+  readonly type: "recorder";
+  readonly mode: "idle" | "recording" | "paused" | "stopped";
+  readonly steps: readonly RecorderStep[];
+  readonly gapFlagged: boolean;
+  readonly pauseReason: string | null;
+  readonly credentialsSet: boolean;
+}
+
+export interface FieldCandidateMessage {
+  readonly selector: string;
+  readonly label: string;
+  readonly inputType: string;
+  readonly kind: string;
+  readonly formName: string;
+  readonly groupName: string;
+  readonly disabled: boolean;
+  readonly readOnly: boolean;
+  readonly hidden: boolean;
+  readonly editable: boolean;
+  readonly options: readonly string[];
+  readonly checked: boolean;
+  readonly proposed: "qa.username" | "qa.password" | null;
+}
+
+export interface FieldsEvent {
+  readonly type: "fields";
+  readonly candidates: readonly FieldCandidateMessage[];
+}
+
+export interface RunSummaryMessage {
+  readonly runId: string;
+  readonly outcome: string;
+  readonly reason: string | null;
+  readonly startedAt: string;
+  readonly environmentLabel: string;
+  readonly stale: boolean;
+}
+
+export interface RunStepMessage {
+  readonly stepId: string;
+  readonly instruction: string;
+  readonly status: string;
+  readonly expected?: string;
+  readonly observed?: string;
+  readonly reason?: string;
+  readonly durationMs: number;
+}
+
+export interface RunProgressEvent {
+  readonly type: "run-progress";
+  readonly caseUuid: string;
+  readonly index: number;
+  readonly total: number;
+  readonly step: RunStepMessage;
+}
+
+export interface RunFinishedEvent {
+  readonly type: "run-finished";
+  readonly diagnostic: boolean;
+  readonly caseUuid: string;
+  readonly summary: RunSummaryMessage;
+  readonly steps: readonly RunStepMessage[];
+}
+
+export interface CheckpointEvent {
+  readonly type: "checkpoint";
+  readonly reason: "captured" | "recaptured";
+  readonly checkpoint: unknown;
+  readonly previewUrl: string;
+}
+
+export interface RunOpenedEvent {
+  readonly type: "run-opened";
+  readonly summary: RunSummaryMessage;
+  readonly steps: readonly RunStepMessage[];
+}
+
+export interface LibraryCaseRow {
+  readonly uuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly suite: string | null;
+  readonly tags: readonly string[];
+  readonly archived: boolean;
+  readonly activeNumber: number | null;
+  readonly hasDraft: boolean;
+  readonly lastRun: RunSummaryMessage | null;
+}
+
+export interface LibraryEvent {
+  readonly type: "library";
+  readonly cases: readonly LibraryCaseRow[];
+}
+
+export interface RevisionSummary {
+  readonly revisionId: string;
+  readonly number: number;
+  readonly note: string | null;
+  readonly createdAt: string;
+  readonly active: boolean;
+}
+
+export interface CaseOpenedEvent {
+  readonly type: "case-opened";
+  /** "opened" replaces the editor's draft; "saved" only refreshes revision state. */
+  readonly reason: "opened" | "saved";
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly definition: unknown;
+  readonly activeRevisionId: string | null;
+  readonly history: readonly RevisionSummary[];
+  readonly draftPayload: string | null;
+  readonly runs: readonly RunSummaryMessage[];
+}
+
+export type ServerEvent =
+  | Acknowledgement
+  | StatusEvent
+  | HelloEvent
+  | RecorderEventMessage
+  | FieldsEvent
+  | LibraryEvent
+  | CaseOpenedEvent
+  | RunProgressEvent
+  | RunFinishedEvent
+  | RunOpenedEvent
+  | CheckpointEvent;
+
+const SIMPLE_TYPES = new Set([
+  "close-target",
+  "ping",
+  "clear-credentials",
+  "start-recording",
+  "pause-recording",
+  "resume-recording",
+  "finish-recording",
+  "cancel-recording",
+  "inspect",
+  "discover-fields",
+  "cancel-run",
+]);
+
+const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
+
+/** GUI-07: validate event type and payload; never accept anything else from the channel. */
+export function parseCommand(raw: unknown): Command | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const candidate = raw as Record<string, unknown>;
+  const id = candidate["id"];
+  if (typeof id !== "string" || id === "") return null;
+
+  const body = candidate["body"];
+  if (typeof body !== "object" || body === null) return null;
+  const record = body as Record<string, unknown>;
+  const type = record["type"];
+  if (typeof type !== "string") return null;
+
+  if (SIMPLE_TYPES.has(type)) {
+    return { id, body: { type } as RecorderCommand };
+  }
+
+  if (type === "open-target") {
+    if (typeof record["url"] !== "string") return null;
+    return { id, body: { type: "open-target", url: record["url"] } };
+  }
+
+  if (type === "set-credentials") {
+    if (typeof record["username"] !== "string" || typeof record["password"] !== "string") return null;
+    return { id, body: { type: "set-credentials", username: record["username"], password: record["password"] } };
+  }
+
+  if (type === "fill-fields") {
+    const mappings = record["mappings"];
+    if (!Array.isArray(mappings)) return null;
+    const cleaned: { selector: string; credential: "qa.username" | "qa.password" }[] = [];
+    for (const entry of mappings) {
+      if (typeof entry !== "object" || entry === null) return null;
+      const row = entry as Record<string, unknown>;
+      const selector = row["selector"];
+      const credential = row["credential"];
+      if (typeof selector !== "string" || selector === "") return null;
+      if (credential !== "qa.username" && credential !== "qa.password") return null;
+      cleaned.push({ selector, credential });
+    }
+    return { id, body: { type: "fill-fields", mappings: cleaned } };
+  }
+
+  if (type === "list-cases") {
+    const body: LibraryCommand = {
+      type: "list-cases",
+      ...(typeof record["query"] === "string" ? { query: record["query"] } : {}),
+      ...(typeof record["tag"] === "string" ? { tag: record["tag"] } : {}),
+      ...(record["includeArchived"] === true ? { includeArchived: true } : {}),
+    };
+    return { id, body };
+  }
+
+  if (type === "create-case" || type === "duplicate-case") {
+    if (typeof record["tcid"] !== "string" || record["tcid"] === "") return null;
+    if (typeof record["name"] !== "string") return null;
+    if (type === "duplicate-case") {
+      if (typeof record["caseUuid"] !== "string") return null;
+      return {
+        id,
+        body: { type, caseUuid: record["caseUuid"], tcid: record["tcid"], name: record["name"] },
+      };
+    }
+    return { id, body: { type, tcid: record["tcid"], name: record["name"] } };
+  }
+
+  if (CASE_REF_TYPES.has(type)) {
+    if (typeof record["caseUuid"] !== "string" || record["caseUuid"] === "") return null;
+    return {
+      id,
+      body: { type: type as CaseRefCommand["type"], caseUuid: record["caseUuid"] },
+    };
+  }
+
+  if (type === "save-case") {
+    if (typeof record["caseUuid"] !== "string") return null;
+    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
+    const expected = record["expectedActiveRevisionId"];
+    if (expected !== null && typeof expected !== "string") return null;
+    return {
+      id,
+      body: {
+        type: "save-case",
+        caseUuid: record["caseUuid"],
+        definition: record["definition"],
+        expectedActiveRevisionId: expected,
+        ...(typeof record["note"] === "string" ? { note: record["note"] } : {}),
+      },
+    };
+  }
+
+  if (type === "apply-field-edits") {
+    const edits = record["edits"];
+    if (!Array.isArray(edits)) return null;
+    const cleaned: { selector: string; kind: string; value?: string; checked?: boolean }[] = [];
+    for (const entry of edits) {
+      if (typeof entry !== "object" || entry === null) return null;
+      const row = entry as Record<string, unknown>;
+      if (typeof row["selector"] !== "string" || row["selector"] === "") return null;
+      if (typeof row["kind"] !== "string") return null;
+      cleaned.push({
+        selector: row["selector"],
+        kind: row["kind"],
+        ...(typeof row["value"] === "string" ? { value: row["value"] } : {}),
+        ...(typeof row["checked"] === "boolean" ? { checked: row["checked"] } : {}),
+      });
+    }
+    return { id, body: { type: "apply-field-edits", edits: cleaned } };
+  }
+
+  if (type === "capture-checkpoint") {
+    return {
+      id,
+      body: {
+        type: "capture-checkpoint",
+        ...(typeof record["caption"] === "string" ? { caption: record["caption"] } : {}),
+      },
+    };
+  }
+
+  if (type === "recapture-checkpoint") {
+    if (typeof record["checkpoint"] !== "object" || record["checkpoint"] === null) return null;
+    return { id, body: { type: "recapture-checkpoint", checkpoint: record["checkpoint"] } };
+  }
+
+  if (type === "run-case") {
+    if (typeof record["caseUuid"] !== "string" || record["caseUuid"] === "") return null;
+    return {
+      id,
+      body: {
+        type: "run-case",
+        caseUuid: record["caseUuid"],
+        ...(typeof record["throughStepId"] === "string" ? { throughStepId: record["throughStepId"] } : {}),
+        ...(typeof record["sectionId"] === "string" ? { sectionId: record["sectionId"] } : {}),
+      },
+    };
+  }
+
+  if (type === "open-run") {
+    if (typeof record["runId"] !== "string" || record["runId"] === "") return null;
+    return { id, body: { type: "open-run", runId: record["runId"] } };
+  }
+
+  if (type === "restore-revision") {
+    if (typeof record["caseUuid"] !== "string" || typeof record["revisionId"] !== "string") return null;
+    return {
+      id,
+      body: { type: "restore-revision", caseUuid: record["caseUuid"], revisionId: record["revisionId"] },
+    };
+  }
+
+  if (type === "archive-case") {
+    if (typeof record["caseUuid"] !== "string" || typeof record["archived"] !== "boolean") return null;
+    return { id, body: { type: "archive-case", caseUuid: record["caseUuid"], archived: record["archived"] } };
+  }
+
+  if (type === "save-draft") {
+    if (typeof record["caseUuid"] !== "string" || typeof record["payload"] !== "string") return null;
+    const base = record["baseRevisionId"];
+    if (base !== null && typeof base !== "string") return null;
+    return {
+      id,
+      body: {
+        type: "save-draft",
+        caseUuid: record["caseUuid"],
+        payload: record["payload"],
+        baseRevisionId: base,
+      },
+    };
+  }
+
+  return null;
+}

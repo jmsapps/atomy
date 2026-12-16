@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Atomy harness page</title>
+<main>
+  <h1>Harness page</h1>
+  <button id="ping" type="button">Ping</button>
+  <p id="result">idle</p>
+</main>
+<script>
+  document.getElementById("ping").addEventListener("click", () => {
+    document.getElementById("result").textContent = "pong";
+  });
+</script>

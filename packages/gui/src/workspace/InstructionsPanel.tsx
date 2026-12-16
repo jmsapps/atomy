@@ -1,0 +1,42 @@
+import { instructionRows } from "@atomy/core";
+import type { ReactNode } from "react";
+import type { Workspace } from "./useWorkspace.js";
+
+export function InstructionsPanel({ workspace }: { workspace: Workspace }): ReactNode {
+  const rows = instructionRows(workspace.draft);
+
+  if (rows.length === 0) {
+    return (
+      <p className="muted" id="instructions-empty">
+        Instructions appear here as soon as the case has a step.
+      </p>
+    );
+  }
+
+  return (
+    <table className="grid">
+      <caption className="muted">Manual instructions for this revision</caption>
+      <thead>
+        <tr>
+          <th scope="col">#</th>
+          <th scope="col">Instruction</th>
+          <th scope="col">Expected result</th>
+          <th scope="col">Evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.stepId} className={row.enabled ? undefined : "disabled"}>
+            <td>{row.number}</td>
+            <td>
+              {row.instruction}
+              {!row.enabled && <span className="muted"> (disabled)</span>}
+            </td>
+            <td>{row.expected}</td>
+            <td>{row.evidence}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}

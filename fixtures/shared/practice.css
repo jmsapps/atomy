@@ -1,0 +1,160 @@
+/* Shared stylesheet for both Atomy practice applications.
+   Identical rules on both targets so a recorded case frames the same way. */
+
+:root {
+  --extra-spacing: 0px;
+  --ink: #15181d;
+  --muted: #5a6472;
+  --line: #d6dbe3;
+  --accent: #1d4ed8;
+  --danger: #b4252d;
+  --surface: #ffffff;
+  --ground: #f4f6f9;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--ground);
+}
+
+.practice-banner {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 20;
+  padding: 10px 20px;
+  background: #fde68a;
+  border-bottom: 1px solid #d9a441;
+  font-weight: 600;
+}
+
+.practice-shell { padding: 64px 24px 48px; max-width: 980px; margin: 0 auto; }
+
+.practice-nav {
+  position: sticky;
+  top: 44px;
+  z-index: 10;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 0;
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
+}
+
+.spacer { height: var(--extra-spacing); }
+
+.title-area { position: relative; }
+
+/* Covers the page title exactly, for obstruction practice (AT-08). */
+.cover {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  padding: 8px 16px;
+  background: #111827;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+[hidden] { display: none !important; }
+
+h1 { font-size: 28px; margin: 24px 0 8px; }
+h2 { font-size: 20px; margin: 24px 0 8px; }
+h3 { font-size: 16px; margin: 16px 0 6px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 20px;
+  margin: 16px 0;
+}
+
+.field { display: grid; gap: 4px; margin: 12px 0; max-width: 420px; }
+label { font-weight: 600; font-size: 14px; }
+input, select, textarea {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+input:disabled, textarea:disabled, select:disabled { background: #eef1f5; color: var(--muted); }
+input[readonly] { background: #eef1f5; }
+
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  cursor: pointer;
+}
+button.secondary { background: var(--surface); color: var(--accent); }
+button.link { background: none; border: none; color: var(--accent); text-decoration: underline; padding: 0; }
+
+.error { color: var(--danger); font-weight: 600; }
+.muted { color: var(--muted); }
+
+.outer-scroll {
+  max-height: 160px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface);
+}
+.inner-scroll {
+  max-height: 90px;
+  overflow: auto;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 10px;
+  margin-top: 10px;
+}
+
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+
+.menu {
+  position: absolute;
+  right: 0;
+  margin-top: 6px;
+  min-width: 180px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.14);
+}
+.menu button { display: block; width: 100%; text-align: left; background: none; color: var(--ink); border: none; }
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 30;
+}
+.dialog-panel {
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 24px;
+  max-width: 420px;
+}
+
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; padding: 12px 16px; }
+legend { font-weight: 700; padding: 0 6px; }
+
+.pagination { display: flex; gap: 12px; align-items: center; margin-top: 16px; }
+.account-area { position: relative; margin-left: auto; }
