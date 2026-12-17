@@ -1,6 +1,7 @@
 import {
   ASSERT_PROPERTIES,
   generatedInstruction,
+  isOverrideStale,
   isPageProperty,
   needsExpected,
   operatorsFor,
@@ -256,6 +257,28 @@ export function PropertiesPanel({
       )}
 
       {step.kind === "screenshot" && (
+        <Field id="step-after" label="Linked to check" error={undefined}>
+          {() => (
+            <select
+              id="step-after"
+              value={step.after ?? ""}
+              onChange={(event) => set({ after: event.target.value })}
+            >
+              <option value="">Not linked</option>
+              {workspace.draft.sections
+                .flatMap((section) => section.steps)
+                .filter((candidate) => candidate.kind === "assert")
+                .map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.id}
+                  </option>
+                ))}
+            </select>
+          )}
+        </Field>
+      )}
+
+      {step.kind === "screenshot" && (
         <Field id="step-caption" label="Caption" error={undefined}>
           {() => (
             <input
@@ -360,7 +383,10 @@ export function PropertiesPanel({
             placeholder={generatedInstruction(step)}
             aria-invalid={invalid}
             aria-describedby={describedBy}
-            onChange={(event) => set({ description: event.target.value })}
+            onChange={(event) =>
+              // EDIT-03: remember what the wording was written for.
+              set({ description: event.target.value, descriptionBasis: generatedInstruction(step) })
+            }
           />
         )}
       </Field>
@@ -368,8 +394,20 @@ export function PropertiesPanel({
         Generated: {generatedInstruction(step)}
       </p>
 
+      {isOverrideStale(step) && (
+        <p className="error" role="alert" id="stale-override">
+          This wording was written for a different version of the step. Review it, or reset it to
+          the generated wording.
+        </p>
+      )}
+
       <div className="actions">
-        <button type="button" className="secondary" onClick={() => set({ description: "" })}>
+        <button
+          id="reset-wording"
+          type="button"
+          className="secondary"
+          onClick={() => set({ description: "", descriptionBasis: "" })}
+        >
           Reset wording
         </button>
         <button type="button" className="secondary" onClick={() => set({ enabled: !step.enabled })}>

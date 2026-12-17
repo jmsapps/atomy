@@ -66,17 +66,31 @@ export interface Step {
   readonly scope?: StepTarget;
   /** SHOT-02: the saved framing settings for a screenshot step. */
   readonly checkpoint?: ScreenshotCheckpoint;
+  /** ASSERT-03: a checkpoint linked to the check it follows. */
+  readonly after?: string;
+  /**
+   * EDIT-03: the generated wording at the moment the override was written. When the
+   * step's properties move on, the override is flagged stale for review.
+   */
+  readonly descriptionBasis?: string;
 }
 
 export interface Section {
   readonly id: string;
   readonly name: string;
   readonly steps: readonly Step[];
+  /** EDIT-01: collapsed is an editor view state; enabled travels with the case. */
+  readonly collapsed?: boolean;
+  readonly enabled?: boolean;
 }
 
 export interface CaseDraft {
   readonly uuid: string;
   readonly title: string;
+  /** LIB-04: business metadata from the workbook, carried through every edit. */
+  readonly reqId: string;
+  readonly description: string;
+  readonly preconditions: readonly string[];
   readonly sections: readonly Section[];
   readonly selectedStepId: string | null;
   readonly dirty: boolean;
@@ -84,7 +98,16 @@ export interface CaseDraft {
 
 export function createDraft(title = "Untitled case"): CaseDraft {
   const section: Section = { id: "steps", name: "Steps", steps: [] };
-  return { uuid: newUuid(), title, sections: [section], selectedStepId: null, dirty: false };
+  return {
+    uuid: newUuid(),
+    title,
+    reqId: "",
+    description: "",
+    preconditions: [],
+    sections: [section],
+    selectedStepId: null,
+    dirty: false,
+  };
 }
 
 export function allSteps(draft: CaseDraft): readonly Step[] {
@@ -149,7 +172,11 @@ export function insertStep(
 }
 
 /** EDIT-01: edits retain identity. */
-export function updateStep(draft: CaseDraft, stepId: string, changes: Partial<Omit<Step, "id">>): CaseDraft {
+export function updateStep(
+  draft: CaseDraft,
+  stepId: string,
+  changes: Partial<Omit<Step, "id">>,
+): CaseDraft {
   return {
     ...draft,
     dirty: true,
@@ -215,6 +242,150 @@ export function removeStep(draft: CaseDraft, stepId: string): CaseDraft {
 
 export function selectStep(draft: CaseDraft, stepId: string | null): CaseDraft {
   return { ...draft, selectedStepId: stepId };
+}
+
+// ------------------------------------------------------------------- sections
+
+export interface SectionChange {
+  readonly name?: string;
+  readonly collapsed?: boolean;
+  readonly enabled?: boolean;
+}
+
+export function addSection(draft: CaseDraft, name: string): { draft: CaseDraft; sectionId: string } {
+  const taken = new Set(draft.sections.map((section) => section.id));
+  const id = uniqueId(name, taken, "section");
+  return {
+    draft: {
+      ...draft,
+      dirty: true,
+      sections: [...draft.sections, { id, name, steps: [] }],
+    },
+    sectionId: id,
+  };
+}
+
+/** EDIT-01: rename, collapse or disable a section without touching its steps. */
+export function updateSection(draft: CaseDraft, sectionId: string, change: SectionChange): CaseDraft {
+  return {
+    ...draft,
+    dirty: true,
+    sections: draft.sections.map((section) =>
+      section.id === sectionId ? { ...section, ...change } : section,
+    ),
+  };
+}
+
+export function moveSection(draft: CaseDraft, sectionId: string, offset: number): CaseDraft {
+  const from = draft.sections.findIndex((section) => section.id === sectionId);
+  if (from === -1) return draft;
+  const to = Math.max(0, Math.min(from + offset, draft.sections.length - 1));
+  if (to === from) return draft;
+  const sections = [...draft.sections];
+  const [moved] = sections.splice(from, 1);
+  if (moved === undefined) return draft;
+  sections.splice(to, 0, moved);
+  return { ...draft, dirty: true, sections };
+}
+
+export function removeSection(draft: CaseDraft, sectionId: string): CaseDraft {
+  const remaining = draft.sections.filter((section) => section.id !== sectionId);
+  if (remaining.length === draft.sections.length) return draft;
+  const stillThere = new Set(remaining.flatMap((section) => section.steps).map((step) => step.id));
+  return {
+    ...draft,
+    dirty: true,
+    sections: remaining,
+    selectedStepId:
+      draft.selectedStepId !== null && stillThere.has(draft.selectedStepId)
+        ? draft.selectedStepId
+        : null,
+  };
+}
+
+/** EDIT-01: a step keeps its identity when it moves to another section. */
+export function moveStepToSection(
+  draft: CaseDraft,
+  stepId: string,
+  sectionId: string,
+  index?: number,
+): CaseDraft {
+  const step = findStep(draft, stepId);
+  if (step === undefined) return draft;
+  if (!draft.sections.some((section) => section.id === sectionId)) return draft;
+
+  return {
+    ...draft,
+    dirty: true,
+    sections: draft.sections.map((section) => {
+      if (section.id === sectionId) {
+        const without = section.steps.filter((entry) => entry.id !== stepId);
+        const at = index === undefined ? without.length : Math.max(0, Math.min(index, without.length));
+        return { ...section, steps: [...without.slice(0, at), step, ...without.slice(at)] };
+      }
+      return { ...section, steps: section.steps.filter((entry) => entry.id !== stepId) };
+    }),
+  };
+}
+
+export interface RangeReplacement {
+  readonly draft: CaseDraft;
+  readonly insertedIds: readonly string[];
+  /** Steps whose evidence link pointed at something the replacement removed. */
+  readonly brokenLinks: readonly Step[];
+}
+
+/**
+ * EDIT-02: replace a selected range with recorded steps.
+ *
+ * The replacement lands where the range was. Steps outside the range keep their
+ * identity, and any evidence link into the range is reported so it can be reconciled
+ * explicitly rather than silently dropped.
+ */
+export function replaceRange(
+  draft: CaseDraft,
+  stepIds: readonly string[],
+  replacements: readonly NewStep[],
+): RangeReplacement {
+  const removing = new Set(stepIds);
+  if (removing.size === 0) return { draft, insertedIds: [], brokenLinks: [] };
+
+  const section = draft.sections.find((entry) => entry.steps.some((step) => removing.has(step.id)));
+  if (section === undefined) return { draft, insertedIds: [], brokenLinks: [] };
+
+  const at = section.steps.findIndex((step) => removing.has(step.id));
+  const brokenLinks = allSteps(draft).filter(
+    (step) => step.after !== undefined && removing.has(step.after) && !removing.has(step.id),
+  );
+
+  let next: CaseDraft = {
+    ...draft,
+    dirty: true,
+    sections: draft.sections.map((entry) =>
+      entry.id === section.id
+        ? { ...entry, steps: entry.steps.filter((step) => !removing.has(step.id)) }
+        : entry,
+    ),
+  };
+
+  const insertedIds: string[] = [];
+  for (const [offset, replacement] of replacements.entries()) {
+    const result = insertStep(next, section.id, replacement, at + offset);
+    next = result.draft;
+    insertedIds.push(result.stepId);
+  }
+
+  return {
+    draft: { ...next, selectedStepId: insertedIds[0] ?? null },
+    insertedIds,
+    brokenLinks,
+  };
+}
+
+/** EDIT-01: what would break if this step were deleted. */
+export function dependentSteps(draft: CaseDraft, stepId: string): readonly Step[] {
+  if (stepId === "") return [];
+  return allSteps(draft).filter((step) => step.after === stepId);
 }
 
 const CREDENTIAL_LABEL: Record<string, string> = {
@@ -288,6 +459,13 @@ export function generatedInstruction(step: Step): string {
   }
 }
 
+/** EDIT-03: an override no longer matching the step it was written for. */
+export function isOverrideStale(step: Step): boolean {
+  if (step.description === undefined || step.description === "") return false;
+  if (step.descriptionBasis === undefined) return false;
+  return step.descriptionBasis !== generatedInstruction(step);
+}
+
 export function instructionFor(step: Step): string {
   if (step.kind === "manual") return step.description ?? generatedInstruction(step);
   return step.description !== undefined && step.description !== "" ? step.description : generatedInstruction(step);
@@ -358,6 +536,9 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
   id: string;
   name: string;
   revisionId: string;
+  reqId?: string;
+  description?: string;
+  preconditions?: readonly string[];
   sections: readonly Section[];
 } {
   return {
@@ -367,6 +548,10 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
     id: identity.id,
     name: draft.title,
     revisionId: identity.revisionId,
+    // Business metadata survives automation (LIB-04).
+    ...(draft.reqId === "" ? {} : { reqId: draft.reqId }),
+    ...(draft.description === "" ? {} : { description: draft.description }),
+    ...(draft.preconditions.length === 0 ? {} : { preconditions: draft.preconditions }),
     sections: draft.sections.map((section) => ({
       id: section.id,
       name: section.name,
@@ -378,11 +563,17 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
 export function definitionToDraft(definition: {
   uuid: string;
   name: string;
+  reqId?: string;
+  description?: string;
+  preconditions?: readonly string[];
   sections: readonly Section[];
 }): CaseDraft {
   return {
     uuid: definition.uuid,
     title: definition.name,
+    reqId: definition.reqId ?? "",
+    description: definition.description ?? "",
+    preconditions: [...(definition.preconditions ?? [])],
     sections: definition.sections.map((section) => ({
       id: section.id,
       name: section.name,

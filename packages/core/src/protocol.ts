@@ -37,7 +37,8 @@ export interface RecorderCommand {
     | "cancel-recording"
     | "inspect"
     | "discover-fields"
-    | "cancel-run";
+    | "cancel-run"
+    | "cancel-import";
 }
 
 export interface LibraryCommand {
@@ -83,6 +84,16 @@ export interface DuplicateCaseCommand {
   readonly caseUuid: string;
   readonly tcid: string;
   readonly name: string;
+}
+
+export interface ExportReportCommand {
+  readonly type: "export-report";
+  readonly caseUuids: readonly string[];
+}
+
+export interface CommitImportCommand {
+  readonly type: "commit-import";
+  readonly tcids: readonly string[];
 }
 
 export interface CaptureCheckpointCommand {
@@ -145,7 +156,9 @@ export type CommandBody =
   | RunCaseCommand
   | OpenRunCommand
   | CaptureCheckpointCommand
-  | RecaptureCheckpointCommand;
+  | RecaptureCheckpointCommand
+  | CommitImportCommand
+  | ExportReportCommand;
 
 export interface Command {
   readonly id: string;
@@ -250,6 +263,29 @@ export interface RunFinishedEvent {
   readonly steps: readonly RunStepMessage[];
 }
 
+export interface ExportProgressEvent {
+  readonly type: "export-progress";
+  readonly done: number;
+  readonly total: number;
+  readonly tcid: string;
+}
+
+export interface ExportFinishedEvent {
+  readonly type: "export-finished";
+  readonly folder: string;
+  readonly workbook: string;
+  readonly cases: readonly { tcid: string; folder: string; images: number }[];
+}
+
+export interface ImportCommittedEvent {
+  readonly type: "import-committed";
+  readonly receipt: {
+    readonly added: readonly string[];
+    readonly skipped: readonly string[];
+    readonly unchanged: readonly string[];
+  };
+}
+
 export interface CheckpointEvent {
   readonly type: "checkpoint";
   readonly reason: "captured" | "recaptured";
@@ -313,7 +349,10 @@ export type ServerEvent =
   | RunProgressEvent
   | RunFinishedEvent
   | RunOpenedEvent
-  | CheckpointEvent;
+  | CheckpointEvent
+  | ImportCommittedEvent
+  | ExportProgressEvent
+  | ExportFinishedEvent;
 
 const SIMPLE_TYPES = new Set([
   "close-target",
@@ -327,6 +366,7 @@ const SIMPLE_TYPES = new Set([
   "inspect",
   "discover-fields",
   "cancel-run",
+  "cancel-import",
 ]);
 
 const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
@@ -439,6 +479,18 @@ export function parseCommand(raw: unknown): Command | null {
       });
     }
     return { id, body: { type: "apply-field-edits", edits: cleaned } };
+  }
+
+  if (type === "export-report") {
+    const caseUuids = record["caseUuids"];
+    if (!Array.isArray(caseUuids) || caseUuids.some((entry) => typeof entry !== "string")) return null;
+    return { id, body: { type: "export-report", caseUuids: caseUuids as string[] } };
+  }
+
+  if (type === "commit-import") {
+    const tcids = record["tcids"];
+    if (!Array.isArray(tcids) || tcids.some((entry) => typeof entry !== "string")) return null;
+    return { id, body: { type: "commit-import", tcids: tcids as string[] } };
   }
 
   if (type === "capture-checkpoint") {

@@ -17,6 +17,7 @@ import {
   type ScreenshotCheckpoint,
 } from "@atomy/core";
 import { captureViewport, CaptureSuppressed } from "./capture.js";
+import { instrumentationSource } from "./instrumentation.js";
 import type { CredentialPair } from "./step-execution.js";
 
 export type RecorderMode = "idle" | "recording" | "paused" | "stopped";
@@ -85,6 +86,7 @@ export class RecorderSession {
   /** Arrival order across page events and observed navigations alike. */
   #ordinal = 0;
   #startPath: string | undefined;
+  #recorded = false;
   #credentials: CredentialPair | null = null;
   #sawInitialNavigation = false;
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
@@ -230,11 +232,34 @@ export class RecorderSession {
 
   // ------------------------------------------------------------------- modes
 
+  /**
+   * REC-01: a recording that follows a finished one starts clean. Finishing tore the
+   * instrumentation down, so it is installed again here, the finished recording's
+   * events are dropped, and only the first recording opens the case by navigating to
+   * the start path.
+   */
   async start(page: Page): Promise<void> {
+    // Recording resumes from inspection or a pause; it begins afresh only after a
+    // recording was finished.
+    if (this.#mode === "stopped" || this.#mode === "idle") {
+      this.#events = [];
+      this.#acknowledged = 0;
+      if (this.#recorded) this.#startPath = undefined;
+      this.#recorded = true;
+    }
     this.#mode = "recording";
     this.#pauseReason = null;
+    this.#gapFlagged = false;
+    await this.#install(page);
     await this.#applyMode(page);
     this.#publish();
+  }
+
+  async #install(page: Page): Promise<void> {
+    const source = instrumentationSource(this.sessionId);
+    for (const frame of page.frames()) {
+      await frame.evaluate(source).catch(() => undefined);
+    }
   }
 
   async pause(page: Page | null, reason: string): Promise<void> {

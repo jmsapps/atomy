@@ -36,6 +36,27 @@ test.describe("safe ordered capture (ST-5.1)", () => {
     expect(clicks).toEqual(["click Show recovery options"]);
   });
 
+  test("recording again after finishing captures afresh (REC-01)", async () => {
+    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    await harness.session.start(harness.page);
+
+    await harness.page.getByRole("button", { name: "Show recovery options" }).click();
+    await expect.poll(() => stepSummaries(harness.session).length).toBeGreaterThan(0);
+    await harness.session.finish(harness.page);
+
+    // Finishing tore the instrumentation down. A second recording has to arm it
+    // again, and must not carry the first recording's steps into the new one.
+    await harness.session.start(harness.page);
+    expect(stepSummaries(harness.session)).toEqual([]);
+
+    await harness.page.getByRole("button", { name: "Show recovery options" }).click();
+    await expect.poll(() => stepSummaries(harness.session).length).toBeGreaterThan(0);
+
+    const second = stepSummaries(harness.session);
+    // One step, not two: the earlier recording did not leak into this one.
+    expect(second).toEqual(["click Show recovery options"]);
+  });
+
   test("leaves the target's layout, scrolling and focus untouched", async () => {
     harness = await openRecorderTarget(`${PYSX_URL}/dashboard`);
     const page = harness.page;

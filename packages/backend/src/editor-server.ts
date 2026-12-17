@@ -7,6 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { CaseDefinition } from "@atomy/core";
 import {
   newSessionToken,
+  newUuid,
   parseCommand,
   parseTargetUrl,
   PROTOCOL_VERSION,
@@ -19,6 +20,12 @@ import type { ScreenshotCheckpoint } from "@atomy/core";
 import { StaleWriteError, type StoredRunSummary, type WorkspaceStore } from "./workspace-store.js";
 import { runCase, type RunRecord, type RunStepRecord } from "./runner.js";
 import { freezePlan, type RunRange } from "@atomy/core";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { commitImport, planImport, type ImportPreview } from "./workbook-import.js";
+import { readWorkbook, type WorkbookReading } from "./workbook.js";
+import { exportRunFolder, type ExportSelection } from "./report-export.js";
+import type { SourceSnapshot } from "./workbook.js";
 import type { Page } from "playwright";
 
 function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
@@ -65,6 +72,8 @@ export interface EditorServerOptions {
   readonly workspaceId?: string;
   /** Runs are headed for QA; automated verification sets this. */
   readonly runHeadless?: boolean;
+  /** Where REPORT-02 folders are written. */
+  readonly reportsRoot?: string;
   /** 0 selects a free loopback port (GUI-01). */
   readonly port?: number;
   /** Prefills the target field from the --url launch argument (GUI-01). */
@@ -98,6 +107,7 @@ export class EditorServer {
   #wss: WebSocketServer | null = null;
   #address: EditorAddress | null = null;
   #cancelRun: AbortController | null = null;
+  #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   #unsubscribe: (() => void) | null = null;
 
   constructor(options: EditorServerOptions) {
@@ -182,6 +192,35 @@ export class EditorServer {
           prefillUrl: this.#options.prefillUrl ?? null,
         }),
       );
+      return;
+    }
+
+    // LIB-02: a workbook is uploaded here, previewed, and only then committed.
+    if (requested.pathname === "/workbook" && request.method === "POST") {
+      if (!this.#authorized(request)) {
+        response.writeHead(401, { "content-type": "text/plain" }).end("unauthorized");
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const directory = await mkdtemp(join(tmpdir(), "atomy-upload-"));
+      const file = join(directory, "workbook.xlsx");
+      await writeFile(file, Buffer.concat(chunks));
+
+      try {
+        const reading = await readWorkbook(file);
+        const preview = planImport(this.#store(), this.#workspaceId(), reading);
+        this.#pendingImport = { reading, preview };
+        response
+          .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+          .end(JSON.stringify(preview));
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        this.#pendingImport = null;
+        response
+          .writeHead(400, { "content-type": "application/json" })
+          .end(JSON.stringify({ error: `That file could not be read as a workbook. ${message}` }));
+      }
       return;
     }
 
@@ -458,6 +497,67 @@ export class EditorServer {
           });
           return ok();
         }
+
+        case "export-report": {
+          const store = this.#store();
+          const selections: ExportSelection[] = [];
+          for (const caseUuid of command.body.caseUuids) {
+            const row = store.getCase(caseUuid);
+            const definition = store.readActive(caseUuid);
+            if (row === null || definition === null) continue;
+            const latest = store.latestRun(caseUuid);
+            selections.push({
+              definition,
+              source:
+                row.sourceSnapshot === null
+                  ? null
+                  : (JSON.parse(row.sourceSnapshot) as SourceSnapshot),
+              run: latest === null ? store.readRun("") : store.readRun(latest.runId),
+              revisionNumber: row.activeNumber,
+            });
+          }
+          if (selections.length === 0) throw new Error("Select at least one case to export.");
+
+          const credentials = this.#options.recorder?.credentials;
+          const result = await exportRunFolder(selections, {
+            destination: this.#options.reportsRoot ?? join(homedir(), ".atomy", "reports"),
+            runId: selections.find((entry) => entry.run !== null)?.run?.runId ?? newUuid(),
+            ...(credentials === undefined
+              ? {}
+              : { secrets: [credentials.username, credentials.password] }),
+            onProgress: (done, total, tcid) => {
+              this.#send(socket, { type: "export-progress", done, total, tcid });
+            },
+          });
+
+          this.#send(socket, {
+            type: "export-finished",
+            folder: result.folder,
+            workbook: result.workbook,
+            cases: result.cases,
+          });
+          return ok();
+        }
+
+        case "commit-import": {
+          const pending = this.#pendingImport;
+          if (pending === null) throw new Error("No workbook is waiting to be imported.");
+          const receipt = commitImport(
+            this.#store(),
+            this.#workspaceId(),
+            pending.reading,
+            pending.preview,
+            command.body.tcids,
+          );
+          this.#pendingImport = null;
+          this.#publishLibrary({});
+          this.#send(socket, { type: "import-committed", receipt });
+          return ok();
+        }
+
+        case "cancel-import":
+          this.#pendingImport = null;
+          return ok();
 
         case "run-case":
           await this.#run(command.body.caseUuid, socket, {

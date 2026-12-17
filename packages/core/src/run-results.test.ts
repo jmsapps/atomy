@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createDraft, insertStep, updateStep, type CaseDraft } from "./case-draft.js";
+import {
+  createDraft,
+  generatedInstruction,
+  insertStep,
+  instructionFor,
+  isOverrideStale,
+  updateStep,
+  type CaseDraft,
+} from "./case-draft.js";
 import { firstFailure, instructionRows, summarize, type RunResult } from "./run-results.js";
 
 function loginDraft(): CaseDraft {
@@ -78,5 +86,69 @@ describe("run summary (RUN-05)", () => {
     const result = run(["passed", "failed", "failed"]);
     expect(firstFailure(result)?.stepId).toBe(ids[1]);
     expect(firstFailure({ state: "passed", steps: [] })).toBeUndefined();
+  });
+});
+
+describe("instruction preview details (ST-10.5)", () => {
+  it("links a checkpoint's evidence to the check it follows", () => {
+    let draft = createDraft("Login");
+    draft = insertStep(draft, "steps", {
+      kind: "assert",
+      target: { role: "heading", name: "Dashboard" },
+      property: "visibility",
+      operator: "visible",
+    }).draft;
+    draft = insertStep(draft, "steps", {
+      kind: "screenshot",
+      caption: "the dashboard",
+      after: "check-dashboard",
+    }).draft;
+
+    const rows = instructionRows(draft);
+    expect(rows.find((row) => row.stepId === "check-dashboard")?.evidence).toBe("the dashboard");
+    expect(rows.find((row) => row.stepId === "shot-the-dashboard")?.evidence).toBe("the dashboard");
+  });
+
+  it("marks every step of a disabled section as disabled", () => {
+    let draft = createDraft("Login");
+    draft = insertStep(draft, "steps", { kind: "action", action: "goto", value: "/login" }).draft;
+    const disabled: CaseDraft = {
+      ...draft,
+      sections: draft.sections.map((section) => ({ ...section, enabled: false })),
+    };
+    expect(instructionRows(disabled).every((row) => row.enabled)).toBe(false);
+  });
+});
+
+describe("reviewed wording (EDIT-03)", () => {
+  const base = {
+    id: "fill",
+    kind: "action" as const,
+    enabled: true,
+    action: "fill" as const,
+    target: { label: "Email" },
+    value: "qa@example.test",
+  };
+
+  it("is not stale with no override, or with an override just written", () => {
+    expect(isOverrideStale(base)).toBe(false);
+    const written = { ...base, description: "Enter the account", descriptionBasis: generatedInstruction(base) };
+    expect(isOverrideStale(written)).toBe(false);
+  });
+
+  it("goes stale when the bound field changes underneath it", () => {
+    const written = { ...base, description: "Enter the account", descriptionBasis: generatedInstruction(base) };
+    const changed = { ...written, value: "someone.else@example.test" };
+    expect(isOverrideStale(changed)).toBe(true);
+    // The override still wins until it is reviewed.
+    expect(instructionFor(changed)).toBe("Enter the account");
+  });
+
+  it("is no longer stale once the wording is reset", () => {
+    const written = { ...base, description: "Enter the account", descriptionBasis: generatedInstruction(base) };
+    const changed = { ...written, value: "someone.else@example.test" };
+    const reset = { ...changed, description: "", descriptionBasis: "" };
+    expect(isOverrideStale(reset)).toBe(false);
+    expect(instructionFor(reset)).toBe(generatedInstruction(reset));
   });
 });

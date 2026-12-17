@@ -91,8 +91,16 @@ test.describe("first-run workspace (ST-4.1)", () => {
     await page.getByRole("button", { name: "Case", exact: true }).click();
     await expect(page.getByLabel("Case title")).toBeVisible();
 
+    // Reports is a working destination now, not a placeholder.
+    await page.getByRole("button", { name: "Reports", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Export the report folder" })).toBeVisible();
+    await expect(page.locator("#reserved-note")).toHaveCount(0);
+    await page.getByRole("button", { name: "Case", exact: true }).click();
+    await expect(page.getByLabel("Case title")).toBeVisible();
+
     // Every still-reserved destination explains itself and offers a way back.
-    for (const item of ["Blocks", "Reports", "Settings"]) {
+    for (const item of ["Blocks", "Settings"]) {
       await page.getByRole("button", { name: item }).click();
       await expect(page.getByRole("heading", { name: item })).toBeVisible();
       await expect(page.locator("#reserved-note")).not.toHaveText("");

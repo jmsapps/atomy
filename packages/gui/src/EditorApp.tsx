@@ -18,7 +18,8 @@ import { PropertiesPanel } from "./workspace/PropertiesPanel.js";
 import { InstructionsPanel } from "./workspace/InstructionsPanel.js";
 import { ResultsPanel } from "./workspace/ResultsPanel.js";
 import { RecordingPanel } from "./workspace/RecordingPanel.js";
-import { LibraryPanel } from "./workspace/LibraryPanel.js";
+import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
+import { ReportsPanel } from "./workspace/ReportsPanel.js";
 
 interface SessionInfo {
   readonly editorUrl: string;
@@ -44,12 +45,18 @@ const MODE_WORDING: Record<RecordingMode, string> = {
 const RESERVED = [
   { id: "library", label: "Library", note: "Saved cases arrive with local storage." },
   { id: "blocks", label: "Blocks", note: "Reusable blocks arrive with the block library." },
-  { id: "reports", label: "Reports", note: "Run history arrives with reporting." },
   { id: "settings", label: "Settings", note: "Profiles and retention arrive with settings." },
 ] as const;
 
-type Place = "case" | (typeof RESERVED)[number]["id"];
+type Place = "case" | "reports" | (typeof RESERVED)[number]["id"];
 type Tab = "instructions" | "results";
+
+function instructionOf(workspace: ReturnType<typeof useWorkspace>, stepId: string): string {
+  const step = workspace.draft.sections
+    .flatMap((section) => section.steps)
+    .find((entry) => entry.id === stepId);
+  return step === undefined ? "" : (step.description ?? step.id);
+}
 
 export function EditorApp({ token }: { token: string }): ReactNode {
   const workspace = useWorkspace();
@@ -83,6 +90,17 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [viewingPastRun, setViewingPastRun] = useState(false);
   const [diagnostic, setDiagnostic] = useState(false);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const [importPreview, setImportPreview] = useState<ImportPreviewMessage | null>(null);
+  const [importError, setImportError] = useState("");
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number; tcid: string } | null>(null);
+  const [exportResult, setExportResult] = useState<{
+    folder: string;
+    workbook: string;
+    cases: readonly { tcid: string; folder: string; images: number }[];
+  } | null>(null);
+  // EDIT-02: the step being replaced by the current recording, if any.
+  const [replacingStepId, setReplacingStepId] = useState<string | null>(null);
+  const [brokenLinks, setBrokenLinks] = useState<readonly { id: string }[]>([]);
   const [rangePreview, setRangePreview] = useState<{
     throughStepId: string;
     setup: readonly string[];
@@ -145,6 +163,20 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             definition === null ? createDraft(event.name) : definitionToDraft(definition),
           );
         }
+        return;
+      }
+      if (event.type === "export-progress") {
+        setExportProgress({ done: event.done, total: event.total, tcid: event.tcid });
+        return;
+      }
+      if (event.type === "export-finished") {
+        setExportProgress(null);
+        setExportResult({ folder: event.folder, workbook: event.workbook, cases: event.cases });
+        return;
+      }
+      if (event.type === "import-committed") {
+        setImportPreview(null);
+        setImportError("");
         return;
       }
       if (event.type === "checkpoint") {
@@ -258,7 +290,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
   useEffect(() => {
     if (!connected) return;
-    if (place !== "library") return;
+    if (place !== "library" && place !== "reports") return;
     void send({ type: "list-cases" });
   }, [connected, place, send]);
   const recordable = connected && targetState === "open";
@@ -299,6 +331,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           >
             Case
           </button>
+          <button
+            type="button"
+            className={`rail-item${place === "reports" ? " current" : ""}`}
+            aria-current={place === "reports" ? "page" : undefined}
+            onClick={() => setPlace("reports")}
+          >
+            Reports
+          </button>
           {RESERVED.map((item) => (
             <button
               key={item.id}
@@ -314,13 +354,48 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
         <main className="editor-body">
           {place !== "case" ? (
-            place === "library" ? (
+            place === "reports" ? (
+              <ReportsPanel
+                cases={library}
+                busy={busy}
+                progress={exportProgress}
+                result={exportResult}
+                onExport={(caseUuids) => {
+                  setExportResult(null);
+                  void send({ type: "export-report", caseUuids });
+                }}
+              />
+            ) : place === "library" ? (
               <LibraryPanel
                 cases={library}
                 openCaseUuid={openCaseUuid}
                 history={history}
                 runs={runHistory}
                 busy={busy}
+                importPreview={importPreview}
+                importError={importError}
+                onUploadWorkbook={(file) => {
+                  setImportError("");
+                  void file.arrayBuffer().then(async (bytes) => {
+                    const response = await fetch(`/workbook?token=${encodeURIComponent(token)}`, {
+                      method: "POST",
+                      body: bytes,
+                    });
+                    const payload = (await response.json()) as ImportPreviewMessage & { error?: string };
+                    if (!response.ok) {
+                      setImportPreview(null);
+                      setImportError(payload.error ?? "That workbook could not be read.");
+                      return;
+                    }
+                    setImportPreview(payload);
+                  });
+                }}
+                onCommitImport={(tcids) => void send({ type: "commit-import", tcids })}
+                onCancelImport={() => {
+                  setImportPreview(null);
+                  setImportError("");
+                  void send({ type: "cancel-import" });
+                }}
                 onOpenRun={(runId) => {
                   void send({ type: "open-run", runId }).then(() => setPlace("case"));
                 }}
@@ -585,6 +660,89 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 </div>
               </section>
 
+              {replacingStepId !== null && mode === "stopped" && recorderSteps.length > 0 && (
+                <section className="panel" aria-labelledby="replace-heading">
+                  <div className="panel-head">
+                    <h2 id="replace-heading">Replace {replacingStepId}</h2>
+                  </div>
+                  <div className="workspace-columns">
+                    <div>
+                      <h3>Original</h3>
+                      <p id="replace-original">
+                        {workspace.draft.sections
+                          .flatMap((section) => section.steps)
+                          .find((step) => step.id === replacingStepId)?.description ??
+                          instructionOf(workspace, replacingStepId)}
+                      </p>
+                    </div>
+                    <div>
+                      <h3>Proposed</h3>
+                      <ol className="recorded-list" aria-label="Proposed steps">
+                        {recorderSteps.map((step, index) => (
+                          <li key={`${step.action ?? step.kind}-${index}`}>
+                            {`${step.action ?? step.kind} ${step.targetName ?? step.targetLabel ?? ""} ${step.value ?? ""}`}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  </div>
+
+                  {brokenLinks.length > 0 && (
+                    <p className="error" role="alert" id="replace-links">
+                      {`${brokenLinks.length} linked step(s) pointed at what you replaced: ${brokenLinks
+                        .map((step) => step.id)
+                        .join(", ")}. Re-link them before saving.`}
+                    </p>
+                  )}
+
+                  <div className="actions">
+                    <button
+                      id="accept-replacement"
+                      type="button"
+                      onClick={() => {
+                        const broken = workspace.replaceRange(
+                          [replacingStepId],
+                          recorderSteps
+                            .filter((step) => step.kind !== "screenshot")
+                            .map((step) => ({
+                              kind: step.kind === "manual" ? ("manual" as const) : ("action" as const),
+                              ...(step.action === undefined ? {} : { action: step.action as never }),
+                              ...(step.targetName === undefined && step.targetLabel === undefined
+                                ? {}
+                                : {
+                                    target: {
+                                      ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
+                                      ...(step.targetName === undefined ? {} : { name: step.targetName }),
+                                      ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
+                                    },
+                                  }),
+                              ...(step.value === undefined ? {} : { value: step.value }),
+                              ...(step.unresolved === true ? { unresolved: true } : {}),
+                            })),
+                        );
+                        setBrokenLinks(broken.map((step) => ({ id: step.id })));
+                        setRecorderSteps([]);
+                        setReplacingStepId(null);
+                      }}
+                    >
+                      Accept the replacement
+                    </button>
+                    <button
+                      id="cancel-replacement"
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        setReplacingStepId(null);
+                        setRecorderSteps([]);
+                        void send({ type: "cancel-recording" });
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </section>
+              )}
+
               <RecordingPanel
                 mode={mode === "disconnected" ? "paused" : mode}
                 steps={recorderSteps}
@@ -645,6 +803,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
               <div className="workspace-columns">
                 <StepList
                   workspace={workspace}
+                  canRecordOver={targetState === "open" && mode !== "recording"}
+                  onRecordOver={(stepId) => {
+                    setReplacingStepId(stepId);
+                    setBrokenLinks([]);
+                    void send({ type: "start-recording" });
+                  }}
                   canRun={openCaseUuid !== null && targetState === "open" && !running}
                   onRunToHere={(stepId) => {
                     const plan = freezePlan(

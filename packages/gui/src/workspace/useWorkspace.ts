@@ -1,6 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
 import {
+  addSection,
   createDraft,
+  dependentSteps,
+  moveSection,
+  moveStepToSection,
+  removeSection,
+  replaceRange,
+  updateSection,
   draftErrors,
   duplicateStep,
   insertStep,
@@ -35,10 +42,38 @@ export interface Workspace {
   setStepOutcome(stepId: string, outcome: StepOutcome, observed: string): void;
   markSaved(): void;
   replace(draft: CaseDraft): void;
+  addSection(name: string): void;
+  renameSection(sectionId: string, name: string): void;
+  toggleCollapsed(sectionId: string): void;
+  toggleSectionEnabled(sectionId: string): void;
+  moveSection(sectionId: string, offset: number): void;
+  removeSection(sectionId: string): void;
+  moveToSection(stepId: string, sectionId: string, index?: number): void;
+  dependents(stepId: string): readonly Step[];
+  replaceRange(stepIds: readonly string[], steps: readonly NewStep[]): readonly Step[];
+  undo(): void;
+  redo(): void;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
 }
+
+const HISTORY_LIMIT = 50;
 
 export function useWorkspace(): Workspace {
   const [draft, setDraft] = useState<CaseDraft>(() => createDraft("Untitled case"));
+  // EDIT-01: undo and redo over the whole draft, bounded.
+  const [past, setPast] = useState<readonly CaseDraft[]>([]);
+  const [future, setFuture] = useState<readonly CaseDraft[]>([]);
+
+  const change = useCallback((apply: (current: CaseDraft) => CaseDraft) => {
+    setDraft((current) => {
+      const next = apply(current);
+      if (next === current) return current;
+      setPast((entries) => [...entries, current].slice(-HISTORY_LIMIT));
+      setFuture([]);
+      return next;
+    });
+  }, []);
   const [mode, setModeState] = useState<RecordingMode>("idle");
   const [run, setRun] = useState<RunResult>(EMPTY_RUN);
 
@@ -68,17 +103,67 @@ export function useWorkspace(): Workspace {
     run,
     errors,
     selected,
-    setTitle: (title) => setDraft((current) => ({ ...current, title, dirty: true })),
+    setTitle: (title) => change((current) => ({ ...current, title, dirty: true })),
+    // Selection is not an edit, so it never enters the history.
     select: (stepId) => setDraft((current) => selectStep(current, stepId)),
-    add: (step, index) => setDraft((current) => insertStep(current, "steps", step, index).draft),
-    update: (stepId, changes) => setDraft((current) => updateStep(current, stepId, changes)),
-    move: (stepId, offset) => setDraft((current) => moveStep(current, stepId, offset)),
-    duplicate: (stepId) => setDraft((current) => duplicateStep(current, stepId).draft),
-    remove: (stepId) => setDraft((current) => removeStep(current, stepId)),
+    add: (step, index) =>
+      change((current) =>
+        insertStep(current, current.sections.at(-1)?.id ?? "steps", step, index).draft,
+      ),
+    update: (stepId, changes) => change((current) => updateStep(current, stepId, changes)),
+    move: (stepId, offset) => change((current) => moveStep(current, stepId, offset)),
+    duplicate: (stepId) => change((current) => duplicateStep(current, stepId).draft),
+    remove: (stepId) => change((current) => removeStep(current, stepId)),
+    addSection: (name) => change((current) => addSection(current, name).draft),
+    renameSection: (sectionId, name) => change((current) => updateSection(current, sectionId, { name })),
+    toggleCollapsed: (sectionId) =>
+      change((current) =>
+        updateSection(current, sectionId, {
+          collapsed: !(current.sections.find((section) => section.id === sectionId)?.collapsed ?? false),
+        }),
+      ),
+    toggleSectionEnabled: (sectionId) =>
+      change((current) =>
+        updateSection(current, sectionId, {
+          enabled: !(current.sections.find((section) => section.id === sectionId)?.enabled ?? true),
+        }),
+      ),
+    moveSection: (sectionId, offset) => change((current) => moveSection(current, sectionId, offset)),
+    removeSection: (sectionId) => change((current) => removeSection(current, sectionId)),
+    moveToSection: (stepId, sectionId, index) =>
+      change((current) => moveStepToSection(current, stepId, sectionId, index)),
+    dependents: (stepId) => dependentSteps(draft, stepId),
+    replaceRange: (stepIds, steps) => {
+      const result = replaceRange(draft, stepIds, steps);
+      change(() => result.draft);
+      return result.brokenLinks;
+    },
+    canUndo: past.length > 0,
+    canRedo: future.length > 0,
+    undo: () =>
+      setDraft((current) => {
+        const previous = past.at(-1);
+        if (previous === undefined) return current;
+        setPast((entries) => entries.slice(0, -1));
+        setFuture((entries) => [current, ...entries].slice(0, HISTORY_LIMIT));
+        return previous;
+      }),
+    redo: () =>
+      setDraft((current) => {
+        const next = future[0];
+        if (next === undefined) return current;
+        setFuture((entries) => entries.slice(1));
+        setPast((entries) => [...entries, current].slice(-HISTORY_LIMIT));
+        return next;
+      }),
     setMode: setModeState,
     setRunState: (state) => setRun((current) => ({ ...current, state })),
     setStepOutcome,
     markSaved: () => setDraft((current) => ({ ...current, dirty: false })),
-    replace: (next) => setDraft(next),
+    replace: (next) => {
+      setPast([]);
+      setFuture([]);
+      setDraft(next);
+    },
   };
 }

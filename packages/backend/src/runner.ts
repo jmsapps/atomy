@@ -25,6 +25,8 @@ export interface RunStepRecord {
   readonly observed?: string;
   readonly reason?: string;
   readonly errorCategory?: ErrorCategory;
+  /** REPORT-01: where the captured image was written, for the report to copy. */
+  readonly evidencePath?: string;
   readonly durationMs: number;
 }
 
@@ -190,7 +192,10 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   const began = Date.now();
   const steps: RunStepRecord[] = [];
 
-  const browser = await chromium.launch({ headless: options.headless ?? true });
+  const headless = options.headless ?? true;
+  const browser = await chromium.launch(
+    headless ? { headless } : { headless, channel: "chrome" },
+  );
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -263,6 +268,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           expected: `${outcome.saved} landmarks`,
           observed: `${outcome.matched} of ${outcome.saved} in frame`,
           ...(outcome.detail === null ? {} : { reason: outcome.detail }),
+          ...(outcome.path === null ? {} : { evidencePath: outcome.path }),
           ...(failed ? { errorCategory: "capture" as const } : {}),
           durationMs: Date.now() - stepBegan,
         });

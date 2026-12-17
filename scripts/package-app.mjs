@@ -34,8 +34,16 @@ await writeFile(
 
 await cp("packages/gui/dist", join(OUT, "gui"), { recursive: true });
 
-// The server imports "@atomy/core"; inside the install that resolves to ../core.
+// The server imports "@atomy/core"; inside the install that resolves to ./core.
 const manifest = JSON.parse(await readFile("package.json", "utf8"));
+// Derive the install's dependencies from the backend's own manifest, so adding a
+// backend dependency can never leave the packaged editor unable to start.
+const backend = JSON.parse(await readFile("packages/backend/package.json", "utf8"));
+const dependencies = {
+  ...backend.dependencies,
+  // Shipped alongside the server rather than fetched.
+  "@atomy/core": "file:./core",
+};
 await writeFile(
   join(OUT, "package.json"),
   `${JSON.stringify(
@@ -45,7 +53,7 @@ await writeFile(
       private: true,
       type: "module",
       bin: { atomy: "./server/cli.js" },
-      dependencies: { "@atomy/core": "file:./core", playwright: "1.56.1", ws: "8.18.0" },
+      dependencies,
     },
     null,
     2,

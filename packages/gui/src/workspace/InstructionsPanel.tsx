@@ -5,6 +5,8 @@ import type { Workspace } from "./useWorkspace.js";
 export function InstructionsPanel({ workspace }: { workspace: Workspace }): ReactNode {
   const rows = instructionRows(workspace.draft);
 
+  const preconditions = workspace.draft.preconditions;
+
   if (rows.length === 0) {
     return (
       <p className="muted" id="instructions-empty">
@@ -14,6 +16,17 @@ export function InstructionsPanel({ workspace }: { workspace: Workspace }): Reac
   }
 
   return (
+    <>
+      {preconditions.length > 0 && (
+        <section aria-labelledby="preconditions-heading">
+          <h3 id="preconditions-heading">Preconditions</h3>
+          <ul id="preconditions" aria-label="Preconditions">
+            {preconditions.map((precondition) => (
+              <li key={precondition}>{precondition}</li>
+            ))}
+          </ul>
+        </section>
+      )}
     <table className="grid">
       <caption className="muted">Manual instructions for this revision</caption>
       <thead>
@@ -38,5 +51,6 @@ export function InstructionsPanel({ workspace }: { workspace: Workspace }): Reac
         ))}
       </tbody>
     </table>
+    </>
   );
 }

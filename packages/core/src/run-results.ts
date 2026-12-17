@@ -31,6 +31,16 @@ export interface InstructionRow {
 /** DOC-01: flatten exactly the draft the runner would use, in the same order. */
 export function instructionRows(draft: CaseDraft): readonly InstructionRow[] {
   const rows: InstructionRow[] = [];
+  const evidenceByStep = new Map<string, string>();
+  for (const section of draft.sections) {
+    for (const step of section.steps) {
+      // DOC-01: link a checkpoint to the check it follows, by stable ID.
+      if (step.kind === "screenshot" && step.after !== undefined && step.after !== "") {
+        evidenceByStep.set(step.after, step.caption ?? "Captured view");
+      }
+    }
+  }
+
   let number = 0;
   for (const section of draft.sections) {
     for (const step of section.steps) {
@@ -41,8 +51,12 @@ export function instructionRows(draft: CaseDraft): readonly InstructionRow[] {
         section: section.name,
         instruction: instructionFor(step),
         expected: expectedText(step),
-        evidence: step.kind === "screenshot" ? (step.caption ?? "Captured view") : "",
-        enabled: step.enabled,
+        evidence:
+          step.kind === "screenshot"
+            ? (step.caption ?? "Captured view")
+            : (evidenceByStep.get(step.id) ?? ""),
+        // A step in a disabled section is disabled too.
+        enabled: step.enabled && section.enabled !== false,
       });
     }
   }

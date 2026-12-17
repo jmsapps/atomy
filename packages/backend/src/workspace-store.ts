@@ -30,6 +30,8 @@ export interface WorkspaceRow {
 
 export interface CaseRow {
   readonly uuid: string;
+  /** LIB-04: the workbook row this case was imported from, if any. */
+  readonly sourceSnapshot: string | null;
   readonly tcid: string;
   readonly name: string;
   readonly suite: string | null;
@@ -63,6 +65,7 @@ export interface StoredRunStep {
   readonly observed?: string;
   readonly reason?: string;
   readonly errorCategory?: string;
+  readonly evidencePath?: string;
   readonly durationMs: number;
 }
 
@@ -122,6 +125,7 @@ CREATE TABLE IF NOT EXISTS cases (
   suite        TEXT,
   tags         TEXT NOT NULL DEFAULT '',
   archived     INTEGER NOT NULL DEFAULT 0,
+  source_snapshot TEXT,
   active_revision_id TEXT,
   created_at   TEXT NOT NULL,
   UNIQUE (workspace_id, tcid)
@@ -256,7 +260,7 @@ export class WorkspaceStore {
   getCase(uuid: string): CaseRow | null {
     const row = this.#prepare(
       `SELECT c.uuid, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
-              r.number AS active_number
+              c.source_snapshot, r.number AS active_number
          FROM cases c
     LEFT JOIN revisions r ON r.revision_id = c.active_revision_id
         WHERE c.uuid = ?`,
@@ -268,6 +272,7 @@ export class WorkspaceStore {
     const tags = text(row, "tags");
     return {
       uuid: text(row, "uuid"),
+      sourceSnapshot: optional(row, "source_snapshot"),
       tcid: text(row, "tcid"),
       name: text(row, "name"),
       suite: optional(row, "suite"),
@@ -305,7 +310,7 @@ export class WorkspaceStore {
 
     return this.#prepare(
       `SELECT c.uuid, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
-              r.number AS active_number
+              c.source_snapshot, r.number AS active_number
          FROM cases c
     LEFT JOIN revisions r ON r.revision_id = c.active_revision_id
         WHERE ${clauses.join(" AND ")}
@@ -324,6 +329,21 @@ export class WorkspaceStore {
       (changes.tags ?? current.tags).join(","),
       uuid,
     );
+  }
+
+  setSourceSnapshot(uuid: string, snapshot: string | null): void {
+    this.#prepare("UPDATE cases SET source_snapshot = ? WHERE uuid = ?").run(snapshot, uuid);
+  }
+
+  findByTcid(workspaceId: string, tcid: string): CaseRow | null {
+    const row = this.#prepare(
+      `SELECT c.uuid, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
+              c.source_snapshot, r.number AS active_number
+         FROM cases c
+    LEFT JOIN revisions r ON r.revision_id = c.active_revision_id
+        WHERE c.workspace_id = ? AND c.tcid = ?`,
+    ).get(workspaceId, tcid) as SqlRow | undefined;
+    return row === undefined ? null : this.#toCaseRow(row);
   }
 
   setArchived(uuid: string, archived: boolean): void {

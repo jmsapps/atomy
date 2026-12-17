@@ -16,7 +16,8 @@
     "ws": "8.18.0",
     "playwright": "1.56.1",
     "yaml": "2.6.1",
-    "ajv": "8.17.1"
+    "ajv": "8.17.1",
+    "exceljs": "4.4.0"
   },
   "scripts": {
     "build": "tsc -b"

@@ -1,5 +1,15 @@
 import type { LibraryCaseRow, RevisionSummary, RunSummaryMessage } from "@atomy/core";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+
+export interface ImportPreviewMessage {
+  readonly sheets: readonly { name: string; rowCount: number; included: boolean; reason: string | null }[];
+  readonly rows: readonly { tcid: string; name: string; sheet: string; row: number; decision: string; reason: string | null }[];
+  readonly problems: readonly { sheet: string; row: number | null; column: string | null; reason: string }[];
+  readonly newCases: number;
+  readonly unchanged: number;
+  readonly conflicts: number;
+  readonly committable: boolean;
+}
 
 export interface LibraryPanelProps {
   readonly cases: readonly LibraryCaseRow[];
@@ -14,11 +24,17 @@ export interface LibraryPanelProps {
   onDuplicate(caseUuid: string, tcid: string): void;
   onRestore(revisionId: string): void;
   onOpenRun(runId: string): void;
+  readonly importPreview: ImportPreviewMessage | null;
+  readonly importError: string;
+  onUploadWorkbook(file: File): void;
+  onCommitImport(tcids: readonly string[]): void;
+  onCancelImport(): void;
 }
 
 export function LibraryPanel(props: LibraryPanelProps): ReactNode {
   const [query, setQuery] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [tcid, setTcid] = useState("");
   const [name, setName] = useState("");
 
@@ -120,6 +136,134 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
               ))}
             </tbody>
           </table>
+        )}
+      </section>
+
+      <section className="panel" aria-labelledby="import-heading">
+        <div className="panel-head">
+          <h2 id="import-heading">Import a workbook</h2>
+        </div>
+        <div className="field">
+          <label htmlFor="workbook-file">Workbook (.xlsx)</label>
+          <input
+            id="workbook-file"
+            ref={fileInput}
+            type="file"
+            accept=".xlsx"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file !== undefined) props.onUploadWorkbook(file);
+            }}
+          />
+        </div>
+
+        {props.importError !== "" && (
+          <p className="error" role="alert" id="import-error">
+            {props.importError}
+          </p>
+        )}
+
+        {props.importPreview !== null && (
+          <div id="import-preview">
+            <p id="import-counts" className="muted">
+              {`${props.importPreview.newCases} new, ${props.importPreview.unchanged} unchanged, ${props.importPreview.conflicts} conflicts`}
+            </p>
+
+            <table className="grid" aria-label="Worksheets">
+              <thead>
+                <tr>
+                  <th scope="col">Sheet</th>
+                  <th scope="col">Rows</th>
+                  <th scope="col">State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {props.importPreview.sheets.map((sheet) => (
+                  <tr key={sheet.name}>
+                    <td>{sheet.name}</td>
+                    <td>{sheet.rowCount}</td>
+                    <td className="muted">{sheet.included ? "included" : `excluded: ${sheet.reason ?? ""}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {props.importPreview.problems.length > 0 && (
+              <table className="grid" aria-label="Workbook problems">
+                <thead>
+                  <tr>
+                    <th scope="col">Sheet</th>
+                    <th scope="col">Row</th>
+                    <th scope="col">Column</th>
+                    <th scope="col">Problem</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.importPreview.problems.map((problem, index) => (
+                    <tr key={index} className="failed-row">
+                      <td>{problem.sheet}</td>
+                      <td>{problem.row ?? ""}</td>
+                      <td>{problem.column ?? ""}</td>
+                      <td>{problem.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {props.importPreview.rows.length > 0 && (
+              <table className="grid" aria-label="Rows to import">
+                <thead>
+                  <tr>
+                    <th scope="col">Case ID</th>
+                    <th scope="col">Title</th>
+                    <th scope="col">Sheet</th>
+                    <th scope="col">Decision</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.importPreview.rows.map((row) => (
+                    <tr key={`${row.sheet}-${row.row}`}>
+                      <td>{row.tcid}</td>
+                      <td>{row.name}</td>
+                      <td>{row.sheet}</td>
+                      <td className={row.decision === "conflict" ? "error" : "muted"}>
+                        {row.decision}
+                        {row.reason === null ? "" : ` — ${row.reason}`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            <div className="actions">
+              <button
+                id="confirm-import"
+                type="button"
+                disabled={props.busy || !props.importPreview.committable}
+                onClick={() => {
+                  props.onCommitImport(
+                    props.importPreview!.rows.filter((row) => row.decision === "new").map((row) => row.tcid),
+                  );
+                  if (fileInput.current !== null) fileInput.current.value = "";
+                }}
+              >
+                Import the new cases
+              </button>
+              <button
+                id="cancel-import"
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  props.onCancelImport();
+                  if (fileInput.current !== null) fileInput.current.value = "";
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         )}
       </section>
 
