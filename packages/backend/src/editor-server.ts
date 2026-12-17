@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { compareCaseFields, readCasePackage, writeCasePackage } from "./case-package.js";
+import { toCaseYaml } from "./definition-io.js";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -107,6 +110,12 @@ export class EditorServer {
   #wss: WebSocketServer | null = null;
   #address: EditorAddress | null = null;
   #cancelRun: AbortController | null = null;
+  readonly #approvedPackageRuns = new Set<string>();
+  #pendingCasePackage: {
+    id: string;
+    definition: Parameters<WorkspaceStore["importCase"]>[1];
+    expected: Parameters<WorkspaceStore["importCase"]>[2];
+  } | null = null;
   #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   #unsubscribe: (() => void) | null = null;
 
@@ -192,6 +201,118 @@ export class EditorServer {
           prefillUrl: this.#options.prefillUrl ?? null,
         }),
       );
+      return;
+    }
+
+    if (requested.pathname.startsWith("/case-package/")) {
+      if (!this.#authorized(request)) {
+        response.writeHead(401).end();
+        return;
+      }
+      const json = (status: number, body: unknown): void => {
+        response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" })
+          .end(JSON.stringify(body));
+      };
+      try {
+        const store = this.#store();
+        const workspaceId = this.#workspaceId();
+        if (requested.pathname === "/case-package/run-review") {
+          const uuid = requested.searchParams.get("case") ?? "";
+          if (!store.listCases(workspaceId).some((item) => item.uuid === uuid)) throw new Error("Case unavailable.");
+          const definition = store.readActive(uuid);
+          const origin = this.#options.controller.profile?.baseUrl;
+          if (!definition || origin === undefined) throw new Error("Save a case and open a target before running.");
+          const key = definition.revisionId + " " + origin;
+          if (request.method === "POST") {
+            if (requested.searchParams.get("revision") !== definition.revisionId ||
+                requested.searchParams.get("origin") !== origin) {
+              throw new Error("The revision or target changed. Review the run again.");
+            }
+            this.#approvedPackageRuns.add(key);
+            json(200, {});
+            return;
+          }
+          const credentialSteps = definition.sections.flatMap(({ steps }) => steps)
+            .filter((step) => typeof step.value === "string" && /^\{credential:/.test(step.value))
+            .map((step) => ({ field: step.target?.label ?? step.target?.name ?? "(unnamed)", reference: step.value }));
+          json(200, { required: store.isImportedRevision(definition.revisionId) && !this.#approvedPackageRuns.has(key),
+            revisionId: definition.revisionId, origin, credentialSteps });
+          return;
+        }
+        if (requested.pathname === "/case-package/export" && request.method === "GET") {
+          const uuid = requested.searchParams.get("case") ?? "";
+          if (!store.listCases(workspaceId).some((item) => item.uuid === uuid)) throw new Error("Case unavailable.");
+          const definition = store.readActive(uuid);
+          if (!definition) throw new Error("Save a case revision before exporting.");
+          const source = toCaseYaml(definition);
+          const secrets = this.#options.recorder?.credentials;
+          if (secrets && [secrets.username, secrets.password].some((value) => value && source.includes(value))) {
+            throw new Error("The case contains a session credential. Remove it and save before export.");
+          }
+          if (requested.searchParams.get("reviewed") !== "yes") {
+            json(200, { source, revisionId: definition.revisionId });
+            return;
+          }
+          if (requested.searchParams.get("revision") !== definition.revisionId) {
+            throw new Error("The active revision changed. Review it again before exporting.");
+          }
+          const archive = await writeCasePackage(definition);
+          response.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store",
+            "content-disposition": 'attachment; filename="atomy-case.zip"' }).end(archive);
+          return;
+        }
+        if (requested.pathname === "/case-package/preview" && request.method === "POST") {
+          this.#pendingCasePackage = null;
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of request) {
+            size += (chunk as Buffer).length;
+            if (size > 50_200_000) throw new Error("ZIP exceeds the upload size limit.");
+            chunks.push(chunk as Buffer);
+          }
+          const definition = await readCasePackage(Buffer.concat(chunks), (id) => store.readRevision(id));
+          const current = store.findByTcid(workspaceId, definition.id);
+          const expected = current === null ? null : { uuid: current.uuid, revisionId: current.activeRevisionId };
+          const id = randomUUID();
+          this.#pendingCasePackage = { id, definition, expected };
+          const local = current === null ? null : store.readActive(current.uuid);
+          const moves = definition.sections.flatMap((section, index) => {
+            const previous = local?.sections.findIndex((item) => item.id === section.id) ?? -1;
+            return previous < 0 || previous === index
+              ? [] : [{ name: section.name, before: previous + 1, after: index + 1 }];
+          });
+          json(200, { id, tcid: definition.id, moves, changes: local === null ? [] : compareCaseFields(local, definition), incoming: toCaseYaml(definition),
+            local: local === null ? null : toCaseYaml(local),
+            collision: current !== null || store.getCase(definition.uuid) !== null,
+            replace: current?.uuid === definition.uuid,
+            reused: current?.uuid === definition.uuid && store.readRevision(definition.revisionId) !== null });
+          return;
+        }
+        if (requested.pathname === "/case-package/commit" && request.method === "POST") {
+          const pending = this.#pendingCasePackage;
+          if (!pending || requested.searchParams.get("id") !== pending.id) throw new Error("Review a package first.");
+          const decision = requested.searchParams.get("decision");
+          if (decision === "keep") {
+            this.#pendingCasePackage = null;
+            json(200, { receipt: "kept" });
+            return;
+          }
+          const copy = decision === "copy" ? requested.searchParams.get("tcid")?.trim() : undefined;
+          if (!["add", "replace", "copy"].includes(decision ?? "") ||
+              (decision === "copy" && !copy) || (decision === "add" && pending.expected !== null) ||
+              (decision === "replace" && pending.expected?.uuid !== pending.definition.uuid)) {
+            throw new Error("Choose an available import decision.");
+          }
+          const receipt = store.importCase(workspaceId, pending.definition, pending.expected, copy);
+          this.#pendingCasePackage = null;
+          this.#publishLibrary({});
+          json(200, { receipt });
+          return;
+        }
+        json(404, { error: "Unknown case package operation." });
+      } catch (cause) {
+        json(400, { error: cause instanceof Error ? cause.message : String(cause) });
+      }
       return;
     }
 
@@ -600,6 +721,11 @@ export class EditorServer {
 
     const profile = this.#options.controller.profile;
     if (profile === null) throw new Error("Open a target before running the case.");
+    if (store.isImportedRevision(definition.revisionId) &&
+        !this.#approvedPackageRuns.has(definition.revisionId + " " + profile.baseUrl)) {
+      throw new Error("Review the imported case's target and credential mappings before running it.");
+    }
+
 
     const credentials = this.#options.recorder?.credentials;
     const controller = new AbortController();

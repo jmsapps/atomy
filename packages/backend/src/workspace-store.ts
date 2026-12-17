@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { newUuid, validateDefinition, type CaseDefinition } from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -158,6 +159,10 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_uuid, started_at);
 
+CREATE TABLE IF NOT EXISTS imported_revisions (
+  revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id)
+);
+
 CREATE TABLE IF NOT EXISTS drafts (
   case_uuid        TEXT PRIMARY KEY REFERENCES cases(uuid),
   payload          TEXT NOT NULL,
@@ -255,6 +260,64 @@ export class WorkspaceStore {
       ).run(uuid, workspaceId, tcid, name);
       return uuid;
     });
+  }
+
+  /** Apply a reviewed standalone import as one SQLite transaction. */
+  importCase(
+    workspaceId: string,
+    definition: CaseDefinition,
+    expected: { uuid: string; revisionId: string | null } | null,
+    copyTcid?: string,
+  ): "added" | "replaced" | "copied" | "reused" {
+    const errors = validateDefinition(definition);
+    if (errors.length > 0) throw new Error(errors[0]?.reason ?? "Invalid case definition.");
+    return this.#transaction(() => {
+      const match = this.findByTcid(workspaceId, definition.id);
+      if ((match?.uuid ?? null) !== (expected?.uuid ?? null) ||
+          (match?.activeRevisionId ?? null) !== (expected?.revisionId ?? null)) {
+        throw new StaleWriteError(expected?.revisionId ?? null, match?.activeRevisionId ?? null);
+      }
+
+      const previous = this.readRevision(definition.revisionId);
+      if (previous !== null && !isDeepStrictEqual(previous, definition)) {
+        throw new Error("The revision UUID already identifies a different definition.");
+      }
+
+      const copy = copyTcid !== undefined;
+      if (copy && (copyTcid.trim() === "" || this.findByTcid(workspaceId, copyTcid) !== null)) {
+        throw new DuplicateTcidError(copyTcid);
+      }
+      if (!copy && previous !== null && match?.uuid === definition.uuid) return "reused";
+      if (!copy && match !== null && match.uuid !== definition.uuid) {
+        throw new Error("This case ID belongs to another case. Import it as a copy.");
+      }
+      if (!copy && match === null && this.getCase(definition.uuid) !== null) {
+        throw new Error("The case UUID is already in use. Import it as a copy.");
+      }
+
+      const stored: CaseDefinition = copy
+        ? { ...definition, uuid: newUuid(), id: copyTcid, revisionId: newUuid() }
+        : definition;
+      if (match === null || copy) {
+        this.#prepare(
+          "INSERT INTO cases (uuid, workspace_id, tcid, name, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
+        ).run(stored.uuid, workspaceId, stored.id, stored.name);
+      }
+      const latest = this.#prepare(
+        "SELECT COALESCE(MAX(number), 0) AS highest FROM revisions WHERE case_uuid = ?",
+      ).get(stored.uuid) as SqlRow;
+      this.#prepare(
+        "INSERT INTO revisions (revision_id, case_uuid, number, definition, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
+      ).run(stored.revisionId, stored.uuid, Number(latest["highest"]) + 1, JSON.stringify(stored));
+      this.#prepare("UPDATE cases SET active_revision_id = ?, name = ? WHERE uuid = ?")
+        .run(stored.revisionId, stored.name, stored.uuid);
+      this.#prepare("INSERT INTO imported_revisions (revision_id) VALUES (?)").run(stored.revisionId);
+      return copy ? "copied" : match === null ? "added" : "replaced";
+    });
+  }
+
+  isImportedRevision(revisionId: string): boolean {
+    return this.#prepare("SELECT 1 FROM imported_revisions WHERE revision_id = ?").get(revisionId) !== undefined;
   }
 
   getCase(uuid: string): CaseRow | null {

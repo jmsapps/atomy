@@ -13,11 +13,14 @@
   },
   "dependencies": {
     "@atomy/core": "0.1.0",
-    "ws": "8.18.0",
-    "playwright": "1.56.1",
-    "yaml": "2.6.1",
+    "@types/yauzl": "3.4.0",
     "ajv": "8.17.1",
-    "exceljs": "4.4.0"
+    "exceljs": "4.4.0",
+    "jszip": "3.10.2",
+    "playwright": "1.56.1",
+    "ws": "8.18.0",
+    "yaml": "2.6.1",
+    "yauzl": "3.2.0"
   },
   "scripts": {
     "build": "tsc -b"

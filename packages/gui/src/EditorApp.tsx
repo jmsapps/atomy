@@ -1,3 +1,4 @@
+import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   CaseDefinition,
@@ -366,6 +367,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 }}
               />
             ) : place === "library" ? (
+              <>
               <LibraryPanel
                 cases={library}
                 openCaseUuid={openCaseUuid}
@@ -420,6 +422,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   if (openCaseUuid !== null) void send({ type: "restore-revision", caseUuid: openCaseUuid, revisionId });
                 }}
               />
+              <CasePackagePanel token={token} caseUuid={openCaseUuid} dirty={workspace.draft.dirty}
+                onImported={() => void send({ type: "list-cases" })} />
+              </>
             ) : (
             <section className="panel" aria-labelledby="reserved-heading">
               <h2 id="reserved-heading">{RESERVED.find((item) => item.id === place)?.label}</h2>
@@ -591,9 +596,31 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       setRunSummary(null);
                       setRunning(true);
                       setTab("results");
-                      void send({ type: "run-case", caseUuid: openCaseUuid }).then(() =>
-                        setRunning(false),
-                      );
+                      void (async () => {
+                        const params = new URLSearchParams({ token, case: openCaseUuid });
+                        const path = "/case-package/run-review?";
+                        try {
+                          const response = await fetch(path + params);
+                          const review = await response.json() as {
+                            required?: boolean; revisionId: string; origin: string; error?: string;
+                            credentialSteps: { field: string; reference: string }[];
+                          };
+                          if (!response.ok) throw new Error(review.error ?? "Run review failed.");
+                          if (review.required) {
+                            const mappings = review.credentialSteps.map(({ field, reference }) => field + " → " + reference);
+                            if (!window.confirm(["Run imported case against " + review.origin + "?", ...mappings].join("\n"))) return;
+                            params.set("revision", review.revisionId);
+                            params.set("origin", review.origin);
+                            const approval = await fetch(path + params, { method: "POST" });
+                            if (!approval.ok) throw new Error("The revision or target changed. Review the run again.");
+                          }
+                          await send({ type: "run-case", caseUuid: openCaseUuid });
+                        } catch (cause) {
+                          setError(cause instanceof Error ? cause.message : String(cause));
+                        } finally {
+                          setRunning(false);
+                        }
+                      })();
                     }}
                   >
                     Run

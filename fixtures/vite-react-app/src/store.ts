@@ -189,7 +189,9 @@ export function findCustomer(id: string): Customer | undefined {
 }
 
 export function credentialsAccepted(email: string, password: string): boolean {
-  return email.trim().toLowerCase() === ACCOUNT_EMAIL && password === ACCOUNT_PASSWORD;
+  const username = email.trim().toLowerCase();
+  return (username === ACCOUNT_EMAIL && password === ACCOUNT_PASSWORD) ||
+    (username === "reviewer@example.test" && password === "reviewer-practice-password");
 }
 
 export function filterCustomers(

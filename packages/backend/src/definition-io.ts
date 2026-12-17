@@ -2,6 +2,56 @@ import { SCHEMA_VERSION, validateDefinition, type CaseDefinition, type Validatio
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parseDocument, stringify, type Document } from "yaml";
 
+const TARGET_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: { role: { type: "string" }, name: { type: "string" }, label: { type: "string" } },
+};
+const DIMENSION = { type: "number", minimum: 0 };
+const RECT = {
+  type: "object", additionalProperties: false, required: ["x", "y", "width", "height"],
+  properties: { x: { type: "number" }, y: { type: "number" }, width: DIMENSION, height: DIMENSION },
+};
+const CHECKPOINT = {
+  type: "object", additionalProperties: false,
+  required: ["id", "caption", "purpose", "framing", "scope", "profile", "viewport", "landmarks",
+    "required", "masks", "onFailure", "mustAlreadyBeInFrame", "timeoutMs", "recordedScroll"],
+  properties: {
+    id: { type: "string", minLength: 1 }, caption: { type: "string" },
+    purpose: { enum: ["evidence", "visual"] }, framing: { enum: ["automatic", "custom"] },
+    scope: { enum: ["viewport", "element", "region", "fullPage"] }, profile: { type: "string" },
+    viewport: {
+      type: "object", additionalProperties: false, required: ["width", "height"],
+      properties: { width: { type: "integer", minimum: 1 }, height: { type: "integer", minimum: 1 } },
+    },
+    landmarks: {
+      type: "array", maxItems: 20,
+      items: {
+        type: "object", additionalProperties: false,
+        required: ["target", "bounds", "visibility", "containers", "fixed", "required", "removed"],
+        properties: {
+          target: TARGET_SCHEMA, bounds: RECT, visibility: { enum: ["full", "partial"] },
+          containers: {
+            type: "array",
+            items: {
+              type: "object", additionalProperties: false, required: ["target", "selector", "bounds"],
+              properties: { target: TARGET_SCHEMA, selector: { type: "string" }, bounds: RECT },
+            },
+          },
+          fixed: { type: "boolean" }, required: { type: "boolean" }, removed: { type: "boolean" },
+        },
+      },
+    },
+    required: { type: "array", items: TARGET_SCHEMA }, masks: { type: "array", items: TARGET_SCHEMA },
+    onFailure: { enum: ["fail", "warn"] }, mustAlreadyBeInFrame: { type: "boolean" },
+    timeoutMs: { type: "integer", minimum: 1 },
+    recordedScroll: {
+      type: "object", additionalProperties: false, required: ["x", "y"],
+      properties: { x: { type: "number" }, y: { type: "number" } },
+    },
+  },
+};
+
 /** DATA-01: versioned JSON Schema for the revision envelope. */
 export const CASE_SCHEMA = {
   $id: "https://atomy.local/schemas/case-1.json",
@@ -42,15 +92,16 @@ export const CASE_SCHEMA = {
                 enabled: { type: "boolean" },
                 description: { type: "string" },
                 action: { type: "string" },
-                target: {
-                  type: "object",
-                  additionalProperties: false,
-                  properties: {
-                    role: { type: "string" },
-                    name: { type: "string" },
-                    label: { type: "string" },
-                  },
-                },
+                target: TARGET_SCHEMA,
+                scope: TARGET_SCHEMA,
+                checkpoint: CHECKPOINT,
+                after: { type: "string" },
+                descriptionBasis: { type: "string" },
+                caseSensitive: { type: "boolean" },
+                normalizeWhitespace: { type: "boolean" },
+                timeoutMs: { type: "integer", minimum: 1 },
+                unresolved: { const: false },
+                ambiguous: { type: "boolean" },
                 value: { type: "string" },
                 property: { type: "string" },
                 operator: { type: "string" },

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
-export const PYSX_URL = "http://127.0.0.1:8751";
-export const VITE_URL = "http://127.0.0.1:5174";
+export const PYSX_URL = process.env["ATOMY_TEST_PYSX_URL"] ?? "http://127.0.0.1:8751";
+export const VITE_URL = process.env["ATOMY_TEST_VITE_URL"] ?? "http://127.0.0.1:5174";
 
 export const PRACTICE_ACCOUNT = {
   email: "qa@example.test",

@@ -93,7 +93,11 @@ def with_changes(customer: Customer, **changes: object) -> Customer:
 
 
 def credentials_accepted(email: str, password: str) -> bool:
-    return email.strip().lower() == ACCOUNT_EMAIL and password == ACCOUNT_PASSWORD
+    username = email.strip().lower()
+    return (username, password) in (
+        (ACCOUNT_EMAIL, ACCOUNT_PASSWORD),
+        ("reviewer@example.test", "reviewer-practice-password"),
+    )
 
 
 def filtered(query: str, status: str) -> list[Customer]:

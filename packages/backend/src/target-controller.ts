@@ -115,7 +115,10 @@ export class TargetController {
     const recorder = this.#recorder;
     if (recorder === undefined) return;
 
-    recorder.configure(approvedOrigins, this.#profile?.startUrl ?? "/");
+    const startUrl = this.#profile?.startUrl;
+    const start = startUrl === undefined ? null : new URL(startUrl);
+    const startPath = start === null ? "/" : start.pathname + start.search + start.hash;
+    recorder.configure(approvedOrigins, startPath.startsWith("//") ? startUrl! : startPath);
     // GUI-04: one init script, installed once per context, guarded inside the page.
     await context.addInitScript(instrumentationSource(recorder.sessionId));
     // GUI-07: the page reaches the controller through this one narrow binding.

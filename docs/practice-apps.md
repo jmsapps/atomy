@@ -24,7 +24,7 @@ other stopped.
 | Email | `qa@example.test` |
 | Password | `practice-password` |
 
-Anything else is rejected: a blank field reports *Email and password are required.* and
+A second synthetic account for case exchange is `reviewer@example.test` with password `reviewer-practice-password`. Other pairs are rejected: a blank field reports *Email and password are required.* and
 a wrong password reports *Those credentials were not accepted.*
 
 Both applications seed the same fourteen invented customers, `CUS-0001` to `CUS-0014`,
