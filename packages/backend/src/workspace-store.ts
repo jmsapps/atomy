@@ -1,5 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
-import { newUuid, validateDefinition, type CaseDefinition } from "@atomy/core";
+import {
+  newUuid,
+  expandCase,
+  validateBlock,
+  validateDataset,
+  validateDatasetUse,
+  validateDefinition,
+  validateSuite,
+  type BlockBinding,
+  type BlockDefinition,
+  type CaseDefinition,
+  type DatasetDefinition,
+  type SuiteDefinition,
+  type SuiteSources,
+} from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -40,6 +54,32 @@ export interface CaseRow {
   readonly archived: boolean;
   readonly activeRevisionId: string | null;
   readonly activeNumber: number | null;
+  readonly kind: "case" | "block" | "dataset" | "suite";
+}
+
+export interface BlockImportOutcome {
+  readonly uuid: string;
+  readonly revisionId: string;
+  readonly outcome: "reused" | "added-revision" | "created" | "copied";
+}
+
+export interface BlockOccurrenceRow {
+  readonly occurrenceId: string;
+  /** DATA-04: the chain of occurrences that reaches this use. */
+  readonly path: string;
+  /** False when the case reaches this block through another block. */
+  readonly direct: boolean;
+  readonly pinnedRevisionId: string;
+}
+
+/** BLK-04: one dependent case and the revisions of the block it pinned. */
+export interface BlockUsageRow {
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly caseRevisionId: string;
+  readonly caseRevisionNumber: number;
+  readonly occurrences: readonly BlockOccurrenceRow[];
 }
 
 export interface RevisionRow {
@@ -121,6 +161,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 CREATE TABLE IF NOT EXISTS cases (
   uuid         TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  kind         TEXT NOT NULL DEFAULT 'case',
   tcid         TEXT NOT NULL,
   name         TEXT NOT NULL,
   suite        TEXT,
@@ -197,6 +238,18 @@ export class WorkspaceStore {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.#db = new DatabaseSync(file);
     this.#db.exec(SCHEMA);
+    this.#migrate();
+  }
+
+  /** A workspace written before shared blocks existed has no kind column. */
+  #migrate(): void {
+    const columns = this.#db
+      .prepare("PRAGMA table_info(cases)")
+      .all()
+      .map((row) => String((row as SqlRow)["name"]));
+    if (!columns.includes("kind")) {
+      this.#db.exec("ALTER TABLE cases ADD COLUMN kind TEXT NOT NULL DEFAULT 'case'");
+    }
   }
 
   #prepare(sql: string): StatementSync {
@@ -248,6 +301,30 @@ export class WorkspaceStore {
 
   /** EDIT-06: a TCID is unique per workspace, and an archived one stays reserved. */
   createCase(workspaceId: string, tcid: string, name: string): string {
+    return this.#create(workspaceId, tcid, name, "case");
+  }
+
+  /** BLK-01: a block is an identity with revisions, like a case, under its own kind. */
+  createBlock(workspaceId: string, blockId: string, name: string): string {
+    return this.#create(workspaceId, blockId, name, "block");
+  }
+
+  /** BLK-04: a named data table is an identity with revisions, like a block. */
+  createDataset(workspaceId: string, datasetId: string, name: string): string {
+    return this.#create(workspaceId, datasetId, name, "dataset");
+  }
+
+  /** RUN-01: a suite is an identity with revisions, so a run pins what it ran. */
+  createSuite(workspaceId: string, suiteId: string, name: string): string {
+    return this.#create(workspaceId, suiteId, name, "suite");
+  }
+
+  #create(
+    workspaceId: string,
+    tcid: string,
+    name: string,
+    kind: "case" | "block" | "dataset" | "suite",
+  ): string {
     return this.#transaction(() => {
       const existing = this.#prepare(
         "SELECT uuid FROM cases WHERE workspace_id = ? AND tcid = ?",
@@ -256,8 +333,8 @@ export class WorkspaceStore {
 
       const uuid = newUuid();
       this.#prepare(
-        "INSERT INTO cases (uuid, workspace_id, tcid, name, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
-      ).run(uuid, workspaceId, tcid, name);
+        "INSERT INTO cases (uuid, workspace_id, kind, tcid, name, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
+      ).run(uuid, workspaceId, kind, tcid, name);
       return uuid;
     });
   }
@@ -316,13 +393,79 @@ export class WorkspaceStore {
     });
   }
 
+  /**
+   * IMP-05 / BLK-04: take one pinned block revision into this workspace without
+   * moving anything that is already here. An identity that is already known gains
+   * the revision but keeps its active pointer; a revision UUID that already means
+   * something else is taken as a copy instead of overwriting it.
+   */
+  importBlockRevision(workspaceId: string, block: BlockDefinition): BlockImportOutcome {
+    const errors = validateBlock(block);
+    if (errors.length > 0) throw new Error(errors[0]?.reason ?? "Invalid block definition.");
+
+    return this.#transaction(() => {
+      const owner = this.getCase(block.uuid);
+      const existing = this.readRevision(block.revisionId);
+
+      if (owner !== null && owner.kind === "block" && existing !== null) {
+        return isDeepStrictEqual(existing, block)
+          ? { uuid: block.uuid, revisionId: block.revisionId, outcome: "reused" as const }
+          : this.#copyBlock(workspaceId, block);
+      }
+      if (owner !== null && owner.kind === "block") {
+        this.#insertRevision(block.uuid, block.revisionId, block);
+        return { uuid: block.uuid, revisionId: block.revisionId, outcome: "added-revision" as const };
+      }
+      if (owner !== null || existing !== null) return this.#copyBlock(workspaceId, block);
+
+      this.#prepare(
+        "INSERT INTO cases (uuid, workspace_id, kind, tcid, name, created_at) VALUES (?, ?, 'block', ?, ?, datetime('now'))",
+      ).run(block.uuid, workspaceId, this.#freeTcid(workspaceId, block.id), block.name);
+      this.#insertRevision(block.uuid, block.revisionId, block);
+      this.#prepare("UPDATE cases SET active_revision_id = ? WHERE uuid = ?").run(
+        block.revisionId,
+        block.uuid,
+      );
+      return { uuid: block.uuid, revisionId: block.revisionId, outcome: "created" as const };
+    });
+  }
+
+  #copyBlock(workspaceId: string, block: BlockDefinition): BlockImportOutcome {
+    const uuid = newUuid();
+    const revisionId = newUuid();
+    const tcid = this.#freeTcid(workspaceId, block.id);
+    this.#prepare(
+      "INSERT INTO cases (uuid, workspace_id, kind, tcid, name, created_at) VALUES (?, ?, 'block', ?, ?, datetime('now'))",
+    ).run(uuid, workspaceId, tcid, block.name);
+    this.#insertRevision(uuid, revisionId, { ...block, uuid, id: tcid, revisionId });
+    this.#prepare("UPDATE cases SET active_revision_id = ? WHERE uuid = ?").run(revisionId, uuid);
+    return { uuid, revisionId, outcome: "copied" };
+  }
+
+  #insertRevision(uuid: string, revisionId: string, definition: BlockDefinition): void {
+    const latest = this.#prepare(
+      "SELECT COALESCE(MAX(number), 0) AS highest FROM revisions WHERE case_uuid = ?",
+    ).get(uuid) as SqlRow;
+    this.#prepare(
+      "INSERT INTO revisions (revision_id, case_uuid, number, definition, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
+    ).run(revisionId, uuid, Number(latest["highest"]) + 1, JSON.stringify(definition));
+  }
+
+  #freeTcid(workspaceId: string, wanted: string): string {
+    let candidate = wanted;
+    for (let suffix = 2; this.findByTcid(workspaceId, candidate) !== null; suffix += 1) {
+      candidate = `${wanted}-${suffix}`;
+    }
+    return candidate;
+  }
+
   isImportedRevision(revisionId: string): boolean {
     return this.#prepare("SELECT 1 FROM imported_revisions WHERE revision_id = ?").get(revisionId) !== undefined;
   }
 
   getCase(uuid: string): CaseRow | null {
     const row = this.#prepare(
-      `SELECT c.uuid, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
+      `SELECT c.uuid, c.kind, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
               c.source_snapshot, r.number AS active_number
          FROM cases c
     LEFT JOIN revisions r ON r.revision_id = c.active_revision_id
@@ -335,6 +478,9 @@ export class WorkspaceStore {
     const tags = text(row, "tags");
     return {
       uuid: text(row, "uuid"),
+      kind: (["block", "dataset", "suite"].includes(text(row, "kind"))
+        ? text(row, "kind")
+        : "case") as CaseRow["kind"],
       sourceSnapshot: optional(row, "source_snapshot"),
       tcid: text(row, "tcid"),
       name: text(row, "name"),
@@ -351,9 +497,16 @@ export class WorkspaceStore {
   /** LIB-01: search and filter on the listed fields. Archived cases are hidden by default. */
   listCases(
     workspaceId: string,
-    options: { query?: string; tag?: string; suite?: string; includeArchived?: boolean } = {},
+    options: {
+      query?: string;
+      tag?: string;
+      suite?: string;
+      includeArchived?: boolean;
+      /** BLK-01: blocks and tables live in the same library, listed on their own. */
+      kind?: "case" | "block" | "dataset" | "suite";
+    } = {},
   ): readonly CaseRow[] {
-    const clauses = ["c.workspace_id = ?"];
+    const clauses = ["c.workspace_id = ?", `c.kind = '${options.kind ?? "case"}'`];
     const values: unknown[] = [workspaceId];
 
     if (options.includeArchived !== true) clauses.push("c.archived = 0");
@@ -372,7 +525,7 @@ export class WorkspaceStore {
     }
 
     return this.#prepare(
-      `SELECT c.uuid, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
+      `SELECT c.uuid, c.kind, c.tcid, c.name, c.suite, c.tags, c.archived, c.active_revision_id,
               c.source_snapshot, r.number AS active_number
          FROM cases c
     LEFT JOIN revisions r ON r.revision_id = c.active_revision_id
@@ -425,11 +578,105 @@ export class WorkspaceStore {
     definition: CaseDefinition,
     options: { expectedActiveRevisionId?: string | null; note?: string } = {},
   ): RevisionRow {
-    const errors = validateDefinition(definition);
+    const errors = [
+      ...validateDefinition(definition),
+      // DATA-03: a case cannot be saved asking for data it does not have.
+      ...validateDatasetUse(definition, this.datasetFor(definition)),
+    ];
     if (errors.length > 0) {
       throw new Error(`the definition is not valid: ${errors[0]?.reason ?? "unknown"}`);
     }
+    return this.#publish(caseUuid, definition, options);
+  }
 
+  /** BLK-04: editing a shared block publishes a new revision; no case moves with it. */
+  saveBlock(
+    blockUuid: string,
+    block: BlockDefinition,
+    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+  ): RevisionRow {
+    const errors = validateBlock(block);
+    if (errors.length > 0) {
+      throw new Error(`the block is not valid: ${errors[0]?.reason ?? "unknown"}`);
+    }
+    return this.#publish(blockUuid, block, options);
+  }
+
+  /** BLK-04: editing a table publishes a new revision; no frozen run moves with it. */
+  saveDataset(
+    datasetUuid: string,
+    dataset: DatasetDefinition,
+    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+  ): RevisionRow {
+    const errors = validateDataset(dataset);
+    if (errors.length > 0) {
+      throw new Error(`the dataset is not valid: ${errors[0]?.reason ?? "unknown"}`);
+    }
+    return this.#publish(datasetUuid, dataset, options);
+  }
+
+  saveSuite(
+    suiteUuid: string,
+    suite: SuiteDefinition,
+    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+  ): RevisionRow {
+    const errors = validateSuite(suite);
+    if (errors.length > 0) {
+      throw new Error(`the suite is not valid: ${errors[0]?.reason ?? "unknown"}`);
+    }
+    return this.#publish(suiteUuid, suite, options);
+  }
+
+  readSuiteRevision(revisionId: string): SuiteDefinition | null {
+    const row = this.#prepare("SELECT definition FROM revisions WHERE revision_id = ?").get(
+      revisionId,
+    ) as SqlRow | undefined;
+    if (row === undefined) return null;
+    const parsed = JSON.parse(text(row, "definition")) as SuiteDefinition;
+    return parsed.kind === "suite" ? parsed : null;
+  }
+
+  readActiveSuite(suiteUuid: string): SuiteDefinition | null {
+    const active = this.getCase(suiteUuid)?.activeRevisionId;
+    return active === null || active === undefined ? null : this.readSuiteRevision(active);
+  }
+
+  /** RUN-02: the one snapshot every member of a suite run is read from. */
+  suiteSources(): SuiteSources {
+    return {
+      readRevision: (revisionId) => this.readRevision(revisionId),
+      resolveBlock: this.blockResolver(),
+      readDataset: (definition) => this.datasetFor(definition),
+    };
+  }
+
+  readDatasetRevision(revisionId: string): DatasetDefinition | null {
+    const row = this.#prepare("SELECT definition FROM revisions WHERE revision_id = ?").get(
+      revisionId,
+    ) as SqlRow | undefined;
+    if (row === undefined) return null;
+    const parsed = JSON.parse(text(row, "definition")) as DatasetDefinition;
+    return parsed.kind === "dataset" ? parsed : null;
+  }
+
+  readActiveDataset(datasetUuid: string): DatasetDefinition | null {
+    const active = this.getCase(datasetUuid)?.activeRevisionId;
+    return active === null || active === undefined ? null : this.readDatasetRevision(active);
+  }
+
+  /** RUN-01: a case runs the table revision it pinned, not whatever is active now. */
+  datasetFor(definition: CaseDefinition): DatasetDefinition | null {
+    const binding = definition.dataset;
+    if (binding === undefined) return null;
+    const pinned = this.readDatasetRevision(binding.revisionId);
+    return pinned !== null && pinned.uuid === binding.uuid ? pinned : null;
+  }
+
+  #publish(
+    caseUuid: string,
+    definition: CaseDefinition | BlockDefinition | DatasetDefinition | SuiteDefinition,
+    options: { expectedActiveRevisionId?: string | null; note?: string },
+  ): RevisionRow {
     return this.#transaction(() => {
       const current = this.#prepare("SELECT active_revision_id FROM cases WHERE uuid = ?").get(
         caseUuid,
@@ -448,7 +695,7 @@ export class WorkspaceStore {
 
       // Each saved snapshot gets a fresh revision UUID (DATA-02).
       const revisionId = newUuid();
-      const stored: CaseDefinition = { ...definition, revisionId };
+      const stored = { ...definition, revisionId };
 
       this.#prepare(
         "INSERT INTO revisions (revision_id, case_uuid, number, definition, note, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
@@ -503,6 +750,32 @@ export class WorkspaceStore {
     return active === null || active === undefined ? null : this.readRevision(active);
   }
 
+  readBlockRevision(revisionId: string): BlockDefinition | null {
+    const row = this.#prepare("SELECT definition FROM revisions WHERE revision_id = ?").get(
+      revisionId,
+    ) as SqlRow | undefined;
+    if (row === undefined) return null;
+    const parsed = JSON.parse(text(row, "definition")) as BlockDefinition;
+    return parsed.kind === "block" ? parsed : null;
+  }
+
+  readActiveBlock(blockUuid: string): BlockDefinition | null {
+    const active = this.getCase(blockUuid)?.activeRevisionId;
+    return active === null || active === undefined ? null : this.readBlockRevision(active);
+  }
+
+  /**
+   * BLK-02: a case expands the exact revision it pinned. The binding carries that
+   * revision, so a later edit to the block cannot reach a case that did not ask for it.
+   */
+  blockResolver(): (binding: BlockBinding) => BlockDefinition | null {
+    return (binding) => {
+      const pinned = this.readBlockRevision(binding.revisionId);
+      if (pinned === null) return null;
+      return pinned.uuid === binding.uuid ? pinned : null;
+    };
+  }
+
   /** EDIT-06: restoring copies a snapshot's contents into a new active revision. */
   restoreRevision(caseUuid: string, revisionId: string): RevisionRow {
     const source = this.readRevision(revisionId);
@@ -535,12 +808,78 @@ export class WorkspaceStore {
     return uuid;
   }
 
-  // ------------------------------------------------------------------- runs
-
   /**
-   * REPORT-01: a run record is written at execution time and never rewritten. It
-   * keeps its own revision, so a later save cannot change what a past run reports.
+   * BLK-01 / BLK-04: every case whose active revision reaches this block, directly
+   * or through another block, and the revision each occurrence pinned. Usage is read
+   * from what would actually execute, so a nested reference counts.
    */
+  blockUsage(workspaceId: string, blockUuid: string): readonly BlockUsageRow[] {
+    const rows = this.#prepare(
+      `SELECT c.uuid, c.tcid, c.name, r.revision_id, r.number, r.definition
+         FROM cases c
+         JOIN revisions r ON r.revision_id = c.active_revision_id
+        WHERE c.workspace_id = ? AND c.kind = 'case'
+     ORDER BY c.tcid`,
+    ).all(workspaceId);
+
+    const resolve = this.blockResolver();
+    const usage: BlockUsageRow[] = [];
+
+    for (const raw of rows) {
+      const row = raw as SqlRow;
+      const definition = JSON.parse(text(row, "definition")) as CaseDefinition;
+      const occurrences = this.#occurrencesOf(definition, blockUuid, resolve);
+      if (occurrences.length === 0) continue;
+      usage.push({
+        caseUuid: text(row, "uuid"),
+        tcid: text(row, "tcid"),
+        name: text(row, "name"),
+        caseRevisionId: text(row, "revision_id"),
+        caseRevisionNumber: Number(row["number"]),
+        occurrences,
+      });
+    }
+    return usage;
+  }
+
+  #occurrencesOf(
+    definition: CaseDefinition,
+    blockUuid: string,
+    resolve: ReturnType<WorkspaceStore["blockResolver"]>,
+  ): readonly BlockOccurrenceRow[] {
+    const found = new Map<string, BlockOccurrenceRow>();
+    try {
+      for (const entry of expandCase(definition, resolve)) {
+        if (entry.blockUuid !== blockUuid || entry.blockRevisionId === null) continue;
+        // The occurrence is the key without its leaf step.
+        const parts = entry.occurrence.split("/").slice(2, -1);
+        const path = parts.join(" → ");
+        if (found.has(path)) continue;
+        found.set(path, {
+          occurrenceId: parts.at(-1) ?? "",
+          path,
+          direct: parts.length === 1,
+          pinnedRevisionId: entry.blockRevisionId,
+        });
+      }
+    } catch {
+      // A graph that cannot be resolved still has readable direct references.
+      for (const section of definition.sections) {
+        for (const step of section.steps) {
+          if (step.kind !== "block" || step.blockRef?.uuid !== blockUuid) continue;
+          const occurrenceId = step.occurrenceId ?? step.id;
+          found.set(occurrenceId, {
+            occurrenceId,
+            path: occurrenceId,
+            direct: true,
+            pinnedRevisionId: step.blockRef.revisionId,
+          });
+        }
+      }
+    }
+    return [...found.values()];
+  }
+
   recordRun(record: Omit<StoredRun, "stale">): void {
     this.#prepare(
       `INSERT INTO runs (run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,

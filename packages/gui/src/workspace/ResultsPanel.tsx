@@ -38,8 +38,9 @@ export function ResultsPanel({
     diagnostic?: boolean;
   };
 }): ReactNode {
-  // A real run supersedes typed observations as soon as one exists.
-  if (run.running || run.steps.length > 0) {
+  // A real run supersedes typed observations as soon as one exists. A run blocked
+  // before it could be planned has no steps at all, and still has to be readable.
+  if (run.running || run.summary !== null || run.steps.length > 0) {
     return <RunResultPanel {...run} onGoToStep={onGoToStep} />;
   }
 

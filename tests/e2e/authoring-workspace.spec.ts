@@ -91,16 +91,21 @@ test.describe("first-run workspace (ST-4.1)", () => {
     await page.getByRole("button", { name: "Case", exact: true }).click();
     await expect(page.getByLabel("Case title")).toBeVisible();
 
-    // Reports is a working destination now, not a placeholder.
-    await page.getByRole("button", { name: "Reports", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Export the report folder" })).toBeVisible();
-    await expect(page.locator("#reserved-note")).toHaveCount(0);
-    await page.getByRole("button", { name: "Case", exact: true }).click();
-    await expect(page.getByLabel("Case title")).toBeVisible();
+    // Reports and Blocks are working destinations now, not placeholders.
+    for (const [item, control] of [
+      ["Reports", "Export the report folder"],
+      ["Blocks", "Search blocks"],
+    ] as const) {
+      await page.getByRole("button", { name: item, exact: true }).click();
+      await expect(page.getByRole("heading", { name: item })).toBeVisible();
+      await expect(page.getByLabel(control).or(page.getByRole("button", { name: control }))).toBeVisible();
+      await expect(page.locator("#reserved-note")).toHaveCount(0);
+      await page.getByRole("button", { name: "Case", exact: true }).click();
+      await expect(page.getByLabel("Case title")).toBeVisible();
+    }
 
     // Every still-reserved destination explains itself and offers a way back.
-    for (const item of ["Blocks", "Settings"]) {
+    for (const item of ["Settings"]) {
       await page.getByRole("button", { name: item }).click();
       await expect(page.getByRole("heading", { name: item })).toBeVisible();
       await expect(page.locator("#reserved-note")).not.toHaveText("");
@@ -217,7 +222,8 @@ test.describe("recording workspace (ST-4.2)", () => {
     await page.getByLabel("Case title").fill("Login");
     await page.getByRole("tab", { name: "Instructions" }).click();
     await page.getByRole("button", { name: "Blocks" }).click();
-    await page.getByRole("button", { name: "Back to the case" }).click();
+    await page.getByLabel("Search blocks").fill("login");
+    await page.getByRole("button", { name: "Case", exact: true }).click();
 
     await expect(page.getByText("This case has no steps yet.")).toBeVisible();
     await expect(page.getByText("Recording", { exact: true })).toBeVisible();

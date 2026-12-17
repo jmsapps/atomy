@@ -1,4 +1,5 @@
 import type { Step } from "./case-draft.js";
+import type { DatasetBinding } from "./datasets.js";
 
 export const SCHEMA_VERSION = 1;
 
@@ -28,6 +29,8 @@ export interface CaseDefinition {
   readonly preconditions?: readonly string[];
   readonly suite?: string;
   readonly tags?: readonly string[];
+  /** BLK-04: the table revision and rows this case runs against. */
+  readonly dataset?: DatasetBinding;
   readonly sections: readonly SectionDefinition[];
 }
 
@@ -67,6 +70,7 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
 
   const sectionIds = new Set<string>();
   const stepIds = new Set<string>();
+  const occurrenceIds = new Set<string>();
 
   for (const [sectionIndex, section] of definition.sections.entries()) {
     const sectionPath = `sections[${sectionIndex}]`;
@@ -118,6 +122,19 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
           field: "value",
           reason: "a captured value must be reviewed before it is saved",
         });
+      }
+
+      if (step.kind === "block") {
+        // BLK-02: a reference names one exact revision, never "the latest".
+        if (step.blockRef === undefined || step.blockRef.revisionId === "") {
+          errors.push({ entity, path, field: "blockRef", reason: "a block step must pin a revision" });
+        }
+        // BLK-03: two insertions of the same block stay two separate things.
+        const occurrenceId = step.occurrenceId ?? step.id;
+        if (occurrenceIds.has(occurrenceId)) {
+          errors.push({ entity, path, field: "occurrenceId", reason: `duplicate occurrence ${occurrenceId}` });
+        }
+        occurrenceIds.add(occurrenceId);
       }
 
       if (step.kind === "assert" && step.operator === undefined) {

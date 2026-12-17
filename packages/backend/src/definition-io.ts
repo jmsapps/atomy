@@ -1,4 +1,11 @@
-import { SCHEMA_VERSION, validateDefinition, type CaseDefinition, type ValidationError } from "@atomy/core";
+import {
+  SCHEMA_VERSION,
+  validateBlock,
+  validateDefinition,
+  type BlockDefinition,
+  type CaseDefinition,
+  type ValidationError,
+} from "@atomy/core";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 import { parseDocument, stringify, type Document } from "yaml";
 
@@ -53,6 +60,21 @@ const CHECKPOINT = {
 };
 
 /** DATA-01: versioned JSON Schema for the revision envelope. */
+/** BLK-02: a reference names one exact block revision and what it binds. */
+const BLOCK_REFERENCE = {
+  type: "object",
+  additionalProperties: false,
+  required: ["uuid", "revisionId"],
+  properties: {
+    uuid: { type: "string", minLength: 36, maxLength: 36 },
+    revisionId: { type: "string", minLength: 36, maxLength: 36 },
+    id: { type: "string" },
+    name: { type: "string" },
+  },
+} as const;
+
+const BINDINGS = { type: "object", additionalProperties: { type: "string" } } as const;
+
 export const CASE_SCHEMA = {
   $id: "https://atomy.local/schemas/case-1.json",
   type: "object",
@@ -107,6 +129,10 @@ export const CASE_SCHEMA = {
                 operator: { type: "string" },
                 expected: { type: "string" },
                 caption: { type: "string" },
+                blockRef: BLOCK_REFERENCE,
+                detachedFrom: BLOCK_REFERENCE,
+                occurrenceId: { type: "string", minLength: 1 },
+                bindings: BINDINGS,
               },
             },
           },
@@ -116,8 +142,43 @@ export const CASE_SCHEMA = {
   },
 } as const;
 
+export const BLOCK_SCHEMA = {
+  $id: "https://atomy.local/schemas/block-1.json",
+  type: "object",
+  additionalProperties: false,
+  required: ["schemaVersion", "kind", "uuid", "id", "name", "revisionId", "inputs", "steps"],
+  properties: {
+    schemaVersion: { type: "integer" },
+    kind: { const: "block" },
+    uuid: { type: "string", minLength: 36, maxLength: 36 },
+    id: { type: "string", minLength: 1 },
+    name: { type: "string", minLength: 1 },
+    revisionId: { type: "string", minLength: 36, maxLength: 36 },
+    description: { type: "string" },
+    tags: { type: "array", items: { type: "string" } },
+    inputs: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "type", "required"],
+        properties: {
+          name: { type: "string", minLength: 1 },
+          label: { type: "string" },
+          type: { enum: ["text", "number", "choice", "credential"] },
+          required: { type: "boolean" },
+          allowed: { type: "array", items: { type: "string" } },
+          default: { type: "string" },
+        },
+      },
+    },
+    steps: CASE_SCHEMA.properties.sections.items.properties.steps,
+  },
+} as const;
+
 const ajv = new Ajv({ allErrors: true, strict: false });
 const compiled: ValidateFunction = ajv.compile(CASE_SCHEMA);
+const compiledBlock: ValidateFunction = ajv.compile(BLOCK_SCHEMA);
 
 export interface ParseFailure {
   readonly ok: false;
@@ -148,7 +209,9 @@ function schemaErrors(errors: readonly ErrorObject[] | null | undefined): readon
  * DATA-01: UTF-8 YAML in the JSON-compatible subset. Duplicate keys, aliases and
  * custom tags are rejected before anything is interpreted.
  */
-export function parseCaseYaml(source: string): ParseResult {
+function readDocument(
+  source: string,
+): { readonly ok: true; readonly value: unknown } | ParseFailure {
   let document: Document.Parsed;
   try {
     document = parseDocument(source, { uniqueKeys: true, merge: false });
@@ -173,8 +236,15 @@ export function parseCaseYaml(source: string): ParseResult {
 
   const value = document.toJS({ maxAliasCount: 0 }) as unknown;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return fail("(root)", "document", "a case definition must be a mapping");
+    return fail("(root)", "document", "a definition must be a mapping");
   }
+  return { ok: true, value };
+}
+
+export function parseCaseYaml(source: string): ParseResult {
+  const document = readDocument(source);
+  if (!document.ok) return document;
+  const value = document.value;
 
   if (!compiled(value)) {
     return { ok: false, errors: schemaErrors(compiled.errors) };
@@ -187,8 +257,28 @@ export function parseCaseYaml(source: string): ParseResult {
   return { ok: true, definition };
 }
 
-export function toCaseYaml(definition: CaseDefinition): string {
+export function toCaseYaml(definition: CaseDefinition | BlockDefinition): string {
   return stringify(definition, { aliasDuplicateObjects: false, lineWidth: 0 });
+}
+
+export type BlockParseResult =
+  | { readonly ok: true; readonly block: BlockDefinition }
+  | ParseFailure;
+
+/** PKG-02: a pinned block travels as its own document inside the package. */
+export function parseBlockYaml(source: string): BlockParseResult {
+  const document = readDocument(source);
+  if (!document.ok) return document;
+
+  if (!compiledBlock(document.value)) {
+    return { ok: false, errors: schemaErrors(compiledBlock.errors) };
+  }
+
+  const block = document.value as BlockDefinition;
+  const semantic = validateBlock(block);
+  if (semantic.length > 0) return { ok: false, errors: semantic };
+
+  return { ok: true, block };
 }
 
 export { SCHEMA_VERSION };

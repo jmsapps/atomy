@@ -10,6 +10,8 @@ interface Review {
   reused: boolean;
   changes: { field: string; before: string | null; after: string | null }[];
   moves: { name: string; before: number; after: number }[];
+  /** PKG-02: the pinned blocks that travelled with this case. */
+  blocks: { id: string; name: string; revisionId: string; known: boolean }[];
 }
 
 export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
@@ -121,6 +123,13 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
       {review.moves.length > 0 && <ul aria-label="Section moves">
         {review.moves.map((move, index) => <li key={index}>
           {move.name} moved from position {move.before} to {move.after}
+        </li>)}
+      </ul>}
+      {review.blocks.length > 0 && <ul aria-label="Blocks this case pins" id="package-blocks">
+        {review.blocks.map((block) => <li key={block.revisionId}>
+          {block.id} — {block.name} — {block.known
+            ? "already in this workspace"
+            : "will be added without changing any case already here"}
         </li>)}
       </ul>}
       {review.reused && <p>This revision is already in the library.</p>}

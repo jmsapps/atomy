@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuplicateTcidError, StaleWriteError, WorkspaceStore } from "@atomy/backend";
-import { newUuid, type CaseDefinition } from "@atomy/core";
+import { newUuid, type BlockDefinition, type CaseDefinition } from "@atomy/core";
 
 let root: string;
 let store: WorkspaceStore;
@@ -380,5 +380,313 @@ describe("stale writes (ST-6.7)", () => {
       expect((cause as StaleWriteError).expected).toBeNull();
       expect((cause as StaleWriteError).actual).toBe(first.revisionId);
     }
+  });
+});
+
+describe("shared blocks live beside cases (BLK-01, BLK-04)", () => {
+  function loginBlock(uuid: string, landing = "Dashboard"): BlockDefinition {
+    return {
+      schemaVersion: 1,
+      kind: "block",
+      uuid,
+      id: "BLK-LOGIN",
+      name: "Sign in",
+      revisionId: newUuid(),
+      inputs: [{ name: "username", type: "credential", required: true }],
+      steps: [
+        { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+        {
+          id: "user",
+          kind: "action",
+          enabled: true,
+          action: "fill",
+          target: { role: "textbox", name: "Email" },
+          value: "{input: username}",
+        },
+        { id: "landed", kind: "assert", enabled: true, operator: "visible", target: { name: landing } },
+      ],
+    };
+  }
+
+  function caseReferencing(uuid: string, tcid: string, pin: { uuid: string; revisionId: string }) {
+    return {
+      ...definitionFor(uuid, tcid),
+      sections: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "login-1",
+              kind: "block" as const,
+              enabled: true,
+              occurrenceId: "login-1",
+              blockRef: { uuid: pin.uuid, revisionId: pin.revisionId, id: "BLK-LOGIN" },
+              bindings: { username: "{credential: qa.username}" },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  it("keeps blocks out of the case listing and lists them on their own", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-LOGIN", "Sign in");
+    store.saveBlock(blockUuid, loginBlock(blockUuid));
+    const caseUuid = store.createCase(workspace, "CUST-001", "Customer journey");
+    store.saveSnapshot(caseUuid, definitionFor(caseUuid, "CUST-001"));
+
+    expect(store.listCases(workspace).map((row) => row.tcid)).toEqual(["CUST-001"]);
+    const blocks = store.listCases(workspace, { kind: "block" });
+    expect(blocks.map((row) => row.tcid)).toEqual(["BLK-LOGIN"]);
+    expect(blocks[0]?.kind).toBe("block");
+  });
+
+  it("finds a block by name as well as by id", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-LOGIN", "Sign in");
+    store.saveBlock(blockUuid, loginBlock(blockUuid));
+    expect(store.listCases(workspace, { kind: "block", query: "sign" })).toHaveLength(1);
+    expect(store.listCases(workspace, { kind: "block", query: "logout" })).toHaveLength(0);
+  });
+
+  it("refuses a block whose steps reference an input it never declared", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-BAD", "Broken");
+    const broken = loginBlock(blockUuid);
+    expect(() =>
+      store.saveBlock(blockUuid, { ...broken, inputs: [] }),
+    ).toThrow(/unknown input username/);
+  });
+
+  it("resolves the pinned revision, not whatever is active now (BLK-04)", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-LOGIN", "Sign in");
+    const first = store.saveBlock(blockUuid, loginBlock(blockUuid, "Dashboard"));
+    store.saveBlock(blockUuid, loginBlock(blockUuid, "Customers"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+
+    const resolve = store.blockResolver();
+    const pinned = resolve({ uuid: blockUuid, revisionId: first.revisionId });
+    expect(pinned?.steps.at(-1)?.target?.name).toBe("Dashboard");
+    expect(store.readActiveBlock(blockUuid)?.steps.at(-1)?.target?.name).toBe("Customers");
+  });
+
+  it("will not resolve a revision belonging to another block", () => {
+    const one = store.createBlock(workspace, "BLK-ONE", "One");
+    const two = store.createBlock(workspace, "BLK-TWO", "Two");
+    const saved = store.saveBlock(two, { ...loginBlock(two), id: "BLK-TWO" });
+    expect(store.blockResolver()({ uuid: one, revisionId: saved.revisionId })).toBeNull();
+  });
+
+  it("reports every dependent case and the revision it pinned", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-LOGIN", "Sign in");
+    const first = store.saveBlock(blockUuid, loginBlock(blockUuid));
+    const second = store.saveBlock(blockUuid, loginBlock(blockUuid, "Customers"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+
+    const a = store.createCase(workspace, "CUST-001", "First");
+    store.saveSnapshot(a, caseReferencing(a, "CUST-001", { uuid: blockUuid, revisionId: first.revisionId }));
+    const b = store.createCase(workspace, "CUST-002", "Second");
+    store.saveSnapshot(b, caseReferencing(b, "CUST-002", { uuid: blockUuid, revisionId: second.revisionId }));
+    const unrelated = store.createCase(workspace, "CUST-003", "Third");
+    store.saveSnapshot(unrelated, definitionFor(unrelated, "CUST-003"));
+
+    const usage = store.blockUsage(workspace, blockUuid);
+    expect(usage.map((row) => row.tcid)).toEqual(["CUST-001", "CUST-002"]);
+    expect(usage[0]?.occurrences).toEqual([
+      { occurrenceId: "login-1", path: "login-1", direct: true, pinnedRevisionId: first.revisionId },
+    ]);
+    expect(usage[1]?.occurrences[0]?.pinnedRevisionId).toBe(second.revisionId);
+  });
+
+  it("reads a workspace written before blocks existed", () => {
+    const legacy = join(root, "legacy.sqlite");
+    const first = new WorkspaceStore(legacy);
+    const space = first.createWorkspace("Legacy").id;
+    const uuid = first.createCase(space, "OLD-001", "Older case");
+    first.saveSnapshot(uuid, definitionFor(uuid, "OLD-001"));
+    first.close();
+
+    const reopened = new WorkspaceStore(legacy);
+    expect(reopened.listCases(space).map((row) => row.tcid)).toEqual(["OLD-001"]);
+    expect(reopened.listCases(space, { kind: "block" })).toEqual([]);
+    reopened.close();
+  });
+});
+
+describe("taking a pinned block into a workspace (IMP-05)", () => {
+  function block(uuid: string, revisionId: string, landing = "Dashboard"): BlockDefinition {
+    return {
+      schemaVersion: 1,
+      kind: "block",
+      uuid,
+      id: "BLK-LOGIN",
+      name: "Sign in",
+      revisionId,
+      inputs: [],
+      steps: [
+        { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+        { id: "landed", kind: "assert", enabled: true, operator: "visible", target: { name: landing } },
+      ],
+    };
+  }
+
+  it("creates the identity and makes the pinned revision active when it is new", () => {
+    const incoming = block(newUuid(), newUuid());
+    const landed = store.importBlockRevision(workspace, incoming);
+
+    expect(landed).toEqual({ uuid: incoming.uuid, revisionId: incoming.revisionId, outcome: "created" });
+    expect(store.readActiveBlock(incoming.uuid)?.revisionId).toBe(incoming.revisionId);
+  });
+
+  it("does nothing when the exact revision is already here", () => {
+    const incoming = block(newUuid(), newUuid());
+    store.importBlockRevision(workspace, incoming);
+    expect(store.importBlockRevision(workspace, incoming).outcome).toBe("reused");
+    expect(store.history(incoming.uuid)).toHaveLength(1);
+  });
+
+  it("keeps the recipient's active revision when it takes an older pin (BLK-04)", () => {
+    const uuid = store.createBlock(workspace, "BLK-LOGIN", "Sign in");
+    const mine = store.saveBlock(uuid, block(uuid, newUuid(), "Customers"));
+
+    const landed = store.importBlockRevision(workspace, block(uuid, newUuid(), "Dashboard"));
+    expect(landed.outcome).toBe("added-revision");
+    // The revision is available to pin, but nothing in this workspace moved onto it.
+    expect(store.readBlockRevision(landed.revisionId)?.steps.at(-1)?.target?.name).toBe("Dashboard");
+    expect(store.readActiveBlock(uuid)?.revisionId).toBe(mine.revisionId);
+  });
+
+  it("takes a copy rather than overwriting a revision UUID that means something else", () => {
+    const uuid = store.createBlock(workspace, "BLK-LOGIN", "Sign in");
+    const mine = store.saveBlock(uuid, block(uuid, newUuid(), "Customers"));
+
+    const landed = store.importBlockRevision(workspace, {
+      ...block(uuid, mine.revisionId, "Dashboard"),
+    });
+    expect(landed.outcome).toBe("copied");
+    expect(landed.uuid).not.toBe(uuid);
+    // Mine is untouched; the copy carries the incoming steps under a free ID.
+    expect(store.readBlockRevision(mine.revisionId)?.steps.at(-1)?.target?.name).toBe("Customers");
+    expect(store.readActiveBlock(landed.uuid)?.steps.at(-1)?.target?.name).toBe("Dashboard");
+    expect(store.getCase(landed.uuid)?.tcid).toBe("BLK-LOGIN-2");
+  });
+
+  it("refuses a block that is not valid", () => {
+    expect(() =>
+      store.importBlockRevision(workspace, { ...block(newUuid(), newUuid()), steps: [] }),
+    ).toThrow(/at least one step/);
+  });
+});
+
+describe("a usage graph that follows nesting (ST-14.2)", () => {
+  function innerBlock(uuid: string): BlockDefinition {
+    return {
+      schemaVersion: 1,
+      kind: "block",
+      uuid,
+      id: "BLK-INNER",
+      name: "Inner",
+      revisionId: newUuid(),
+      inputs: [],
+      steps: [{ id: "typed", kind: "manual", enabled: true, description: "by hand" }],
+    };
+  }
+
+  function outerBlock(uuid: string, inner: { uuid: string; revisionId: string }): BlockDefinition {
+    return {
+      schemaVersion: 1,
+      kind: "block",
+      uuid,
+      id: "BLK-OUTER",
+      name: "Outer",
+      revisionId: newUuid(),
+      inputs: [],
+      steps: [
+        { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+        {
+          id: "inner",
+          kind: "block",
+          enabled: true,
+          occurrenceId: "inner",
+          blockRef: { uuid: inner.uuid, revisionId: inner.revisionId, id: "BLK-INNER" },
+        },
+      ],
+    };
+  }
+
+  function caseUsing(uuid: string, tcid: string, outer: { uuid: string; revisionId: string }) {
+    return {
+      ...definitionFor(uuid, tcid),
+      sections: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "flow-1",
+              kind: "block" as const,
+              enabled: true,
+              occurrenceId: "flow-1",
+              blockRef: { uuid: outer.uuid, revisionId: outer.revisionId, id: "BLK-OUTER" },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  function seedGraph(): { inner: string; outer: string; caseUuid: string } {
+    const inner = store.createBlock(workspace, "BLK-INNER", "Inner");
+    const innerSaved = store.saveBlock(inner, innerBlock(inner));
+    const outer = store.createBlock(workspace, "BLK-OUTER", "Outer");
+    const outerSaved = store.saveBlock(outer, outerBlock(outer, { uuid: inner, revisionId: innerSaved.revisionId }));
+    const caseUuid = store.createCase(workspace, "CUST-001", "Customer journey");
+    store.saveSnapshot(caseUuid, caseUsing(caseUuid, "CUST-001", { uuid: outer, revisionId: outerSaved.revisionId }));
+    return { inner, outer, caseUuid };
+  }
+
+  it("finds the case that reaches a block only through another block", () => {
+    const { inner } = seedGraph();
+    const usage = store.blockUsage(workspace, inner);
+
+    expect(usage.map((row) => row.tcid)).toEqual(["CUST-001"]);
+    expect(usage[0]?.occurrences).toEqual([
+      {
+        occurrenceId: "inner",
+        path: "flow-1 → inner",
+        direct: false,
+        pinnedRevisionId: store.readActiveBlock(inner)!.revisionId,
+      },
+    ]);
+  });
+
+  it("still calls a direct reference direct", () => {
+    const { outer } = seedGraph();
+    expect(store.blockUsage(workspace, outer)[0]?.occurrences[0]).toMatchObject({
+      occurrenceId: "flow-1",
+      path: "flow-1",
+      direct: true,
+    });
+  });
+
+  it("falls back to direct references when the graph cannot be resolved", () => {
+    const { inner, outer, caseUuid } = seedGraph();
+    const broken = store.readActive(caseUuid)!;
+    // Point the case at a revision of the outer block that does not exist.
+    store.saveSnapshot(caseUuid, {
+      ...broken,
+      sections: broken.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) => ({
+          ...step,
+          blockRef: { ...step.blockRef!, revisionId: newUuid() },
+        })),
+      })),
+    });
+
+    expect(store.blockUsage(workspace, outer)[0]?.occurrences[0]?.direct).toBe(true);
+    // Nothing can be said about the nested block, and nothing is invented.
+    expect(store.blockUsage(workspace, inner)).toEqual([]);
   });
 });

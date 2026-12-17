@@ -19,7 +19,14 @@ import {
   type NewStep,
   type Step,
 } from "@atomy/core";
-import { EMPTY_RUN, type RunResult, type StepOutcome, type RunState } from "@atomy/core";
+import {
+  EMPTY_RUN,
+  type BlockSummary,
+  type DatasetBinding,
+  type RunResult,
+  type RunState,
+  type StepOutcome,
+} from "@atomy/core";
 
 /** REC: the editor's own mode, driven by the recorder session over the command channel. */
 export type RecordingMode = "idle" | "recording" | "paused" | "stopped" | "disconnected";
@@ -42,6 +49,10 @@ export interface Workspace {
   setStepOutcome(stepId: string, outcome: StepOutcome, observed: string): void;
   markSaved(): void;
   replace(draft: CaseDraft): void;
+  /** BLK-02: insert a reference pinned to the block's active revision. */
+  insertBlock(block: BlockSummary, bindings: Readonly<Record<string, string>>): void;
+  /** BLK-04: run this case over the chosen rows of one table revision. */
+  bindDataset(binding: DatasetBinding | null): void;
   addSection(name: string): void;
   renameSection(sectionId: string, name: string): void;
   toggleCollapsed(sectionId: string): void;
@@ -110,6 +121,28 @@ export function useWorkspace(): Workspace {
       change((current) =>
         insertStep(current, current.sections.at(-1)?.id ?? "steps", step, index).draft,
       ),
+    insertBlock: (block, bindings) =>
+      change((current) => {
+        const inserted = insertStep(current, current.sections.at(-1)?.id ?? "steps", {
+          kind: "block",
+          blockRef: {
+            uuid: block.uuid,
+            revisionId: block.activeRevisionId,
+            id: block.id,
+            name: block.name,
+          },
+          bindings: Object.fromEntries(
+            Object.entries(bindings).filter(([, value]) => value !== ""),
+          ),
+        });
+        // BLK-03: the occurrence is the step's own identity, unique by construction.
+        return updateStep(inserted.draft, inserted.stepId, { occurrenceId: inserted.stepId });
+      }),
+    bindDataset: (binding) =>
+      change((current) => {
+        const { dataset: _previous, ...rest } = current;
+        return binding === null ? rest : { ...rest, dataset: binding };
+      }),
     update: (stepId, changes) => change((current) => updateStep(current, stepId, changes)),
     move: (stepId, offset) => change((current) => moveStep(current, stepId, offset)),
     duplicate: (stepId) => change((current) => duplicateStep(current, stepId).draft),

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { compareCaseFields, readCasePackage, writeCasePackage } from "../../packages/backend/src/case-package.js";
+import type { BlockDefinition } from "@atomy/core";
 
 const definition = {
   schemaVersion: 1,
@@ -15,7 +16,10 @@ const definition = {
 
 describe("standalone case package", () => {
   it("round-trips the exact case and revision identity", async () => {
-    expect(await readCasePackage(await writeCasePackage(definition))).toEqual(definition);
+    expect(await readCasePackage(await writeCasePackage(definition))).toEqual({
+      definition,
+      blocks: [],
+    });
   });
 
   it.each(["../outside", "/absolute", "undeclared.txt"])("rejects unexpected path %s", async (path) => {
@@ -118,4 +122,110 @@ it("compares changed values without counting section moves or revision IDs as fi
   expect(compareCaseFields(local, incoming)).toEqual([
     { field: "Section[verification].Step[check].expected", before: '"Dashboard"', after: '"Home"' },
   ]);
+});
+
+describe("a package carries the blocks its case pins (PKG-02)", () => {
+  const blockUuid = randomUUID();
+  const blockRevision = randomUUID();
+
+  const block: BlockDefinition = {
+    schemaVersion: 1,
+    kind: "block",
+    uuid: blockUuid,
+    id: "BLK-LOGIN",
+    name: "Sign in",
+    revisionId: blockRevision,
+    inputs: [{ name: "username", type: "credential", required: true }],
+    steps: [
+      { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+      {
+        id: "user",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { role: "textbox", name: "Email" },
+        value: "{input: username}",
+      },
+    ],
+  };
+
+  const referencing = {
+    ...definition,
+    uuid: randomUUID(),
+    revisionId: randomUUID(),
+    sections: [
+      {
+        id: "login",
+        name: "Login",
+        steps: [
+          {
+            id: "login-1",
+            kind: "block" as const,
+            enabled: true,
+            occurrenceId: "login-1",
+            blockRef: { uuid: blockUuid, revisionId: blockRevision, id: "BLK-LOGIN", name: "Sign in" },
+            bindings: { username: "{credential: qa.username}" },
+          },
+        ],
+      },
+    ],
+  };
+
+  const resolve = (binding: { uuid: string; revisionId: string }): BlockDefinition | null =>
+    binding.uuid === blockUuid && binding.revisionId === blockRevision ? block : null;
+
+  it("round-trips the case and the exact revision it pinned", async () => {
+    const read = await readCasePackage(await writeCasePackage(referencing, resolve));
+    expect(read.definition).toEqual(referencing);
+    expect(read.blocks).toEqual([block]);
+  });
+
+  it("carries the credentials the block needs, not only the case's own", async () => {
+    const archive = await writeCasePackage(referencing, resolve);
+    const manifest = JSON.parse(
+      await (await JSZip.loadAsync(archive)).file("manifest.json")!.async("string"),
+    ) as { requirements: { credentials: string[]; blocks: unknown[] } };
+    expect(manifest.requirements.credentials).toEqual(["qa.username"]);
+    expect(manifest.requirements.blocks).toEqual([
+      { uuid: blockUuid, revisionId: blockRevision },
+    ]);
+  });
+
+  it("refuses to export a pin it cannot read", async () => {
+    await expect(writeCasePackage(referencing, () => null)).rejects.toThrow(
+      /pins block BLK-LOGIN revision .* which is not available/,
+    );
+    await expect(writeCasePackage(referencing)).rejects.toThrow(/not available to export/);
+  });
+
+  it("refuses a package whose pinned block was removed from it", async () => {
+    const archive = await JSZip.loadAsync(await writeCasePackage(referencing, resolve));
+    archive.remove(`blocks/${blockRevision}.yaml`);
+    await expect(
+      readCasePackage(await archive.generateAsync({ type: "nodebuffer" })),
+    ).rejects.toThrow(/missing block BLK-LOGIN/);
+  });
+
+  it("refuses a package carrying a block the case does not pin", async () => {
+    const archive = await JSZip.loadAsync(await writeCasePackage(definition));
+    archive.file(`blocks/${blockRevision}.yaml`, "kind: block\n", { createFolders: false });
+    await expect(
+      readCasePackage(await archive.generateAsync({ type: "nodebuffer" })),
+    ).rejects.toThrow(/does not pin/);
+  });
+
+  it("refuses a packaged block that is not the revision the case pins", async () => {
+    const archive = await JSZip.loadAsync(await writeCasePackage(referencing, resolve));
+    archive.file(
+      `blocks/${blockRevision}.yaml`,
+      (await archive.file(`blocks/${blockRevision}.yaml`)!.async("string")).replace(
+        blockUuid,
+        randomUUID(),
+      ),
+      { createFolders: false },
+    );
+    await expect(
+      readCasePackage(await archive.generateAsync({ type: "nodebuffer" })),
+    ).rejects.toThrow(/does not match the revision the case pins|checksum/);
+  });
 });

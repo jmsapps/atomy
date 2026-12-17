@@ -6,10 +6,160 @@ import {
   needsExpected,
   operatorsFor,
   type AssertProperty,
+  type BlockSummary,
+  type OccurrenceExpandedEvent,
   type Step,
 } from "@atomy/core";
 import type { ReactNode } from "react";
 import type { Workspace } from "./useWorkspace.js";
+
+/**
+ * BLK-02: a reference expands read-only. Its inputs are the only thing a case edits,
+ * and the pinned revision is shown so a reader knows exactly what will run.
+ */
+function BlockReference({
+  step,
+  blocks,
+  expansion,
+  onBind,
+  onDetach,
+  onOpenSource,
+  onSwap,
+}: {
+  step: Step;
+  blocks: readonly BlockSummary[];
+  expansion: OccurrenceExpandedEvent | undefined;
+  onBind: (bindings: Record<string, string>) => void;
+  onDetach?: (occurrenceId: string) => void;
+  onOpenSource?: (blockUuid: string) => void;
+  onSwap?: (occurrenceId: string, blockUuid: string) => void;
+}): ReactNode {
+  const summary = blocks.find((entry) => entry.uuid === step.blockRef?.uuid);
+  const bindings = { ...(step.bindings ?? {}) };
+  const pinned = step.blockRef?.revisionId ?? "";
+  const upToDate = summary === undefined || summary.activeRevisionId === pinned;
+
+  return (
+    <section className="panel" aria-labelledby="properties-heading">
+      <div className="panel-head">
+        <h2 id="properties-heading">Properties</h2>
+        <span className="muted" id="selected-step-id">
+          {step.id}
+        </span>
+      </div>
+
+      <p id="block-reference">
+        {`This step runs the block “${step.blockRef?.name ?? step.blockRef?.id ?? "shared steps"}”.`}
+      </p>
+      <p className="muted" id="block-pin">
+        {`Pinned to revision ${pinned}${upToDate ? "" : " — a newer revision of this block exists"}`}
+      </p>
+
+      {summary === undefined ? (
+        <p className="muted" id="block-unavailable">
+          Open Blocks to load this block before editing its inputs.
+        </p>
+      ) : (
+        summary.inputs.map((input) => (
+          <div className="field" key={input.name}>
+            <label htmlFor={`bind-${input.name}`}>
+              {`${input.label ?? input.name}${input.required ? " (required)" : ""}`}
+            </label>
+            {input.type === "choice" || input.type === "credential" ? (
+              <select
+                id={`bind-${input.name}`}
+                value={bindings[input.name] ?? ""}
+                onChange={(event) => onBind({ ...bindings, [input.name]: event.target.value })}
+              >
+                <option value="">Not bound</option>
+                {(input.type === "credential"
+                  ? [
+                      { value: "{credential: qa.username}", label: "The session username" },
+                      { value: "{credential: qa.password}", label: "The session password" },
+                    ]
+                  : (input.allowed ?? []).map((value) => ({ value, label: value }))
+                ).map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id={`bind-${input.name}`}
+                type={input.type === "number" ? "number" : "text"}
+                value={bindings[input.name] ?? ""}
+                onChange={(event) => onBind({ ...bindings, [input.name]: event.target.value })}
+              />
+            )}
+          </div>
+        ))
+      )}
+
+      <h3>Steps this block runs</h3>
+      {expansion?.error != null && expansion.error !== "" ? (
+        <p className="error" role="alert" id="block-expanded-error">
+          {expansion.error}
+        </p>
+      ) : (
+        <ol id="block-expanded">
+          {(expansion?.steps ?? []).map((entry) => (
+            <li key={entry.occurrence} style={{ marginLeft: `${(entry.depth - 1) * 1.25}rem` }}>
+              {entry.instruction}
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="muted" id="block-readonly">
+        These steps belong to the block, in the order they will run. Detach this occurrence to
+        edit them here.
+      </p>
+
+      {onSwap !== undefined && blocks.length > 1 && (
+        <div className="field" id="block-swap">
+          <label htmlFor="swap-block">Swap for another block</label>
+          <select
+            id="swap-block"
+            value=""
+            onChange={(event) => {
+              if (event.target.value !== "") {
+                onSwap(step.occurrenceId ?? step.id, event.target.value);
+              }
+            }}
+          >
+            <option value="">Keep this block</option>
+            {blocks
+              .filter((entry) => entry.uuid !== step.blockRef?.uuid)
+              .map((entry) => (
+                <option key={entry.uuid} value={entry.uuid}>
+                  {entry.name}
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
+
+      <div className="actions">
+        <button
+          id="detach-occurrence"
+          type="button"
+          onClick={() => onDetach?.(step.occurrenceId ?? step.id)}
+        >
+          Detach this occurrence
+        </button>
+        <button
+          id="open-source-block"
+          type="button"
+          className="secondary"
+          disabled={step.blockRef === undefined}
+          onClick={() => onOpenSource?.(step.blockRef!.uuid)}
+        >
+          Open the source block
+        </button>
+      </div>
+    </section>
+  );
+}
 
 function errorFor(workspace: Workspace, step: Step, field: string): string | undefined {
   return workspace.errors.get(step.id)?.find((error) => error.field === field)?.message;
@@ -41,12 +191,22 @@ export function PropertiesPanel({
   workspace,
   previewUrls = {},
   token = "",
+  blocks = [],
+  expansion,
   onRecapture,
+  onDetach,
+  onOpenSource,
+  onSwap,
 }: {
   workspace: Workspace;
   previewUrls?: Record<string, string>;
   token?: string;
+  blocks?: readonly BlockSummary[];
+  expansion?: OccurrenceExpandedEvent | undefined;
   onRecapture?: (checkpoint: unknown) => void;
+  onDetach?: (occurrenceId: string) => void;
+  onOpenSource?: (blockUuid: string) => void;
+  onSwap?: (occurrenceId: string, blockUuid: string) => void;
 }): ReactNode {
   const step = workspace.selected;
 
@@ -65,6 +225,20 @@ export function PropertiesPanel({
 
   const set = (changes: Partial<Omit<Step, "id">>): void => workspace.update(step.id, changes);
   const targetName = step.target?.name ?? step.target?.label ?? "";
+
+  if (step.kind === "block") {
+    return (
+      <BlockReference
+        step={step}
+        blocks={blocks}
+        expansion={expansion}
+        onBind={(bindings) => set({ bindings })}
+        {...(onDetach === undefined ? {} : { onDetach })}
+        {...(onOpenSource === undefined ? {} : { onOpenSource })}
+        {...(onSwap === undefined ? {} : { onSwap })}
+      />
+    );
+  }
 
   return (
     <section className="panel" aria-labelledby="properties-heading">

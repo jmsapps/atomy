@@ -2,6 +2,8 @@ import type { Step } from "./case-draft.js";
 import type { CaseDefinition } from "./definition.js";
 import { instructionFor } from "./case-draft.js";
 import { validateAssertion } from "./assertions.js";
+import { expandCase, type BlockResolver } from "./blocks.js";
+import { applyRow, type DatasetRow } from "./datasets.js";
 
 export interface PlannedStep {
   readonly occurrence: string;
@@ -21,6 +23,8 @@ export interface RunRange {
 
 export interface RunPlan {
   readonly caseUuid: string;
+  /** BLK-04: the dataset row this plan was frozen against, if any. */
+  readonly datasetRowId: string | null;
   readonly tcid: string;
   readonly caseName: string;
   readonly revisionId: string;
@@ -68,25 +72,37 @@ const SUBMIT_LIKE = /sign in|log ?in|submit|save|create|delete|confirm|pay|send/
 
 export function freezePlan(
   definition: CaseDefinition,
-  options: { baseUrl: string; environmentLabel?: string; range?: RunRange },
+  options: {
+    baseUrl: string;
+    environmentLabel?: string;
+    range?: RunRange;
+    /** DATA-04: supplied when the case references shared blocks. */
+    resolveBlock?: BlockResolver;
+    /** RUN-01: the row this plan is frozen against. */
+    row?: DatasetRow;
+  },
 ): RunPlan {
-  const all: PlannedStep[] = [];
+  const row = options.row;
+  const enabledSections = new Set(
+    definition.sections.filter((section) => section.enabled !== false).map((section) => section.id),
+  );
 
-  for (const section of definition.sections) {
-    if (section.enabled === false) continue;
-    for (const step of section.steps) {
-      if (step.enabled === false) continue;
-      all.push({
-        occurrence: `${definition.uuid}/${section.id}/${step.id}`,
-        sectionId: section.id,
-        stepId: step.id,
-        step,
-        instruction: instructionFor(step),
-        // Manual steps are gaps, not required executable work (RUN-05).
-        required: step.kind !== "manual",
-      });
-    }
-  }
+  // DATA-04: references expand here, so everything downstream sees one flat list.
+  const all: PlannedStep[] = expandCase(definition, options.resolveBlock ?? (() => null))
+    .filter((entry) => enabledSections.has(entry.sectionId) && entry.step.enabled !== false)
+    .map((entry) => {
+      // RUN-01: the row's values are folded in here, once, before anything runs.
+      const step = row === undefined ? entry.step : applyRow(entry.step, row);
+      return {
+      occurrence: row === undefined ? entry.occurrence : `${entry.occurrence}#${row.id}`,
+      sectionId: entry.sectionId,
+      stepId: entry.occurrenceId === null ? entry.step.id : `${entry.occurrenceId}/${entry.step.id}`,
+      step,
+      instruction: instructionFor(step),
+      // Manual steps are gaps, not required executable work (RUN-05).
+      required: entry.step.kind !== "manual",
+      };
+    });
 
   const range = options.range;
   let steps = all;
@@ -119,6 +135,7 @@ export function freezePlan(
 
   return {
     diagnostic,
+    datasetRowId: row?.id ?? null,
     setupStepIds: setup.map((planned) => planned.stepId),
     repeatedSubmissions,
     caseUuid: definition.uuid,

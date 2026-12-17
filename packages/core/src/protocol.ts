@@ -48,6 +48,65 @@ export interface LibraryCommand {
   readonly includeArchived?: boolean;
 }
 
+/** BLK-01: list the shared blocks, searchable by id, name or tag. */
+export interface ListBlocksCommand {
+  readonly type: "list-blocks";
+  readonly query?: string;
+  readonly tag?: string;
+}
+
+/** BLK-01: turn the selected steps of the open draft into one named block. */
+export interface ExtractBlockCommand {
+  readonly type: "extract-block";
+  readonly blockId: string;
+  readonly name: string;
+  readonly stepIds: readonly string[];
+  /** The draft as it stands, so unsaved edits are not lost by the swap. */
+  readonly definition: unknown;
+}
+
+/** BLK-02: replace one reference with independent steps in the open draft. */
+export interface DetachBlockCommand {
+  readonly type: "detach-block";
+  readonly occurrenceId: string;
+  readonly definition: unknown;
+}
+
+/** BLK-03: put a different block in this occurrence's place. */
+export interface SwapBlockCommand {
+  readonly type: "swap-block";
+  readonly occurrenceId: string;
+  readonly blockUuid: string;
+  readonly definition: unknown;
+}
+
+/** BLK-04: list the named data tables, searchable by id or name. */
+export interface ListDatasetsCommand {
+  readonly type: "list-datasets";
+  readonly query?: string;
+}
+
+/** BLK-02: what one occurrence of the open draft actually runs, in order. */
+export interface ExpandOccurrenceCommand {
+  readonly type: "expand-occurrence";
+  readonly occurrenceId: string;
+  readonly definition: unknown;
+}
+
+/** BLK-04: move only the chosen cases onto the block's newer revision. */
+export interface UpgradeBlockCommand {
+  readonly type: "upgrade-block";
+  readonly blockUuid: string;
+  readonly toRevisionId: string;
+  readonly caseUuids: readonly string[];
+}
+
+/** BLK-01 / BLK-04: which cases depend on this block, and on which revision. */
+export interface BlockUsageCommand {
+  readonly type: "block-usage";
+  readonly blockUuid: string;
+}
+
 export interface CreateCaseCommand {
   readonly type: "create-case";
   readonly tcid: string;
@@ -146,6 +205,14 @@ export type CommandBody =
   | FillFieldsCommand
   | ApplyFieldEditsCommand
   | LibraryCommand
+  | ListBlocksCommand
+  | ExtractBlockCommand
+  | DetachBlockCommand
+  | SwapBlockCommand
+  | ExpandOccurrenceCommand
+  | ListDatasetsCommand
+  | UpgradeBlockCommand
+  | BlockUsageCommand
   | CreateCaseCommand
   | CaseRefCommand
   | SaveCaseCommand
@@ -316,6 +383,104 @@ export interface LibraryEvent {
   readonly cases: readonly LibraryCaseRow[];
 }
 
+export interface BlockInputSummary {
+  readonly name: string;
+  readonly label?: string;
+  readonly type: string;
+  readonly required: boolean;
+  readonly allowed?: readonly string[];
+  readonly default?: string;
+}
+
+export interface BlockSummary {
+  readonly uuid: string;
+  readonly id: string;
+  readonly name: string;
+  readonly activeRevisionId: string;
+  readonly activeNumber: number | null;
+  readonly inputs: readonly BlockInputSummary[];
+  /** BLK-01: the steps, so the editor can preview them with values bound. */
+  readonly steps: unknown;
+  readonly usedBy: number;
+}
+
+export interface BlocksEvent {
+  readonly type: "blocks";
+  readonly blocks: readonly BlockSummary[];
+}
+
+export interface DatasetColumnSummary {
+  readonly name: string;
+  readonly type: string;
+  readonly required?: boolean;
+  readonly sensitive?: boolean;
+}
+
+export interface DatasetSummary {
+  readonly uuid: string;
+  readonly id: string;
+  readonly name: string;
+  readonly activeRevisionId: string;
+  readonly activeNumber: number | null;
+  readonly columns: readonly DatasetColumnSummary[];
+  readonly rows: readonly { id: string; values: Readonly<Record<string, string>> }[];
+}
+
+export interface DatasetsEvent {
+  readonly type: "datasets";
+  readonly datasets: readonly DatasetSummary[];
+}
+
+/** BLK-02: the pinned instruction order for one occurrence, as it will execute. */
+export interface OccurrenceExpandedEvent {
+  readonly type: "occurrence-expanded";
+  readonly occurrenceId: string;
+  readonly steps: readonly { occurrence: string; instruction: string; depth: number }[];
+  readonly error: string | null;
+}
+
+export interface BlockUsageEntry {
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly caseRevisionNumber: number;
+  readonly occurrences: readonly {
+    occurrenceId: string;
+    path: string;
+    direct: boolean;
+    pinnedRevisionId: string;
+  }[];
+  /** BLK-04: true when at least one occurrence is behind the active revision. */
+  readonly behind: boolean;
+  /** BLK-04: what accepting the upgrade would change, for the reviewer. */
+  readonly changes: readonly { kind: string; detail: string }[];
+}
+
+/** BLK-04: the outcome of publishing an upgrade to the chosen consumers. */
+export interface BlockUpgradedEvent {
+  readonly type: "block-upgraded";
+  readonly blockUuid: string;
+  readonly upgraded: readonly { tcid: string; revisionNumber: number }[];
+  readonly declined: readonly string[];
+  readonly problems: readonly string[];
+}
+
+export interface BlockUsageEvent {
+  readonly type: "block-usage";
+  readonly blockUuid: string;
+  readonly entries: readonly BlockUsageEntry[];
+}
+
+/** BLK-01 to BLK-03: the draft after a block operation reshaped it. */
+export interface BlockExtractedEvent {
+  readonly type: "block-extracted";
+  readonly reason: "extracted" | "detached" | "swapped";
+  readonly blockUuid: string;
+  readonly blockId: string;
+  readonly occurrenceId: string;
+  readonly definition: unknown;
+}
+
 export interface RevisionSummary {
   readonly revisionId: string;
   readonly number: number;
@@ -352,6 +517,12 @@ export type ServerEvent =
   | CheckpointEvent
   | ImportCommittedEvent
   | ExportProgressEvent
+  | BlocksEvent
+  | BlockUsageEvent
+  | BlockUpgradedEvent
+  | OccurrenceExpandedEvent
+  | DatasetsEvent
+  | BlockExtractedEvent
   | ExportFinishedEvent;
 
 const SIMPLE_TYPES = new Set([
@@ -422,6 +593,104 @@ export function parseCommand(raw: unknown): Command | null {
       ...(record["includeArchived"] === true ? { includeArchived: true } : {}),
     };
     return { id, body };
+  }
+
+  if (type === "list-blocks") {
+    const body: ListBlocksCommand = {
+      type: "list-blocks",
+      ...(typeof record["query"] === "string" ? { query: record["query"] } : {}),
+      ...(typeof record["tag"] === "string" ? { tag: record["tag"] } : {}),
+    };
+    return { id, body };
+  }
+
+  if (type === "block-usage") {
+    if (typeof record["blockUuid"] !== "string" || record["blockUuid"] === "") return null;
+    return { id, body: { type: "block-usage", blockUuid: record["blockUuid"] } };
+  }
+
+  if (type === "extract-block") {
+    const stepIds = record["stepIds"];
+    if (typeof record["blockId"] !== "string" || record["blockId"] === "") return null;
+    if (typeof record["name"] !== "string" || record["name"] === "") return null;
+    if (!Array.isArray(stepIds) || stepIds.length === 0) return null;
+    if (!stepIds.every((entry) => typeof entry === "string")) return null;
+    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
+    return {
+      id,
+      body: {
+        type: "extract-block",
+        blockId: record["blockId"],
+        name: record["name"],
+        stepIds: stepIds as readonly string[],
+        definition: record["definition"],
+      },
+    };
+  }
+
+  if (type === "detach-block") {
+    if (typeof record["occurrenceId"] !== "string" || record["occurrenceId"] === "") return null;
+    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
+    return {
+      id,
+      body: {
+        type: "detach-block",
+        occurrenceId: record["occurrenceId"],
+        definition: record["definition"],
+      },
+    };
+  }
+
+  if (type === "swap-block") {
+    if (typeof record["occurrenceId"] !== "string" || record["occurrenceId"] === "") return null;
+    if (typeof record["blockUuid"] !== "string" || record["blockUuid"] === "") return null;
+    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
+    return {
+      id,
+      body: {
+        type: "swap-block",
+        occurrenceId: record["occurrenceId"],
+        blockUuid: record["blockUuid"],
+        definition: record["definition"],
+      },
+    };
+  }
+
+  if (type === "list-datasets") {
+    const body: ListDatasetsCommand = {
+      type: "list-datasets",
+      ...(typeof record["query"] === "string" ? { query: record["query"] } : {}),
+    };
+    return { id, body };
+  }
+
+  if (type === "expand-occurrence") {
+    if (typeof record["occurrenceId"] !== "string" || record["occurrenceId"] === "") return null;
+    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
+    return {
+      id,
+      body: {
+        type: "expand-occurrence",
+        occurrenceId: record["occurrenceId"],
+        definition: record["definition"],
+      },
+    };
+  }
+
+  if (type === "upgrade-block") {
+    const caseUuids = record["caseUuids"];
+    if (typeof record["blockUuid"] !== "string" || record["blockUuid"] === "") return null;
+    if (typeof record["toRevisionId"] !== "string" || record["toRevisionId"] === "") return null;
+    if (!Array.isArray(caseUuids) || !caseUuids.every((entry) => typeof entry === "string")) return null;
+    return {
+      id,
+      body: {
+        type: "upgrade-block",
+        blockUuid: record["blockUuid"],
+        toRevisionId: record["toRevisionId"],
+        caseUuids: caseUuids as readonly string[],
+      },
+    };
   }
 
   if (type === "create-case" || type === "duplicate-case") {

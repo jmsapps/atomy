@@ -1,4 +1,14 @@
-import { newUuid, preflight, type PlannedStep, type RunBlocker, type RunPlan } from "@atomy/core";
+import {
+  newUuid,
+  preflight,
+  slugify,
+  type PlannedStep,
+  type Concurrency,
+  type SuiteMember,
+  type SuitePlan,
+  type RunBlocker,
+  type RunPlan,
+} from "@atomy/core";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { restoreAndCapture } from "./framing-runtime.js";
@@ -183,6 +193,57 @@ export function classifyRun(
  * RUN-03: a fresh browser context per run, serial execution, no automatic retries of
  * state-changing actions, and a stop at the first required failure.
  */
+export interface SuiteRunResult {
+  readonly member: SuiteMember;
+  readonly record: RunRecord;
+}
+
+/**
+ * RUN-03: a suite runs serially by default, and every member gets a fresh browser
+ * context and its own artifact root, so no run can see another's state or evidence.
+ * A member blocked or failed does not stop the suite; cancellation does.
+ */
+export async function runSuite(
+  plan: SuitePlan,
+  options: RunOptions & { artifactsRoot?: string; concurrency?: Concurrency } = {},
+): Promise<readonly SuiteRunResult[]> {
+  const root = options.artifactsRoot ?? join(process.cwd(), "artifacts", "runs");
+  const concurrency = options.concurrency;
+
+  const one = async (member: SuiteMember): Promise<SuiteRunResult> => ({
+    member,
+    record: await runCase(member.plan, {
+      ...options,
+      // Separate paths per case, then per row inside runCase.
+      artifactsRoot: join(root, slugify(plan.suiteId), slugify(member.tcid)),
+    }),
+  });
+
+  const results: SuiteRunResult[] = [];
+
+  // RUN-03: whatever the suite declared independent runs together, bounded by its
+  // own worker count. Everything else keeps its place in the serial order.
+  const parallel = concurrency?.parallel ?? [];
+  if (parallel.length > 0) {
+    const queue = [...parallel];
+    const workers = Math.max(1, Math.min(concurrency?.workers ?? 1, queue.length));
+    const lanes = Array.from({ length: workers }, async () => {
+      for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+        if (options.signal?.aborted === true) return;
+        results.push(await one(next));
+      }
+    });
+    await Promise.all(lanes);
+  }
+
+  for (const member of concurrency?.serial ?? plan.members) {
+    if (options.signal?.aborted === true) break;
+    results.push(await one(member));
+  }
+
+  return results;
+}
+
 export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<RunRecord> {
   const startedAt = options.startedAt ?? new Date().toISOString();
   const blockers = preflight(plan, { credentials: aliasesFor(options.credentials) });
@@ -251,8 +312,13 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         }
 
         const root = options.artifactsRoot ?? join(process.cwd(), "artifacts", "runs");
+        // DATA-04: a dataset row keeps its own evidence, never another row's.
         const outcome = await restoreAndCapture(page, checkpoint, {
-          path: join(root, `${checkpoint.id}.png`),
+          path: join(
+            root,
+            ...(plan.datasetRowId === null ? [] : [slugify(plan.datasetRowId)]),
+            `${checkpoint.id}.png`,
+          ),
           echoes: [options.credentials?.username ?? "", options.credentials?.password ?? ""].filter(
             (value) => value !== "",
           ),

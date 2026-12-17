@@ -7,13 +7,23 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, normalize, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { timingSafeEqual } from "node:crypto";
-import type { CaseDefinition } from "@atomy/core";
+import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 import {
+  blockRevisionDiff,
+  expandCase,
+  ExpansionError,
+  instructionFor,
+  selectedRows,
+  detachOccurrence,
+  extractBlock,
   newSessionToken,
   newUuid,
   parseCommand,
   parseTargetUrl,
   PROTOCOL_VERSION,
+  remapPins,
+  swapOccurrence,
+  upgradeOccurrences,
   type ServerEvent,
 } from "@atomy/core";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -39,6 +49,28 @@ function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
     startedAt: run.startedAt,
     environmentLabel: run.environmentLabel,
     stale: run.stale,
+  };
+}
+
+/** AT-06: a run that cannot even be planned is blocked, with the path that says why. */
+function blockedExpansion(
+  definition: CaseDefinition,
+  profile: { baseUrl: string; environmentLabel: string },
+  cause: ExpansionError,
+): RunRecord {
+  return {
+    runId: randomUUID(),
+    caseUuid: definition.uuid,
+    tcid: definition.id,
+    caseName: definition.name,
+    revisionId: definition.revisionId,
+    environmentLabel: profile.environmentLabel,
+    baseUrl: profile.baseUrl,
+    startedAt: new Date().toISOString(),
+    durationMs: 0,
+    outcome: "blocked",
+    reason: `${cause.message} — at ${cause.path}`,
+    steps: [],
   };
 }
 
@@ -115,6 +147,7 @@ export class EditorServer {
     id: string;
     definition: Parameters<WorkspaceStore["importCase"]>[1];
     expected: Parameters<WorkspaceStore["importCase"]>[2];
+    blocks: readonly BlockDefinition[];
   } | null = null;
   #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   #unsubscribe: (() => void) | null = null;
@@ -256,7 +289,7 @@ export class EditorServer {
           if (requested.searchParams.get("revision") !== definition.revisionId) {
             throw new Error("The active revision changed. Review it again before exporting.");
           }
-          const archive = await writeCasePackage(definition);
+          const archive = await writeCasePackage(definition, store.blockResolver());
           response.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store",
             "content-disposition": 'attachment; filename="atomy-case.zip"' }).end(archive);
           return;
@@ -270,11 +303,12 @@ export class EditorServer {
             if (size > 50_200_000) throw new Error("ZIP exceeds the upload size limit.");
             chunks.push(chunk as Buffer);
           }
-          const definition = await readCasePackage(Buffer.concat(chunks), (id) => store.readRevision(id));
+          const unpacked = await readCasePackage(Buffer.concat(chunks), (id) => store.readRevision(id));
+          const definition = unpacked.definition;
           const current = store.findByTcid(workspaceId, definition.id);
           const expected = current === null ? null : { uuid: current.uuid, revisionId: current.activeRevisionId };
           const id = randomUUID();
-          this.#pendingCasePackage = { id, definition, expected };
+          this.#pendingCasePackage = { id, definition, expected, blocks: unpacked.blocks };
           const local = current === null ? null : store.readActive(current.uuid);
           const moves = definition.sections.flatMap((section, index) => {
             const previous = local?.sections.findIndex((item) => item.id === section.id) ?? -1;
@@ -285,6 +319,13 @@ export class EditorServer {
             local: local === null ? null : toCaseYaml(local),
             collision: current !== null || store.getCase(definition.uuid) !== null,
             replace: current?.uuid === definition.uuid,
+            // PKG-02: name the pinned blocks that travelled with the case.
+            blocks: unpacked.blocks.map((block) => ({
+              id: block.id,
+              name: block.name,
+              revisionId: block.revisionId,
+              known: store.readBlockRevision(block.revisionId) !== null,
+            })),
             reused: current?.uuid === definition.uuid && store.readRevision(definition.revisionId) !== null });
           return;
         }
@@ -303,7 +344,20 @@ export class EditorServer {
               (decision === "replace" && pending.expected?.uuid !== pending.definition.uuid)) {
             throw new Error("Choose an available import decision.");
           }
-          const receipt = store.importCase(workspaceId, pending.definition, pending.expected, copy);
+          // IMP-05: the pins land first, so the case never points at a block that is
+          // not here. An identity already in this workspace keeps its active revision.
+          let definition = pending.definition;
+          for (const block of pending.blocks) {
+            const landed = store.importBlockRevision(workspaceId, block);
+            if (landed.uuid !== block.uuid || landed.revisionId !== block.revisionId) {
+              definition = remapPins(
+                definition,
+                { uuid: block.uuid, revisionId: block.revisionId },
+                { uuid: landed.uuid, revisionId: landed.revisionId, id: block.id, name: block.name },
+              );
+            }
+          }
+          const receipt = store.importCase(workspaceId, definition, pending.expected, copy);
           this.#pendingCasePackage = null;
           this.#publishLibrary({});
           json(200, { receipt });
@@ -531,6 +585,206 @@ export class EditorServer {
           this.#publishLibrary(command.body);
           return ok();
 
+        case "list-blocks":
+          this.#publishBlocks(socket, command.body);
+          return ok();
+
+        case "block-usage":
+          this.#send(socket, this.#usageEvent(command.body.blockUuid));
+          return ok();
+
+        case "detach-block": {
+          const definition = command.body.definition as CaseDefinition;
+          const detached = detachOccurrence(
+            definition,
+            command.body.occurrenceId,
+            this.#store().blockResolver(),
+          );
+          this.#send(socket, {
+            type: "block-extracted",
+            reason: "detached",
+            blockUuid: "",
+            blockId: "",
+            occurrenceId: command.body.occurrenceId,
+            definition: detached,
+          });
+          return ok();
+        }
+
+        case "swap-block": {
+          const store = this.#store();
+          const target = store.readActiveBlock(command.body.blockUuid);
+          if (target === null) throw new Error("that block is not available");
+          const result = swapOccurrence(
+            command.body.definition as CaseDefinition,
+            command.body.occurrenceId,
+            target,
+          );
+          if (result.problems.length > 0) {
+            throw new Error(result.problems.map((problem) => problem.reason).join("; "));
+          }
+          this.#send(socket, {
+            type: "block-extracted",
+            reason: "swapped",
+            blockUuid: command.body.blockUuid,
+            blockId: target.id,
+            occurrenceId: command.body.occurrenceId,
+            definition: result.definition,
+          });
+          return ok();
+        }
+
+        case "list-datasets": {
+          const store = this.#store();
+          const rows = store.listCases(this.#workspaceId(), {
+            ...command.body,
+            kind: "dataset",
+          });
+          this.#send(socket, {
+            type: "datasets",
+            datasets: rows.flatMap((row) => {
+              const dataset = store.readActiveDataset(row.uuid);
+              if (dataset === null || row.activeRevisionId === null) return [];
+              return [
+                {
+                  uuid: row.uuid,
+                  id: row.tcid,
+                  name: row.name,
+                  activeRevisionId: row.activeRevisionId,
+                  activeNumber: row.activeNumber,
+                  columns: dataset.columns,
+                  rows: dataset.rows,
+                },
+              ];
+            }),
+          });
+          return ok();
+        }
+
+        case "expand-occurrence": {
+          const definition = command.body.definition as CaseDefinition;
+          const occurrenceId = command.body.occurrenceId;
+          // BLK-02: the preview is the same expansion the run uses, so the order a
+          // reader sees is the order that executes.
+          const only: CaseDefinition = {
+            ...definition,
+            sections: definition.sections.map((section) => ({
+              ...section,
+              steps: section.steps.filter(
+                (step) => step.kind === "block" && (step.occurrenceId ?? step.id) === occurrenceId,
+              ),
+            })),
+          };
+          try {
+            const expanded = expandCase(only, this.#store().blockResolver());
+            this.#send(socket, {
+              type: "occurrence-expanded",
+              occurrenceId,
+              error: null,
+              steps: expanded.map((entry) => ({
+                occurrence: entry.occurrence,
+                instruction: instructionFor(entry.step),
+                // The leaf sits under the case, the section and its chain.
+                depth: entry.occurrence.split("/").length - 3,
+              })),
+            });
+          } catch (cause) {
+            this.#send(socket, {
+              type: "occurrence-expanded",
+              occurrenceId,
+              steps: [],
+              error:
+                cause instanceof ExpansionError
+                  ? `${cause.message} — at ${cause.path}`
+                  : cause instanceof Error
+                    ? cause.message
+                    : String(cause),
+            });
+          }
+          return ok();
+        }
+
+        case "upgrade-block": {
+          const store = this.#store();
+          const target = store.readBlockRevision(command.body.toRevisionId);
+          if (target === null) throw new Error("that block revision is not available");
+
+          const chosen = new Set(command.body.caseUuids);
+          const upgraded: { tcid: string; revisionNumber: number }[] = [];
+          const declined: string[] = [];
+          const problems: string[] = [];
+
+          for (const row of store.blockUsage(this.#workspaceId(), command.body.blockUuid)) {
+            if (!chosen.has(row.caseUuid)) {
+              // BLK-04: a consumer that was not chosen keeps its pins untouched.
+              declined.push(row.tcid);
+              continue;
+            }
+            const current = store.readActive(row.caseUuid);
+            if (current === null) continue;
+            const result = upgradeOccurrences(
+              current,
+              target,
+              row.occurrences.map((entry) => entry.occurrenceId),
+            );
+            if (result.problems.length > 0) {
+              problems.push(`${row.tcid}: ${result.problems.map((p) => p.reason).join("; ")}`);
+              continue;
+            }
+            // BLK-04: an upgrade is a new case revision, never an edit in place.
+            const saved = store.saveSnapshot(row.caseUuid, result.definition, {
+              expectedActiveRevisionId: row.caseRevisionId,
+              note: `Upgraded ${command.body.blockUuid} to revision ${target.revisionId}`,
+            });
+            upgraded.push({ tcid: row.tcid, revisionNumber: saved.number });
+          }
+
+          this.#send(socket, {
+            type: "block-upgraded",
+            blockUuid: command.body.blockUuid,
+            upgraded,
+            declined,
+            problems,
+          });
+          this.#send(socket, this.#usageEvent(command.body.blockUuid));
+          this.#publishLibrary({});
+          return ok();
+        }
+
+        case "extract-block": {
+          const store = this.#store();
+          const definition = command.body.definition as CaseDefinition;
+          const blockUuid = store.createBlock(
+            this.#workspaceId(),
+            command.body.blockId,
+            command.body.name,
+          );
+          // The identity exists before extraction so the reference can pin revision 1.
+          const draft = extractBlock(definition, command.body.stepIds, {
+            uuid: blockUuid,
+            id: command.body.blockId,
+            name: command.body.name,
+            revisionId: "pending",
+          });
+          const saved = store.saveBlock(blockUuid, draft.block);
+          const pinned = extractBlock(definition, command.body.stepIds, {
+            uuid: blockUuid,
+            id: command.body.blockId,
+            name: command.body.name,
+            revisionId: saved.revisionId,
+          });
+          this.#send(socket, {
+            type: "block-extracted",
+            reason: "extracted",
+            blockUuid,
+            blockId: command.body.blockId,
+            occurrenceId: pinned.occurrenceId,
+            definition: pinned.definition,
+          });
+          this.#publishBlocks(socket, {});
+          return ok();
+        }
+
         case "create-case": {
           const store = this.#store();
           store.createCase(this.#workspaceId(), command.body.tcid, command.body.name);
@@ -731,11 +985,40 @@ export class EditorServer {
     const controller = new AbortController();
     this.#cancelRun = controller;
 
-    const plan = freezePlan(definition, {
-      baseUrl: profile.baseUrl,
-      environmentLabel: profile.environmentLabel,
-      range,
-    });
+    // RUN-01: the table revision the case pinned, read once, before anything runs.
+    const dataset = store.datasetFor(definition);
+    const rows = selectedRows(definition.dataset, dataset);
+    if (definition.dataset !== undefined && rows.length === 0) {
+      throw new Error("The rows this case selected are not in the table revision it pinned.");
+    }
+
+    let plan;
+    try {
+      plan = freezePlan(definition, {
+        baseUrl: profile.baseUrl,
+        environmentLabel: profile.environmentLabel,
+        range,
+        resolveBlock: store.blockResolver(),
+        ...(rows[0] === undefined ? {} : { row: rows[0] }),
+      });
+    } catch (cause) {
+      // AT-06: a graph that cannot be resolved is a blocked run with the dependency
+      // path that explains it. No browser is asked for.
+      this.#cancelRun = null;
+      if (!(cause instanceof ExpansionError)) throw cause;
+      const record = blockedExpansion(definition, profile, cause);
+      store.recordRun(record);
+      this.#send(socket, {
+        type: "run-finished",
+        diagnostic: false,
+        caseUuid,
+        summary: summaryOf({ ...record, stale: false }),
+        steps: [],
+      });
+      this.#publishCase(caseUuid, socket, "saved");
+      this.#publishLibrary({});
+      return;
+    }
 
     try {
       const record = await runCase(plan, {
@@ -806,6 +1089,56 @@ export class EditorServer {
    * EDIT-05: a case opens into the window that asked for it. Broadcasting it would
    * overwrite the draft another window is editing.
    */
+  #usageEvent(blockUuid: string): ServerEvent {
+    const store = this.#store();
+    const active = store.readActiveBlock(blockUuid);
+    return {
+      type: "block-usage",
+      blockUuid,
+      entries: store.blockUsage(this.#workspaceId(), blockUuid).map((row) => {
+        const behind = row.occurrences.some(
+          (entry) => entry.pinnedRevisionId !== active?.revisionId,
+        );
+        const pinned = behind ? store.readBlockRevision(row.occurrences[0]!.pinnedRevisionId) : null;
+        return {
+          caseUuid: row.caseUuid,
+          tcid: row.tcid,
+          name: row.name,
+          caseRevisionNumber: row.caseRevisionNumber,
+          occurrences: row.occurrences,
+          behind,
+          changes:
+            pinned === null || active === null ? [] : blockRevisionDiff(pinned, active),
+        };
+      }),
+    };
+  }
+
+  #publishBlocks(socket: WebSocket, filter: { query?: string; tag?: string }): void {
+    const store = this.#store();
+    const workspaceId = this.#workspaceId();
+    const rows = store.listCases(workspaceId, { ...filter, kind: "block" });
+    this.#send(socket, {
+      type: "blocks",
+      blocks: rows.flatMap((row) => {
+        const block = store.readActiveBlock(row.uuid);
+        if (block === null || row.activeRevisionId === null) return [];
+        return [
+          {
+            uuid: row.uuid,
+            id: row.tcid,
+            name: row.name,
+            activeRevisionId: row.activeRevisionId,
+            activeNumber: row.activeNumber,
+            inputs: block.inputs,
+            steps: block.steps,
+            usedBy: store.blockUsage(workspaceId, row.uuid).length,
+          },
+        ];
+      }),
+    });
+  }
+
   #publishCase(caseUuid: string, socket: WebSocket, reason: "opened" | "saved" = "opened"): void {
     const store = this.#store();
     const row = store.getCase(caseUuid);

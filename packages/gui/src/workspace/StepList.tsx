@@ -6,6 +6,7 @@ const KIND_LABEL: Record<Step["kind"], string> = {
   action: "Action",
   assert: "Check",
   screenshot: "Screenshot",
+  block: "Block",
   manual: "Manual",
 };
 
@@ -15,8 +16,10 @@ export function StepList({
   canRun,
   canRecordOver,
   onRecordOver,
+  onExtractBlock,
 }: {
   workspace: Workspace;
+  onExtractBlock?: (blockId: string, name: string, stepIds: readonly string[]) => void;
   onRunToHere: (stepId: string) => void;
   canRun: boolean;
   canRecordOver: boolean;
@@ -25,6 +28,10 @@ export function StepList({
   const steps = workspace.draft.sections.flatMap((section) => section.steps);
   const listRef = useRef<HTMLDivElement>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  // BLK-01: the steps ticked for extraction, separate from the edited selection.
+  const [chosen, setChosen] = useState<readonly string[]>([]);
+  const [blockId, setBlockId] = useState("");
+  const [blockName, setBlockName] = useState("");
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (steps.length === 0) return;
@@ -146,6 +153,19 @@ export function StepList({
                       onClick={() => workspace.select(step.id)}
                       onFocus={() => workspace.select(step.id)}
                     >
+                      <input
+                        type="checkbox"
+                        aria-label={`Include ${step.id} in a block`}
+                        checked={chosen.includes(step.id)}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) =>
+                          setChosen(
+                            event.target.checked
+                              ? [...chosen, step.id]
+                              : chosen.filter((entry) => entry !== step.id),
+                          )
+                        }
+                      />
                       <span className="step-index">{position + 1}</span>
                       <span className="step-kind">{KIND_LABEL[step.kind]}</span>
                       <span className="step-instruction">{instructionFor(step)}</span>
@@ -164,6 +184,40 @@ export function StepList({
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {onExtractBlock !== undefined && chosen.length > 0 && (
+        <div className="panel-notice" id="make-block">
+          <p>
+            {`${chosen.length} ${chosen.length === 1 ? "step" : "steps"} selected. A block keeps them in one place, and every case that uses it points at this exact revision.`}
+          </p>
+          <div className="field">
+            <label htmlFor="block-id">Block ID</label>
+            <input id="block-id" type="text" value={blockId} onChange={(event) => setBlockId(event.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="block-name">Block name</label>
+            <input id="block-name" type="text" value={blockName} onChange={(event) => setBlockName(event.target.value)} />
+          </div>
+          <div className="actions">
+            <button
+              id="make-block-confirm"
+              type="button"
+              disabled={blockId.trim() === "" || blockName.trim() === ""}
+              onClick={() => {
+                onExtractBlock(blockId.trim(), blockName.trim(), chosen);
+                setChosen([]);
+                setBlockId("");
+                setBlockName("");
+              }}
+            >
+              Make a block
+            </button>
+            <button type="button" className="secondary" onClick={() => setChosen([])}>
+              Clear selection
+            </button>
+          </div>
         </div>
       )}
 

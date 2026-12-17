@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { CaseDefinition } from "@atomy/core";
+import { pinnedBlocks, type BlockDefinition, type CaseDefinition } from "@atomy/core";
 import JSZip from "jszip";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
-import { parseCaseYaml, toCaseYaml } from "./definition-io.js";
+import { parseBlockYaml, parseCaseYaml, toCaseYaml } from "./definition-io.js";
 
 const definitionPath = "case.yaml";
 const manifestPath = "manifest.json";
@@ -11,9 +11,12 @@ const maxPayload = 50_000_000;
 const maxManifest = 65_536;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-function inventory(definition: CaseDefinition, payload: Buffer) {
+const blockPath = (revisionId: string): string => `blocks/${revisionId}.yaml`;
+const BLOCK_ENTRY = /^blocks\/[0-9a-f-]{36}\.yaml$/;
+
+function inventory(definition: CaseDefinition | BlockDefinition, payload: Buffer, path = definitionPath) {
   return {
-    path: definitionPath,
+    path,
     bytes: payload.length,
     mediaType: "application/yaml",
     sha256: createHash("sha256").update(payload).digest("hex"),
@@ -24,12 +27,13 @@ function inventory(definition: CaseDefinition, payload: Buffer) {
   };
 }
 
-function checkStandalone(definition: CaseDefinition): void {
-  for (const { steps } of definition.sections) {
+function checkPaths(definition: CaseDefinition | BlockDefinition): void {
+  const sections =
+    definition.kind === "block"
+      ? [{ steps: definition.steps }]
+      : definition.sections;
+  for (const { steps } of sections) {
     for (const step of steps) {
-      if (String(step.kind) === "block") {
-        throw new Error("Standalone packages cannot contain block dependencies.");
-      }
       if (step.action === "goto") {
         const path = step.value ?? "";
         const base = "https://atomy.invalid";
@@ -45,34 +49,89 @@ function checkStandalone(definition: CaseDefinition): void {
 function validated(source: string): CaseDefinition {
   const result = parseCaseYaml(source);
   if (!result.ok) throw new Error(result.errors.map(({ path, reason }) => path + ": " + reason).join("; "));
-  checkStandalone(result.definition);
+  checkPaths(result.definition);
   return result.definition;
 }
 
-function credentialsFor(definition: CaseDefinition): string[] {
+function validatedBlock(source: string): BlockDefinition {
+  const result = parseBlockYaml(source);
+  if (!result.ok) throw new Error(result.errors.map(({ path, reason }) => path + ": " + reason).join("; "));
+  checkPaths(result.block);
+  return result.block;
+}
+
+function credentialsFor(definition: CaseDefinition, blocks: readonly BlockDefinition[] = []): string[] {
+  const steps = [
+    ...definition.sections.flatMap((section) => section.steps),
+    ...definition.sections
+      .flatMap((section) => section.steps)
+      .flatMap((step) => Object.values(step.bindings ?? {}).map((value) => ({ value }))),
+    ...blocks.flatMap((block) => block.steps),
+  ];
   return [...new Set(
-    definition.sections.flatMap(({ steps }) => steps.flatMap(({ value }) => {
+    [steps].flatMap((entries) => entries.flatMap(({ value }) => {
       const match = typeof value === "string" ? /^\{credential:\s*(qa\.(?:username|password))\}$/.exec(value) : null;
       return match?.[1] === undefined ? [] : [match[1]];
     })),
   )].sort();
 }
 
-export async function writeCasePackage(definition: CaseDefinition): Promise<Buffer> {
+export interface CasePackage {
+  readonly definition: CaseDefinition;
+  /** PKG-02: every revision the case pins, exactly as it pinned it. */
+  readonly blocks: readonly BlockDefinition[];
+}
+
+/**
+ * PKG-02: walk the case's direct pins, deduplicate by revision UUID and carry each
+ * one with the case. A pin that cannot be read is refused rather than exported as a
+ * package the recipient cannot open.
+ */
+export async function writeCasePackage(
+  definition: CaseDefinition,
+  resolveBlock?: (binding: { uuid: string; revisionId: string }) => BlockDefinition | null,
+): Promise<Buffer> {
   const source = toCaseYaml(definition);
   validated(source);
   const payload = Buffer.from(source);
   if (payload.length > maxPayload) throw new Error("Case definition exceeds the package size limit.");
+
+  const pins = pinnedBlocks(definition);
+  const blocks: { block: BlockDefinition; payload: Buffer }[] = [];
+  for (const pin of pins) {
+    const block = resolveBlock?.(pin) ?? null;
+    if (block === null) {
+      throw new Error(
+        `This case pins block ${pin.id ?? pin.uuid} revision ${pin.revisionId}, which is not available to export.`,
+      );
+    }
+    const blockSource = toCaseYaml(block);
+    validatedBlock(blockSource);
+    blocks.push({ block, payload: Buffer.from(blockSource) });
+  }
+
   const archive = new JSZip();
   archive.file(definitionPath, payload);
+  for (const entry of blocks) {
+    // No folder entry: a package holds files and nothing else.
+    archive.file(blockPath(entry.block.revisionId), entry.payload, { createFolders: false });
+  }
   archive.file(manifestPath, JSON.stringify({
     formatVersion: 1,
     exportId: randomUUID(),
     createdAt: new Date().toISOString(),
     producerVersion: "0.1.0",
     roots: [definitionPath],
-    requirements: { credentials: credentialsFor(definition) },
-    files: [inventory(definition, payload)],
+    requirements: {
+      credentials: credentialsFor(definition, blocks.map((entry) => entry.block)),
+      blocks: pins.map((pin) => ({ uuid: pin.uuid, revisionId: pin.revisionId })),
+    },
+    files: [
+      inventory(definition, payload),
+      ...blocks.map((entry) =>
+        inventory(entry.block, entry.payload, blockPath(entry.block.revisionId)),
+      ),
+    ],
   }));
   return archive.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
@@ -117,8 +176,15 @@ async function stage(bytes: Buffer): Promise<Map<string, Buffer>> {
       zip.on("entry", (entry: Entry) => {
         const name = entry.fileName;
         const limit = name === manifestPath ? maxManifest : maxPayload;
+        if (files.size > 64) {
+          reject(new Error("ZIP contains more entries than a case package can hold."));
+          return;
+        }
         const mode = (entry.externalFileAttributes >>> 16) & 0xf000;
-        if ((name !== manifestPath && name !== definitionPath) || files.has(name)) {
+        if (
+          (name !== manifestPath && name !== definitionPath && !BLOCK_ENTRY.test(name)) ||
+          files.has(name)
+        ) {
           reject(new Error("Unexpected or duplicate ZIP path: " + name));
         } else if (mode !== 0 && mode !== 0x8000) {
           reject(new Error("ZIP entries must be regular files."));
@@ -141,7 +207,7 @@ async function stage(bytes: Buffer): Promise<Map<string, Buffer>> {
 export async function readCasePackage(
   bytes: Buffer,
   findRevision?: (revisionId: string) => CaseDefinition | null,
-): Promise<CaseDefinition> {
+): Promise<CasePackage> {
   const staged = await stage(bytes);
   const manifestBytes = staged.get(manifestPath);
   const payload = staged.get(definitionPath);
@@ -149,16 +215,45 @@ export async function readCasePackage(
   const manifest = JSON.parse(decoder.decode(manifestBytes)) as Record<string, unknown> | null;
   if (manifest?.["formatVersion"] !== 1) throw new Error("Unsupported case package version.");
   const definition = validated(decoder.decode(payload));
+
+  const pins = pinnedBlocks(definition);
+  const blocks: BlockDefinition[] = [];
+  for (const pin of pins) {
+    const entry = staged.get(blockPath(pin.revisionId));
+    if (entry === undefined) {
+      throw new Error(
+        `The package is missing block ${pin.id ?? pin.uuid} revision ${pin.revisionId}, which this case pins.`,
+      );
+    }
+    const block = validatedBlock(decoder.decode(entry));
+    if (block.uuid !== pin.uuid || block.revisionId !== pin.revisionId) {
+      throw new Error("A packaged block does not match the revision the case pins.");
+    }
+    blocks.push(block);
+  }
+  // Anything beyond the case, the manifest and the pins is not part of this package.
+  if (staged.size !== blocks.length + 2) {
+    throw new Error("The package carries a block the case does not pin.");
+  }
+
   if (!isDeepStrictEqual(manifest["roots"], [definitionPath]) ||
-      !isDeepStrictEqual(manifest["requirements"], { credentials: credentialsFor(definition) }) ||
-      !isDeepStrictEqual(manifest["files"], [inventory(definition, payload)])) {
+      !isDeepStrictEqual(manifest["requirements"], {
+        credentials: credentialsFor(definition, blocks),
+        blocks: pins.map((pin) => ({ uuid: pin.uuid, revisionId: pin.revisionId })),
+      }) ||
+      !isDeepStrictEqual(manifest["files"], [
+        inventory(definition, payload),
+        ...blocks.map((block) =>
+          inventory(block, staged.get(blockPath(block.revisionId))!, blockPath(block.revisionId)),
+        ),
+      ])) {
     throw new Error("Case package inventory, definition identity or checksum did not match.");
   }
   const previous = findRevision?.(definition.revisionId);
   if (previous && !isDeepStrictEqual(previous, definition)) {
     throw new Error("The revision UUID already identifies a different definition.");
   }
-  return definition;
+  return { definition, blocks };
 }
 
 /** Compare fields by stable section and step IDs, independently of position. */

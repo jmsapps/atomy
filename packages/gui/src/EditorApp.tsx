@@ -1,6 +1,11 @@
 import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
+  BlockSummary,
+  BlockUpgradedEvent,
+  BlockUsageEntry,
+  DatasetSummary,
+  OccurrenceExpandedEvent,
   CaseDefinition,
   FieldCandidateMessage,
   LibraryCaseRow,
@@ -21,6 +26,8 @@ import { ResultsPanel } from "./workspace/ResultsPanel.js";
 import { RecordingPanel } from "./workspace/RecordingPanel.js";
 import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
+import { BlocksPanel } from "./workspace/BlocksPanel.js";
+import { DataPanel } from "./workspace/DataPanel.js";
 
 interface SessionInfo {
   readonly editorUrl: string;
@@ -45,11 +52,10 @@ const MODE_WORDING: Record<RecordingMode, string> = {
 /** Reserved for later milestones. Each one explains itself rather than going nowhere. */
 const RESERVED = [
   { id: "library", label: "Library", note: "Saved cases arrive with local storage." },
-  { id: "blocks", label: "Blocks", note: "Reusable blocks arrive with the block library." },
   { id: "settings", label: "Settings", note: "Profiles and retention arrive with settings." },
 ] as const;
 
-type Place = "case" | "reports" | (typeof RESERVED)[number]["id"];
+type Place = "case" | "reports" | "blocks" | "data" | (typeof RESERVED)[number]["id"];
 type Tab = "instructions" | "results";
 
 function instructionOf(workspace: ReturnType<typeof useWorkspace>, stepId: string): string {
@@ -78,6 +84,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   // GUI-05: inspection is a mode of its own; Record returns from it.
   const [inspecting, setInspecting] = useState(false);
   const [library, setLibrary] = useState<readonly LibraryCaseRow[]>([]);
+  const [blocks, setBlocks] = useState<readonly BlockSummary[]>([]);
+  const [blockUsage, setBlockUsage] = useState<Record<string, readonly BlockUsageEntry[]>>({});
+  const [sourceBlockUuid, setSourceBlockUuid] = useState<string | null>(null);
+  const [expansion, setExpansion] = useState<OccurrenceExpandedEvent | null>(null);
+  const [datasets, setDatasets] = useState<readonly DatasetSummary[]>([]);
+  const [upgradeResult, setUpgradeResult] = useState<BlockUpgradedEvent | null>(null);
   const [openCaseUuid, setOpenCaseUuid] = useState<string | null>(null);
   const [openTcid, setOpenTcid] = useState<string>("");
   const [activeRevisionId, setActiveRevisionId] = useState<string | null>(null);
@@ -143,6 +155,34 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       }
       if (event.type === "library") {
         setLibrary(event.cases);
+        return;
+      }
+      if (event.type === "blocks") {
+        setBlocks(event.blocks);
+        return;
+      }
+      if (event.type === "block-usage") {
+        setBlockUsage((current) => ({ ...current, [event.blockUuid]: event.entries }));
+        return;
+      }
+      if (event.type === "datasets") {
+        setDatasets(event.datasets);
+        return;
+      }
+      if (event.type === "occurrence-expanded") {
+        setExpansion(event);
+        return;
+      }
+      if (event.type === "block-upgraded") {
+        setUpgradeResult(event);
+        return;
+      }
+      if (event.type === "block-extracted") {
+        // BLK-01 to BLK-03: the draft now holds the reference, the copy it became,
+        // or the block that replaced it.
+        workspace.replace(definitionToDraft(event.definition as CaseDefinition));
+        // Only a new block is worth leaving the case for.
+        if (event.reason === "extracted") setPlace("blocks");
         return;
       }
       if (event.type === "case-opened") {
@@ -289,8 +329,36 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
   const connected = connection === "open";
 
+  const selectedOccurrence =
+    workspace.selected?.kind === "block"
+      ? (workspace.selected.occurrenceId ?? workspace.selected.id)
+      : null;
+  const draftRef = useRef(workspace.draft);
+  draftRef.current = workspace.draft;
+
+  useEffect(() => {
+    if (!connected || selectedOccurrence === null) return;
+    void send({
+      type: "expand-occurrence",
+      occurrenceId: selectedOccurrence,
+      definition: draftToDefinition(draftRef.current, {
+        uuid: draftRef.current.uuid,
+        id: draftRef.current.uuid,
+        revisionId: newUuid(),
+      }),
+    });
+  }, [connected, selectedOccurrence, send]);
+
   useEffect(() => {
     if (!connected) return;
+    if (place === "blocks") {
+      void send({ type: "list-blocks" });
+      return;
+    }
+    if (place === "data") {
+      void send({ type: "list-datasets" });
+      return;
+    }
     if (place !== "library" && place !== "reports") return;
     void send({ type: "list-cases" });
   }, [connected, place, send]);
@@ -334,6 +402,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           </button>
           <button
             type="button"
+            className={`rail-item${place === "blocks" ? " current" : ""}`}
+            aria-current={place === "blocks" ? "page" : undefined}
+            onClick={() => setPlace("blocks")}
+          >
+            Blocks
+          </button>
+          <button
+            type="button"
+            className={`rail-item${place === "data" ? " current" : ""}`}
+            aria-current={place === "data" ? "page" : undefined}
+            onClick={() => setPlace("data")}
+          >
+            Data
+          </button>
+          <button
+            type="button"
             className={`rail-item${place === "reports" ? " current" : ""}`}
             aria-current={place === "reports" ? "page" : undefined}
             onClick={() => setPlace("reports")}
@@ -364,6 +448,42 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 onExport={(caseUuids) => {
                   setExportResult(null);
                   void send({ type: "export-report", caseUuids });
+                }}
+              />
+            ) : place === "data" ? (
+              <DataPanel
+                datasets={datasets}
+                binding={workspace.draft.dataset}
+                canBind={openCaseUuid !== null}
+                onSearch={(query) => void send({ type: "list-datasets", query })}
+                onBind={(dataset, rows) => {
+                  workspace.bindDataset({
+                    uuid: dataset.uuid,
+                    revisionId: dataset.activeRevisionId,
+                    id: dataset.id,
+                    name: dataset.name,
+                    rows,
+                  });
+                  setPlace("case");
+                }}
+                onUnbind={() => workspace.bindDataset(null)}
+              />
+            ) : place === "blocks" ? (
+              <BlocksPanel
+                blocks={blocks}
+                usage={blockUsage}
+                openBlockUuid={sourceBlockUuid}
+                upgrade={upgradeResult}
+                canInsert={openCaseUuid !== null}
+                onUpgrade={(blockUuid, toRevisionId, caseUuids) => {
+                  setUpgradeResult(null);
+                  void send({ type: "upgrade-block", blockUuid, toRevisionId, caseUuids });
+                }}
+                onSearch={(query) => void send({ type: "list-blocks", query })}
+                onShowUsage={(blockUuid) => void send({ type: "block-usage", blockUuid })}
+                onInsert={(block, bindings) => {
+                  workspace.insertBlock(block, bindings);
+                  setPlace("case");
                 }}
               />
             ) : place === "library" ? (
@@ -829,6 +949,19 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
               <div className="workspace-columns">
                 <StepList
+                onExtractBlock={(blockId, name, stepIds) =>
+                  void send({
+                    type: "extract-block",
+                    blockId,
+                    name,
+                    stepIds,
+                    definition: draftToDefinition(workspace.draft, {
+                      uuid: workspace.draft.uuid,
+                      id: openTcid ?? workspace.draft.uuid,
+                      revisionId: activeRevisionId ?? newUuid(),
+                    }),
+                  })
+                }
                   workspace={workspace}
                   canRecordOver={targetState === "open" && mode !== "recording"}
                   onRecordOver={(stepId) => {
@@ -856,6 +989,39 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   }}
                 />
                 <PropertiesPanel
+                blocks={blocks}
+                expansion={
+                  expansion !== null && expansion.occurrenceId === selectedOccurrence
+                    ? expansion
+                    : undefined
+                }
+                onDetach={(occurrenceId) =>
+                  void send({
+                    type: "detach-block",
+                    occurrenceId,
+                    definition: draftToDefinition(workspace.draft, {
+                      uuid: workspace.draft.uuid,
+                      id: openTcid ?? workspace.draft.uuid,
+                      revisionId: activeRevisionId ?? newUuid(),
+                    }),
+                  })
+                }
+                onSwap={(occurrenceId, blockUuid) =>
+                  void send({
+                    type: "swap-block",
+                    occurrenceId,
+                    blockUuid,
+                    definition: draftToDefinition(workspace.draft, {
+                      uuid: workspace.draft.uuid,
+                      id: openTcid ?? workspace.draft.uuid,
+                      revisionId: activeRevisionId ?? newUuid(),
+                    }),
+                  })
+                }
+                onOpenSource={(blockUuid) => {
+                  setSourceBlockUuid(blockUuid);
+                  setPlace("blocks");
+                }}
                   workspace={workspace}
                   previewUrls={previewUrls}
                   token={token}

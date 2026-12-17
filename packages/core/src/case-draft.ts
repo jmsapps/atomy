@@ -1,8 +1,10 @@
 import { validateAssertion, type AssertProperty } from "./assertions.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 import { newUuid, uniqueId } from "./ids.js";
+import type { BlockBinding } from "./blocks.js";
+import type { DatasetBinding } from "./datasets.js";
 
-export type StepKind = "action" | "assert" | "screenshot" | "manual";
+export type StepKind = "action" | "assert" | "screenshot" | "block" | "manual";
 export type ActionName =
   | "goto"
   | "fill"
@@ -73,6 +75,14 @@ export interface Step {
    * step's properties move on, the override is flagged stale for review.
    */
   readonly descriptionBasis?: string;
+  /** BLK-02: the exact block revision this step expands, pinned at insertion. */
+  readonly blockRef?: BlockBinding;
+  /** BLK-03: unique per insertion, so the same block twice stays two things. */
+  readonly occurrenceId?: string;
+  /** BLK-01: the value supplied for each of the block's inputs. */
+  readonly bindings?: Readonly<Record<string, string>>;
+  /** BLK-02: provenance a detached copy keeps. */
+  readonly detachedFrom?: BlockBinding;
 }
 
 export interface Section {
@@ -91,6 +101,8 @@ export interface CaseDraft {
   readonly reqId: string;
   readonly description: string;
   readonly preconditions: readonly string[];
+  /** BLK-04: the table revision and rows this case runs against. */
+  readonly dataset?: DatasetBinding;
   readonly sections: readonly Section[];
   readonly selectedStepId: string | null;
   readonly dirty: boolean;
@@ -146,12 +158,15 @@ export interface NewStep {
   readonly expected?: string;
   readonly caption?: string;
   readonly description?: string;
+  readonly blockRef?: BlockBinding;
+  readonly bindings?: Readonly<Record<string, string>>;
 }
 
 function baseIdFor(step: NewStep): string {
   if (step.kind === "assert") return `check-${step.target?.name ?? step.property ?? "step"}`;
   if (step.kind === "screenshot") return `shot-${step.caption ?? "view"}`;
   if (step.kind === "manual") return "manual-step";
+  if (step.kind === "block") return `block-${step.blockRef?.id ?? "shared"}`;
   return `${step.action ?? "action"}-${step.target?.name ?? step.target?.label ?? "step"}`;
 }
 
@@ -454,6 +469,8 @@ export function generatedInstruction(step: Step): string {
       }
     case "screenshot":
       return `Capture ${step.caption ?? "the current view"}.`;
+    case "block":
+      return `Run the block “${step.blockRef?.name ?? step.blockRef?.id ?? "shared steps"}”.`;
     case "manual":
       return step.description ?? "Perform this step by hand.";
   }
@@ -538,6 +555,7 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
   revisionId: string;
   reqId?: string;
   description?: string;
+  dataset?: DatasetBinding;
   preconditions?: readonly string[];
   sections: readonly Section[];
 } {
@@ -551,6 +569,7 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
     // Business metadata survives automation (LIB-04).
     ...(draft.reqId === "" ? {} : { reqId: draft.reqId }),
     ...(draft.description === "" ? {} : { description: draft.description }),
+    ...(draft.dataset === undefined ? {} : { dataset: draft.dataset }),
     ...(draft.preconditions.length === 0 ? {} : { preconditions: draft.preconditions }),
     sections: draft.sections.map((section) => ({
       id: section.id,
@@ -565,6 +584,7 @@ export function definitionToDraft(definition: {
   name: string;
   reqId?: string;
   description?: string;
+  dataset?: DatasetBinding;
   preconditions?: readonly string[];
   sections: readonly Section[];
 }): CaseDraft {
@@ -573,6 +593,7 @@ export function definitionToDraft(definition: {
     title: definition.name,
     reqId: definition.reqId ?? "",
     description: definition.description ?? "",
+    ...(definition.dataset === undefined ? {} : { dataset: definition.dataset }),
     preconditions: [...(definition.preconditions ?? [])],
     sections: definition.sections.map((section) => ({
       id: section.id,
