@@ -28,9 +28,7 @@ const CREDENTIAL_PATTERN = /^\{credential:\s*(qa\.username|qa\.password)\}$/;
 const ALLOWED = new Set(["goto", "fill", "click", "select", "check", "uncheck", "press"]);
 
 /**
- * A target can navigate after the last step: PYSX signs in over its live channel and
- * only then replaces the document. Give the page a bounded chance to settle before
- * reporting where replay ended, without assuming any particular framework.
+ * Wait briefly for navigation caused by the final recorded action to settle.
  */
 async function settle(page: Page, budgetMs: number): Promise<void> {
   const deadline = Date.now() + budgetMs;

@@ -1,7 +1,7 @@
 # Walkthrough: a customer edit with one-click evidence
 
 Twenty minutes, from a blank case to a saved case that edits a customer, checks the
-result and captures evidence. Works the same against either practice application.
+result and captures evidence. Uses the Vite React practice app.
 
 Start the two practice apps and the editor as in the
 [LOGIN-001 quickstart](quickstart-login-001.md), and sign in with
@@ -15,7 +15,7 @@ Start the two practice apps and the editor as in the
 ## 2. Set credentials and open the target
 
 Enter the practice account under **Session credentials** and choose
-**Use these credentials**. Put `http://127.0.0.1:8751/login` in **Target URL** and
+**Use these credentials**. Put `http://127.0.0.1:5174/login` in **Target URL** and
 choose **Open target**.
 
 ## 3. Record the sign-in

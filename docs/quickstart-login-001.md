@@ -1,14 +1,12 @@
 # Quickstart: record and run LOGIN-001
 
-Fifteen minutes, from a blank case to a passing run with a saved result. Works the
-same against either practice application.
+Fifteen minutes, from a blank case to a passing run with a saved result. Uses the Vite React practice app.
 
 ## Before you start
 
-Three terminals:
+Two terminals:
 
 ```bash
-npm run fixtures:pysx    # http://127.0.0.1:8751   (server-rendered)
 npm run fixtures:vite    # http://127.0.0.1:5174   (client-rendered)
 npm start                # prints the editor URL, including this session's token
 ```
@@ -29,7 +27,7 @@ never written to the library, a run record or a report.
 
 ## 3. Open the target
 
-Put `http://127.0.0.1:8751/login` in **Target URL** and choose **Open target**. A
+Put `http://127.0.0.1:5174/login` in **Target URL** and choose **Open target**. A
 separate browser window opens. Opening it does not start recording.
 
 ## 4. Record the login
@@ -48,7 +46,9 @@ The case now holds the start navigation, two fills bound to aliases, and the cli
 
 A run of actions alone cannot pass — it needs a behavioural check.
 
-**Add check** → *Target element* `Dashboard` → *Check* `is visible`.
+Click **Add check** and set **Target element** to `Dashboard`. In **Property**,
+choose `visibility`. In **Check**, choose `visible`. If you see `equals`,
+**Property** is set to `text`.
 
 ## 6. Preview
 
@@ -65,7 +65,8 @@ step 5, the run reads *Incomplete — no behavioural check was executed*.
 
 ## 8. Make it fail, then fix it
 
-Change the check to *equals* with expected value `Dashboards` and save. Run again:
+Set **Property** to `text`, **Check** to `equals`, and **Expected value** to
+`Dashboards`. Save and run again.
 
 - the run stops at that step — later steps are left unexecuted
 - the result shows `expected Dashboards, observed Dashboard`
@@ -78,9 +79,3 @@ Fix the expectation back to `Dashboard`, save, and run again.
 **Library** → **Run history**. Both runs are listed, newest first, each against the
 revision it actually ran. Open the older one: it still reports its own failure,
 marked **stale** because the case has moved on since.
-
-## Run it against the other application
-
-Change **Target URL** to `http://127.0.0.1:5174/login` and run the same saved case.
-The steps are unchanged — one target replaces the whole document on sign-in and the
-other keeps it, and the case does not care.

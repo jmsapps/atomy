@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import WebSocket from "ws";
 import { editorOrigin, startEditor, type RunningEditor } from "../support/editor.js";
 import { occupyPort } from "../support/ports.js";
-import { PYSX_URL } from "../support/practice.js";
+import { VITE_URL } from "../support/practice.js";
 
 function upgradeStatus(url: string, headers: Record<string, string> = {}): Promise<number | "open"> {
   return new Promise((resolve) => {
@@ -53,13 +53,13 @@ test.describe("editor service security", () => {
     const origin = editorOrigin(editor);
 
     const foreign = await fetch(`${origin}/session?token=${editor.token}`, {
-      headers: { origin: PYSX_URL },
+      headers: { origin: VITE_URL },
     });
     expect(foreign.status).toBe(403);
 
     expect(
       await upgradeStatus(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`, {
-        origin: PYSX_URL,
+        origin: VITE_URL,
       }),
     ).toBe(401);
 
@@ -127,7 +127,7 @@ test.describe("editor service security", () => {
 
   test("the application under test cannot command the editor or see its token", async ({ page }) => {
     await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${PYSX_URL}/login`);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
     await page.getByRole("button", { name: "Open target" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
@@ -135,7 +135,7 @@ test.describe("editor service security", () => {
     expect(target).not.toBeNull();
 
     // The target runs on its own origin, in its own context.
-    expect(new URL(target!.url()).origin).toBe(PYSX_URL);
+    expect(new URL(target!.url()).origin).toBe(VITE_URL);
     expect(new URL(target!.url()).origin).not.toBe(editorOrigin(editor));
 
     const probe = await target!.evaluate(

@@ -64,7 +64,7 @@ function passed(tcid: string): StoredRun {
     tcid,
     caseName: `Case ${tcid}`,
     environmentLabel: "Practice",
-    baseUrl: "http://127.0.0.1:8751",
+    baseUrl: "http://127.0.0.1:5174",
     startedAt: "2026-12-17T10:00:00.000Z",
     durationMs: 100,
     outcome: "passed",

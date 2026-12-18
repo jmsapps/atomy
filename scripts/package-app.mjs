@@ -2,7 +2,7 @@
  * Build a self-contained install of the editor under dist/atomy.
  *
  * Everything the editor serves is copied in, so it can be started from any
- * directory with no checkout of either practice application present (GUI-01).
+ * directory with no checkout of the practice application present (GUI-01).
  */
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -68,7 +68,7 @@ await writeFile(
     "Start it from any directory:",
     "",
     "    npm install --omit=dev        # once, in this folder",
-    "    node <path-to-this-folder>/server/cli.js --url http://127.0.0.1:8751/login",
+    "    node <path-to-this-folder>/server/cli.js --url http://127.0.0.1:5174/login",
     "",
     "The editor prints its own URL, including the session token for this run.",
     "Nothing here depends on a checkout of the application under test.",

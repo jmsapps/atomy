@@ -46,7 +46,7 @@ function runFor(revisionId: string, outcome: RunRecord["outcome"], startedAt: st
     caseName: "Successful login",
     revisionId,
     environmentLabel: "Practice",
-    baseUrl: "http://127.0.0.1:8751",
+    baseUrl: "http://127.0.0.1:5174",
     startedAt,
     durationMs: 1234,
     outcome,

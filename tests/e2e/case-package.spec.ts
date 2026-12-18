@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { startEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
 import { writeCasePackage } from "../../packages/backend/src/case-package.js";
 import { defaultCheckpoint, type CaseDefinition } from "@atomy/core";
@@ -26,11 +26,10 @@ function login(uuid: string): CaseDefinition {
   };
 }
 
-for (const [sourceUrl, targetUrl] of [[PYSX_URL, VITE_URL], [VITE_URL, PYSX_URL]] as const) {
+for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
   test("exchanges and returns a standalone case from " + sourceUrl, async ({ page }) => {
     const source = await startEditor({ prefillUrl: sourceUrl + "/login" });
     const target = await startEditor({ prefillUrl: targetUrl + "/login" });
-    let layout: Page | undefined;
     try {
       const uuid = source.store.createCase(source.workspaceId, "LOGIN-001", "Login");
       source.store.saveSnapshot(uuid, login(uuid));
@@ -44,22 +43,6 @@ for (const [sourceUrl, targetUrl] of [[PYSX_URL, VITE_URL], [VITE_URL, PYSX_URL]
       const downloading = page.waitForEvent("download");
       await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
       const zip = await (await downloading).path();
-      if (targetUrl === PYSX_URL) {
-        layout = await page.context().newPage();
-        await layout.goto(targetUrl + "/fixtures");
-        await expect(layout.locator("#fixture-version")).toHaveText("Revision 0");
-        const spacing = layout.getByLabel("Extra spacing above the heading (px)");
-        await spacing.fill("600");
-        await spacing.blur();
-        await expect(layout.locator("#fixture-version")).toHaveText("Revision 1");
-        const serverView = await page.context().newPage();
-        try {
-          await serverView.goto(targetUrl + "/fixtures");
-          await expect(serverView.getByLabel("Extra spacing above the heading (px)")).toHaveValue("600");
-        } finally {
-          await serverView.close();
-        }
-      }
       await page.goto(target.url);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       await page.getByLabel("Import case ZIP").setInputFiles(zip);
@@ -120,18 +103,7 @@ for (const [sourceUrl, targetUrl] of [[PYSX_URL, VITE_URL], [VITE_URL, PYSX_URL]
       await expect(page.getByText("Case package kept.")).toBeVisible();
       expect(source.store.history(uuid)).toHaveLength(5);
     } finally {
-      try {
-        if (layout) {
-          await layout.getByRole("button", { name: "Reset practice data" }).click();
-          await expect(layout.locator("#fixture-version")).toHaveText("Revision 2");
-          // Verify server-owned state independently of the already-edited input.
-          await layout.reload();
-          await expect(layout.getByLabel("Extra spacing above the heading (px)")).toHaveValue("0");
-        }
-      } finally {
-        await layout?.close();
-        await Promise.all([source.stop(), target.stop()]);
-      }
+      await Promise.all([source.stop(), target.stop()]);
     }
   });
 }

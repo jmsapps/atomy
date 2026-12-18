@@ -5,12 +5,11 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { openRecorderTarget, type RecorderHarness } from "../support/recorder.js";
 import { loginCase } from "../support/cases.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 

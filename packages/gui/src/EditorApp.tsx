@@ -584,7 +584,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     autoComplete="off"
                     spellCheck={false}
                     value={draftUrl}
-                    placeholder="http://127.0.0.1:8751/login"
+                    placeholder="http://127.0.0.1:5174/login"
                     onChange={(event) => setDraftUrl(event.target.value)}
                   />
                 </div>
@@ -807,7 +807,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 </div>
               </section>
 
-              {replacingStepId !== null && mode === "stopped" && recorderSteps.length > 0 && (
+              {replacingStepId !== null && (mode === "recording" || mode === "paused") && (
+                <p role="status">Recording a replacement for {instructionOf(workspace, replacingStepId)}.
+                  Perform the replacement in the target browser, then click Finish and review it here.</p>
+              )}
+              {replacingStepId !== null && mode === "stopped" && (
                 <section className="panel" aria-labelledby="replace-heading">
                   <div className="panel-head">
                     <h2 id="replace-heading">Replace {replacingStepId}</h2>
@@ -824,6 +828,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     </div>
                     <div>
                       <h3>Proposed</h3>
+                      {recorderSteps.length === 0 && <p>No replacement actions were captured. Cancel to keep the original step.</p>}
                       <ol className="recorded-list" aria-label="Proposed steps">
                         {recorderSteps.map((step, index) => (
                           <li key={`${step.action ?? step.kind}-${index}`}>
@@ -846,6 +851,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     <button
                       id="accept-replacement"
                       type="button"
+                      disabled={!recorderSteps.some((step) => step.kind !== "screenshot")}
                       onClick={() => {
                         const broken = workspace.replaceRange(
                           [replacingStepId],
@@ -893,6 +899,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
               <RecordingPanel
                 mode={mode === "disconnected" ? "paused" : mode}
                 steps={recorderSteps}
+                replacing={replacingStepId !== null}
                 gapFlagged={gapFlagged}
                 pauseReason={pauseReason}
                 credentialsSet={credentialsSet}
@@ -963,11 +970,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   })
                 }
                   workspace={workspace}
-                  canRecordOver={targetState === "open" && mode !== "recording"}
+                  canRecordOver={recordable && !busy && replacingStepId === null && mode !== "recording" && mode !== "paused"}
                   onRecordOver={(stepId) => {
                     setReplacingStepId(stepId);
                     setBrokenLinks([]);
-                    void send({ type: "start-recording" });
+                    setInspecting(false);
+                    void send({ type: "start-recording" }).then((result) => {
+                      if (result?.ok !== true) setReplacingStepId(null);
+                    });
                   }}
                   canRun={openCaseUuid !== null && targetState === "open" && !running}
                   onRunToHere={(stepId) => {

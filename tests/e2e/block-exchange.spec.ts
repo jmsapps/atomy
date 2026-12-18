@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 
 function loginBlock(uuid: string, landing: string): Omit<BlockDefinition, "revisionId"> {
@@ -104,8 +104,7 @@ function seed(editor: RunningEditor, landing: string): { blockUuid: string; case
 }
 
 for (const [sourceUrl, targetUrl] of [
-  [PYSX_URL, VITE_URL],
-  [VITE_URL, PYSX_URL],
+  [VITE_URL, ALT_VITE_URL],
 ] as const) {
   test(`exchanges a case with its login block from ${sourceUrl} (ST-13.3, PKG-02)`, async ({
     page,
@@ -190,7 +189,7 @@ for (const [sourceUrl, targetUrl] of [
 }
 
 test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", async ({ page }) => {
-  const source = await startEditor({ prefillUrl: `${PYSX_URL}/login` });
+  const source = await startEditor({ prefillUrl: `${VITE_URL}/login` });
   const target = await startEditor({ prefillUrl: `${VITE_URL}/login` });
 
   try {
@@ -239,7 +238,7 @@ test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", a
 });
 
 test("refuses to export a case whose pinned block is gone (PKG-02)", async ({ page }) => {
-  const editor = await startEditor({ prefillUrl: `${PYSX_URL}/login` });
+  const editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
   try {
     const caseUuid = editor.store.createCase(editor.workspaceId, "CUST-002", "Orphaned");
     editor.store.saveSnapshot(

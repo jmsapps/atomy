@@ -10,6 +10,7 @@ export interface RecordingPanelProps {
   readonly candidates: readonly FieldCandidateMessage[];
   readonly targetOrigin: string | null;
   readonly busy: boolean;
+  readonly replacing?: boolean;
   onSetCredentials(username: string, password: string): void;
   onClearCredentials(): void;
   onDiscoverFields(): void;
@@ -302,7 +303,7 @@ export function RecordingPanel(props: RecordingPanelProps): ReactNode {
           </ol>
         )}
 
-        {props.mode === "stopped" && props.steps.length > 0 && (
+        {!props.replacing && props.mode === "stopped" && props.steps.length > 0 && (
           <div className="actions">
             <button id="insert-recorded" type="button" onClick={props.onInsert}>
               Insert recorded steps

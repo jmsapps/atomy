@@ -1,8 +1,6 @@
 /**
  * Practice data and layout variations for the Vite React target.
  *
- * Mirrors `fixtures/pysx-app/fixture_state.py` field for field so the shared
- * customer journey has the same records, names and outcomes on both targets.
  * Nothing here depends on Atomy.
  */
 
@@ -110,8 +108,7 @@ const INITIAL: FixtureState = {
 const STORAGE_KEY = "atomy-practice-state";
 
 /**
- * The PYSX target keeps practice state on its server, so it survives a page load.
- * This target stores it in localStorage for the same reason: a variation set on the
+ * The fixture stores its state in localStorage so a variation set on the
  * fixtures page must still apply after navigating to the page it changes.
  */
 function load(): FixtureState {

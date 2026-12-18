@@ -1,12 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { freezePlan, preflight } from "@atomy/core";
 import { runCase } from "@atomy/backend";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { appendStep, loginCase, withSteps } from "../support/cases.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL, other: VITE_URL },
-  { name: "Vite React", url: VITE_URL, other: PYSX_URL },
+  { name: "Vite React", url: VITE_URL, other: ALT_VITE_URL },
 ] as const;
 
 const CREDENTIALS = {

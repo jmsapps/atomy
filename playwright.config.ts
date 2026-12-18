@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const pysxUrl = new URL(process.env["ATOMY_TEST_PYSX_URL"] ?? "http://127.0.0.1:8751");
+const altViteUrl = new URL(process.env["ATOMY_TEST_ALT_VITE_URL"] ?? "http://127.0.0.1:5175");
 const viteUrl = new URL(process.env["ATOMY_TEST_VITE_URL"] ?? "http://127.0.0.1:5174");
 
 function practicePort(url: URL): number {
@@ -33,9 +33,8 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
-      command: "uv run --project . pysx --app app:app --port " + practicePort(pysxUrl),
-      cwd: "fixtures/pysx-app",
-      url: new URL("/login", pysxUrl).href,
+      command: "npm exec --workspace @atomy/fixture-vite-react -- vite --strictPort --port " + practicePort(altViteUrl),
+      url: new URL("/login", altViteUrl).href,
       reuseExistingServer: !process.env["CI"],
       stdout: "pipe",
       timeout: 60_000,

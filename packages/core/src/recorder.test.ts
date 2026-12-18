@@ -11,7 +11,7 @@ import {
 const BASE = {
   sessionId: "s1",
   documentId: "d1",
-  frameUrl: "http://127.0.0.1:8751/login",
+  frameUrl: "http://127.0.0.1:5174/login",
   sequence: 1,
   type: "click" as const,
   target: { tag: "button", role: "button", name: "Sign in", matchCount: 1 },
@@ -58,7 +58,7 @@ describe("recorder event envelope", () => {
 });
 
 describe("admission", () => {
-  const approved = ["http://127.0.0.1:8751"];
+  const approved = ["http://127.0.0.1:5174"];
 
   it("admits events in increasing sequence", () => {
     const state = createAdmissionState("s1", approved);
@@ -80,7 +80,7 @@ describe("admission", () => {
 
   it("rejects an event from an unapproved origin", () => {
     const state = createAdmissionState("s1", approved);
-    expect(admit(state, { ...BASE, frameUrl: "http://127.0.0.1:5174/login" })).toEqual({
+    expect(admit(state, { ...BASE, frameUrl: "http://127.0.0.1:5175/login" })).toEqual({
       ok: false,
       reason: "unapproved-origin",
     });

@@ -3,9 +3,5 @@
 node_modules/
 dist/
 artifacts/
-.venv/
-__pycache__/
-.pytest_cache/
-.pysx/
 notes/
 .DS_Store

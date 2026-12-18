@@ -1,10 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { instrumentationSource } from "@atomy/backend";
 import { capturedSummaries, openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL, signIn } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 
@@ -16,7 +15,7 @@ test.describe("safe ordered capture (ST-5.1)", () => {
   });
 
   test("double initialization still produces exactly one click (FW-01)", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
 
     // Re-running the init script must not install a second set of listeners.
@@ -37,7 +36,7 @@ test.describe("safe ordered capture (ST-5.1)", () => {
   });
 
   test("recording again after finishing captures afresh (REC-01)", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
 
     await harness.page.getByRole("button", { name: "Show recovery options" }).click();
@@ -58,8 +57,10 @@ test.describe("safe ordered capture (ST-5.1)", () => {
   });
 
   test("leaves the target's layout, scrolling and focus untouched", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/dashboard`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     const page = harness.page;
+    await signIn(page, VITE_URL);
+    await page.getByRole("heading", { name: "Recent activity" }).waitFor();
 
     const before = await page.evaluate(() => ({
       width: document.documentElement.scrollWidth,
@@ -97,7 +98,7 @@ test.describe("safe ordered capture (ST-5.1)", () => {
   });
 
   test("never carries a credential, a keystroke or pasted text in an event", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     const page = harness.page;
     await harness.session.start(page);
 
@@ -116,12 +117,12 @@ test.describe("safe ordered capture (ST-5.1)", () => {
   });
 
   test("rejects stale, duplicate and malformed deliveries", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
     const base = {
       sessionId: harness.session.sessionId,
       documentId: "d-probe",
-      frameUrl: `${PYSX_URL}/login`,
+      frameUrl: `${VITE_URL}/login`,
       sequence: 10,
       type: "click",
       target: { tag: "button", role: "button", name: "Sign in", matchCount: 1 },
@@ -133,7 +134,7 @@ test.describe("safe ordered capture (ST-5.1)", () => {
     harness.session.handleRawEvent(base); // duplicate
     harness.session.handleRawEvent({ ...base, sequence: 4 }); // out of order
     harness.session.handleRawEvent({ ...base, sessionId: "another-session" }); // stale
-    harness.session.handleRawEvent({ ...base, frameUrl: `${VITE_URL}/login` }); // other origin
+    harness.session.handleRawEvent({ ...base, frameUrl: `${ALT_VITE_URL}/login` }); // other origin
     harness.session.handleRawEvent({ nonsense: true }); // malformed
 
     expect(harness.session.steps()).toHaveLength(after);
@@ -155,7 +156,7 @@ test.describe("session recovery and teardown (ST-5.2)", () => {
   });
 
   test("pausing stops capture, flags the gap and requires an explicit resume (FW-09)", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     const page = harness.page;
     await harness.session.start(page);
 
@@ -183,7 +184,7 @@ test.describe("session recovery and teardown (ST-5.2)", () => {
   });
 
   test("finishing detaches listeners so nothing further is captured (FW-07)", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     const page = harness.page;
     await harness.session.start(page);
 
@@ -203,14 +204,14 @@ test.describe("session recovery and teardown (ST-5.2)", () => {
   });
 
   test("a second session on the same page receives exactly one click (FW-07)", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
     await harness.page.getByRole("button", { name: "Show recovery options" }).click();
     await expect.poll(() => capturedSummaries(harness.session).length).toBe(1);
     await harness.session.finish(harness.page);
     await harness.stop();
 
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
     await harness.page.getByRole("button", { name: "Show recovery options" }).click();
 
@@ -219,17 +220,17 @@ test.describe("session recovery and teardown (ST-5.2)", () => {
   });
 
   test("capture pauses when the target leaves the approved origins", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
 
-    await harness.page.goto(`${VITE_URL}/login`);
+    await harness.page.goto(`${ALT_VITE_URL}/login`);
 
     await expect.poll(() => harness.session.mode).toBe("paused");
     expect(harness.session.snapshot().pauseReason).toContain("outside the approved origins");
   });
 
   test("closing the target stops recording (FW-09)", async () => {
-    harness = await openRecorderTarget(`${PYSX_URL}/login`);
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
     await harness.session.start(harness.page);
     expect(harness.session.mode).toBe("recording");
 

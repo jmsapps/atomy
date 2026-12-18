@@ -6,10 +6,9 @@ import { join } from "node:path";
 import { WorkspaceStore } from "@atomy/backend";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 

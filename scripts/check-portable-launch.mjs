@@ -1,6 +1,6 @@
 /**
  * Starts the packaged editor from an unrelated empty directory, with no checkout of
- * either practice application present, and drives it against both running apps.
+ * the practice application present, and drives it against the running fixture.
  *
  *   npm run build:app && node scripts/check-portable-launch.mjs
  */
@@ -12,7 +12,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 
-const PYSX = "http://127.0.0.1:8781";
 const VITE = "http://127.0.0.1:5184";
 const owned = [];
 
@@ -82,7 +81,7 @@ async function driveEditor(url) {
     await page.goto(url);
     await page.getByText("Connected").waitFor({ timeout: 15_000 });
 
-    for (const target of [`${PYSX}/login`, `${VITE}/login`]) {
+    for (const target of [`${VITE}/login`]) {
       await page.getByLabel("Target URL").fill(target);
       await page.getByRole("button", { name: "Open target" }).click();
       await page.getByText("Target open", { exact: true }).waitFor({ timeout: 20_000 });
@@ -110,23 +109,19 @@ try {
     child.once("exit", (code) => (code === 0 ? done() : failed(new Error(`npm install exited ${code}`))));
   });
 
-  // ---- start both practice applications, from their own directories ----------
-  run("uv", ["run", "--project", ".", "pysx", "--app", "app:app", "--port", "8781"], {
-    cwd: resolve("fixtures/pysx-app"),
-  });
+  // ---- start the practice application ----------
   run("npx", ["vite", "--port", "5184", "--strictPort", "--host", "127.0.0.1"], {
     cwd: resolve("fixtures/vite-react-app"),
   });
-  await waitUntil(() => listening(8781), 60_000, "the PYSX practice app");
   await waitUntil(() => listening(5184), 60_000, "the Vite practice app");
-  console.log("Both practice applications are running");
+  console.log("The practice application is running");
 
   // ---- launch the editor from an empty, unrelated working directory ----------
   workdir = await mkdtemp(join(tmpdir(), "atomy-workdir-"));
   if ((await readdir(workdir)).length !== 0) throw new Error("the working directory is not empty");
   console.log(`Launching from the empty directory ${workdir}`);
 
-  const first = await startEditorFrom(install, workdir, ["--url", `${PYSX}/login`]);
+  const first = await startEditorFrom(install, workdir, ["--url", `${VITE}/login`]);
   console.log(`  editor URL: ${first.url}`);
   const port = Number(new URL(first.url).port);
   await driveEditor(first.url);
@@ -148,7 +143,7 @@ try {
   stop(second.child);
   await waitUntil(async () => !(await listening(secondPort)), 20_000, "the restarted editor to stop");
 
-  console.log("\nThe packaged editor started, served both targets, stopped and restarted cleanly.");
+  console.log("\nThe packaged editor started, opened the Vite practice target, stopped and restarted cleanly.");
 } finally {
   for (const child of owned) stop(child);
   await delay(800);

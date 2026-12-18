@@ -12,13 +12,11 @@ npm run dev --workspace @atomy/fixture-vite-react
 
 - URL: <http://127.0.0.1:5174> (loopback only, `--strictPort`)
 - Stop: Ctrl+C.
-- Reset: open <http://127.0.0.1:5174/fixtures> and press **Reset practice data**, or
-  reload the page — state is held in memory for the open document.
+- Reset: open <http://127.0.0.1:5174/fixtures> and press **Reset practice data**. The app stores practice state in browser local storage.
 
 ## Test data
 
-Identical to the PYSX target: `qa@example.test` / `practice-password` and the same
-fourteen synthetic customers, so one recorded case runs against both.
+Use `qa@example.test` / `practice-password` with the fourteen synthetic customer records. A second account, `reviewer@example.test` / `reviewer-practice-password`, is available for case exchange.
 
 ## Document lifecycle
 

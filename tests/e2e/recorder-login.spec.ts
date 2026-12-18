@@ -1,9 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 
@@ -81,7 +80,7 @@ for (const target of TARGETS) {
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
 
-      const other = target.url === PYSX_URL ? VITE_URL : PYSX_URL;
+      const other = ALT_VITE_URL;
       await editor.controller.page!.goto(`${other}/login`);
 
       await page.getByRole("button", { name: "Fill selected fields" }).click();

@@ -5,10 +5,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 
@@ -105,6 +104,7 @@ for (const target of TARGETS) {
 
       await page.getByRole("button", { name: "Finish" }).click();
       await expect(page.getByRole("heading", { name: "Replace manual-1" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Insert recorded steps" })).toHaveCount(0);
     }
 
     test("shows the original prose beside the proposed actions", async ({ page }) => {

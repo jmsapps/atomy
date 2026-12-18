@@ -29,7 +29,7 @@ function record(stepId: string, status: RunStepRecord["status"], extra: Partial<
 }
 
 describe("RUN-05 outcome matrix (ST-7.3)", () => {
-  const plan = freezePlan(caseWith([ACTION, CHECK]), { baseUrl: "http://127.0.0.1:8751" });
+  const plan = freezePlan(caseWith([ACTION, CHECK]), { baseUrl: "http://127.0.0.1:5174" });
 
   it("passes only when every step succeeded and a check passed", () => {
     expect(classifyRun(plan, [record("click", "passed"), record("heading", "passed")])).toEqual({
@@ -57,14 +57,14 @@ describe("RUN-05 outcome matrix (ST-7.3)", () => {
   });
 
   it("cannot pass on actions alone, with no behavioural check", () => {
-    const actionsOnly = freezePlan(caseWith([ACTION]), { baseUrl: "http://127.0.0.1:8751" });
+    const actionsOnly = freezePlan(caseWith([ACTION]), { baseUrl: "http://127.0.0.1:5174" });
     const outcome = classifyRun(actionsOnly, [record("click", "passed")]);
     expect(outcome.outcome).toBe("incomplete");
     expect(outcome.reason).toBe("no behavioural check was executed");
   });
 
   it("cannot pass while a manual gap remains", () => {
-    const withGap = freezePlan(caseWith([ACTION, MANUAL, CHECK]), { baseUrl: "http://127.0.0.1:8751" });
+    const withGap = freezePlan(caseWith([ACTION, MANUAL, CHECK]), { baseUrl: "http://127.0.0.1:5174" });
     const outcome = classifyRun(withGap, [
       record("click", "passed"),
       record("by-hand", "manual-gap"),
@@ -76,7 +76,7 @@ describe("RUN-05 outcome matrix (ST-7.3)", () => {
 
   it("cannot pass when the only check was disabled out of the plan", () => {
     const disabledCheck = freezePlan(caseWith([ACTION, { ...CHECK, enabled: false }]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
     });
     expect(disabledCheck.steps.map((planned) => planned.stepId)).toEqual(["click"]);
     expect(classifyRun(disabledCheck, [record("click", "passed")]).outcome).toBe("incomplete");

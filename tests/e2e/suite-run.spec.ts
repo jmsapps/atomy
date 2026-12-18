@@ -5,10 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { concurrencyOf, planSuite, validateSuite, type CaseDefinition, type DatasetDefinition, type SuiteDefinition } from "@atomy/core";
 import { runSuite, WorkspaceStore } from "@atomy/backend";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 
@@ -303,7 +302,7 @@ test("parallel execution is opt-in and refuses shared data (ST-14.5, RUN-03)", a
   };
   store.saveSuite(suiteUuid, serialOnly);
   const planned = planSuite(store.readActiveSuite(suiteUuid)!, store.suiteSources(), {
-    baseUrl: PYSX_URL,
+    baseUrl: VITE_URL,
   });
   const byDefault = concurrencyOf(planned, serialOnly);
   expect(byDefault.parallel).toEqual([]);
@@ -346,7 +345,7 @@ test("parallel execution is opt-in and refuses shared data (ST-14.5, RUN-03)", a
     expectedActiveRevisionId: store.getCase(suiteUuid)!.activeRevisionId,
   });
   const sharedPlan = planSuite(store.readActiveSuite(suiteUuid)!, store.suiteSources(), {
-    baseUrl: PYSX_URL,
+    baseUrl: VITE_URL,
   });
   const guarded = concurrencyOf(sharedPlan, shared);
 
@@ -441,7 +440,7 @@ test("cancelling a suite keeps what finished and starts nothing new (RUN-03)", a
   store.saveSuite(suiteUuid, suite);
 
   const planned = planSuite(store.readActiveSuite(suiteUuid)!, store.suiteSources(), {
-    baseUrl: PYSX_URL,
+    baseUrl: VITE_URL,
   });
   const controller = new AbortController();
   controller.abort();
@@ -470,7 +469,7 @@ test("a suite reports a member it cannot plan and runs the rest (RUN-02)", async
   store.saveSuite(suiteUuid, suite);
 
   const planned = planSuite(store.readActiveSuite(suiteUuid)!, store.suiteSources(), {
-    baseUrl: PYSX_URL,
+    baseUrl: VITE_URL,
   });
   expect(planned.problems).toHaveLength(1);
   expect(planned.problems[0]?.reason).toContain("GONE-001 revision");

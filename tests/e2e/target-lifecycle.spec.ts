@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PYSX_URL, VITE_URL } from "../support/practice.js";
+import { ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 
 test.describe("target lifecycle", () => {
   let editor: RunningEditor;
@@ -14,7 +14,7 @@ test.describe("target lifecycle", () => {
     await page.goto(editor.url);
 
     const field = page.getByLabel("Target URL");
-    for (const invalid of ["127.0.0.1:8751", "file:///etc/passwd", "javascript:alert(1)"]) {
+    for (const invalid of ["127.0.0.1:5174", "file:///etc/passwd", "javascript:alert(1)"]) {
       await field.fill(invalid);
       await page.getByRole("button", { name: "Open target" }).click();
 
@@ -40,16 +40,16 @@ test.describe("target lifecycle", () => {
     await expect(page.getByText("The target could not be opened", { exact: true })).toBeVisible();
 
     // The draft survives, so a correction is one edit away.
-    await field.fill(`${PYSX_URL}/login`);
+    await field.fill(`${VITE_URL}/login`);
     await page.getByRole("button", { name: "Open target" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
   });
 
   test("prefills --url without opening anything, then opens on request (FW-08)", async ({ page }) => {
-    editor = await startEditor({ prefillUrl: `${PYSX_URL}/login` });
+    editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
     await page.goto(editor.url);
 
-    await expect(page.getByLabel("Target URL")).toHaveValue(`${PYSX_URL}/login`);
+    await expect(page.getByLabel("Target URL")).toHaveValue(`${VITE_URL}/login`);
     // Prefilling is not opening: no window exists until QA asks for one.
     await expect(page.getByText("No target open", { exact: true })).toBeVisible();
     expect(editor.controller.page).toBeNull();
@@ -62,7 +62,7 @@ test.describe("target lifecycle", () => {
   test("opens two separate windows and records nothing (FW-01)", async ({ page }) => {
     editor = await startEditor();
     await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${PYSX_URL}/login`);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
     await page.getByRole("button", { name: "Open target" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
@@ -70,7 +70,7 @@ test.describe("target lifecycle", () => {
     expect(target).not.toBeNull();
 
     // Two windows: the editor page and the target page are different documents.
-    expect(new URL(target!.url()).origin).toBe(PYSX_URL);
+    expect(new URL(target!.url()).origin).toBe(VITE_URL);
     expect(page.url()).toContain(`127.0.0.1:${editor.port}`);
 
     // The target carries no QA controls and no injected markup.
@@ -93,10 +93,10 @@ test.describe("target lifecycle", () => {
     editor = await startEditor();
     await page.goto(editor.url);
 
-    await page.getByLabel("Target URL").fill(`${PYSX_URL}/login`);
+    await page.getByLabel("Target URL").fill(`${ALT_VITE_URL}/login`);
     await page.getByRole("button", { name: "Open target" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-    await expect(page.getByText(`${PYSX_URL}/login`)).toBeVisible();
+    await expect(page.getByText(`${ALT_VITE_URL}/login`)).toBeVisible();
 
     await page.getByRole("button", { name: "Close target" }).click();
     await expect(page.getByText("No target open", { exact: true })).toBeVisible();
@@ -112,7 +112,7 @@ test.describe("target lifecycle", () => {
     editor = await startEditor();
     const port = editor.port;
 
-    await editor.controller.openTarget(`${PYSX_URL}/login`);
+    await editor.controller.openTarget(`${VITE_URL}/login`);
     expect(editor.controller.page).not.toBeNull();
 
     await editor.stop();

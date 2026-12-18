@@ -251,7 +251,7 @@ describe("expanding references (DATA-04)", () => {
 describe("running a case that references a block", () => {
   it("freezes the expanded steps, with the credentials the block needs", () => {
     const plan = freezePlan(caseWith([reference("login-1", CREDENTIALS)]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       resolveBlock: resolve,
     });
     expect(plan.steps.map((planned) => planned.occurrence)).toEqual([
@@ -265,7 +265,7 @@ describe("running a case that references a block", () => {
 
   it("keeps the instruction free of any value (FORM-05)", () => {
     const plan = freezePlan(caseWith([reference("login-1", CREDENTIALS)]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       resolveBlock: resolve,
     });
     const text = plan.steps.map((planned) => planned.instruction).join("\n");
@@ -811,7 +811,7 @@ describe("resolving a pinned graph (ST-14.1, DATA-04, AT-06)", () => {
 
   it("freezes a nested graph into a plan before any browser is asked for", () => {
     const plan = freezePlan(caseWith([outerReference("flow-1", { username: CREDENTIALS.username })]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       resolveBlock: graph,
     });
     expect(plan.steps.map((planned) => planned.stepId)).toEqual([

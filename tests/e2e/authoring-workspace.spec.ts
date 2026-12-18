@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PYSX_URL } from "../support/practice.js";
+import { VITE_URL } from "../support/practice.js";
 
 async function openTarget(page: Page): Promise<void> {
-  await page.getByLabel("Target URL").fill(`${PYSX_URL}/login`);
+  await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
   await page.getByRole("button", { name: "Open target" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 }
@@ -42,7 +42,7 @@ test.describe("first-run workspace (ST-4.1)", () => {
     const field = page.getByLabel("Target URL");
     await field.focus();
     await expect(field).toBeFocused();
-    await page.keyboard.type(`${PYSX_URL}/login`);
+    await page.keyboard.type(`${VITE_URL}/login`);
     await page.keyboard.press("Tab");
     await expect(page.getByRole("button", { name: "Open target" })).toBeFocused();
     await page.keyboard.press("Enter");

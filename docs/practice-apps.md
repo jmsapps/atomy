@@ -1,21 +1,6 @@
-# Practice applications guide
+# Vite React practice app
 
-Two small customer-administration applications to practise against. They are the §9.1
-acceptance targets, and they are also where you try Atomy as it is built. Neither one
-needs Atomy, and neither needs the other.
-
-| | PYSX | Vite React |
-|---|---|---|
-| Rendered by | Python, on the server | React, in the browser |
-| URL | <http://127.0.0.1:8751> | <http://127.0.0.1:5174> |
-| Start | `cd fixtures/pysx-app && uv run --project . pysx --app app:app --port 8751` | `npm run dev --workspace @atomy/fixture-vite-react` |
-| Stop | Ctrl+C | Ctrl+C |
-| Sign-in behaviour | Replaces the document | Keeps the document, changes the route |
-| State lives in | Server memory | `localStorage` |
-
-Run either on its own, or both at once — they share no port, process or data.
-`node scripts/check-independent-start.mjs` proves that by starting each one with the
-other stopped.
+Start the synthetic customer administration app with `npm run fixtures:vite` and open `http://127.0.0.1:5174/login`. Stop it with Ctrl+C. The app runs independently of Atomy. `node scripts/check-independent-start.mjs` verifies standalone startup.
 
 ## Starting account
 
@@ -27,7 +12,7 @@ other stopped.
 A second synthetic account for case exchange is `reviewer@example.test` with password `reviewer-practice-password`. Other pairs are rejected: a blank field reports *Email and password are required.* and
 a wrong password reports *Those credentials were not accepted.*
 
-Both applications seed the same fourteen invented customers, `CUS-0001` to `CUS-0014`,
+The app seeds fourteen invented customers, `CUS-0001` to `CUS-0014`,
 across Active, Suspended and Trial, five to a page. None of the names, addresses or
 notes belong to anyone.
 
@@ -50,8 +35,7 @@ notes belong to anyone.
 ## Variations
 
 Open `/fixtures` on the application you are practising against and change what you need.
-These controls belong to the practice applications; Atomy is not involved in setting or
-clearing them.
+Use the practice app directly to set or clear its variations.
 
 | Control | Effect | Practise |
 |---|---|---|
@@ -66,14 +50,13 @@ clearing them.
 
 **Reset practice data** restores the seeded customers, signs you out and clears every
 variation at once. It does not touch anything belonging to Atomy — no cases, revisions,
-reports or baselines. Resetting one application leaves the other alone.
+reports or baselines.
 
-Restarting a practice application resets it too: PYSX holds its state in server memory,
-and the Vite target's `localStorage` is cleared by the same reset button.
+Use the reset button to clear the browser’s local practice data.
 
 ## A short exercise
 
-Fifteen minutes, on one application. Do it a second time on the other and compare.
+Fifteen minutes, on one application.
 
 1. Start the application and sign in with the practice account.
 2. On the dashboard, wait for *Recent activity*, then scroll the feed and the panel
@@ -93,6 +76,6 @@ Fifteen minutes, on one application. Do it a second time on the other and compar
 8. Press **Reset practice data** and confirm you are signed out, the record is back to
    *Greta Mbeki*, and the save button is called *Save changes* again.
 
-Steps 1–6 are the journey `tests/e2e/customer-journey.spec.ts` runs against both
-targets, so if something behaves differently from this guide, that suite should be
+Steps 1–6 are the journey `tests/e2e/customer-journey.spec.ts` runs against the
+Vite fixture, so if something behaves differently from this guide, that suite should be
 failing.

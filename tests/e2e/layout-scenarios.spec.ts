@@ -1,9 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PYSX_URL, VITE_URL, resetPractice, signIn } from "../support/practice.js";
+import { ALT_VITE_URL, VITE_URL, resetPractice, signIn } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL, other: VITE_URL },
-  { name: "Vite React", url: VITE_URL, other: PYSX_URL },
+  { name: "Vite React", url: VITE_URL, other: ALT_VITE_URL },
 ] as const;
 
 /** Reaches the customer through the UI, so no target loses in-document state. */

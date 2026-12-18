@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, PYSX_URL } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
 
 let editor: RunningEditor;
@@ -28,7 +28,7 @@ async function prepareTarget(page: Page): Promise<void> {
   await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
   await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
   await page.getByRole("button", { name: "Use these credentials" }).click();
-  await page.getByLabel("Target URL").fill(`${PYSX_URL}/login`);
+  await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
   await page.getByRole("button", { name: "Open target" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 }

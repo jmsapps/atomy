@@ -54,7 +54,7 @@ function run(id: string, over: Partial<StoredRun> = {}): StoredRun {
     tcid: id,
     caseName: `Case ${id}`,
     environmentLabel: "Practice",
-    baseUrl: "http://127.0.0.1:8751",
+    baseUrl: "http://127.0.0.1:5174",
     startedAt: "2026-12-17T10:00:00.000Z",
     durationMs: 500,
     outcome: "passed",

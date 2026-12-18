@@ -27,5 +27,5 @@ For automated verification, use a fresh pair of fixture ports if your practice a
 
 ```sh
 npm run build:gui
-ATOMY_TEST_PYSX_URL=http://127.0.0.1:18752 ATOMY_TEST_VITE_URL=http://127.0.0.1:15175 npm run test:e2e -- tests/e2e/case-package.spec.ts tests/e2e/block-exchange.spec.ts
+ATOMY_TEST_ALT_VITE_URL=http://127.0.0.1:18752 ATOMY_TEST_VITE_URL=http://127.0.0.1:15175 npm run test:e2e -- tests/e2e/case-package.spec.ts tests/e2e/block-exchange.spec.ts
 ```

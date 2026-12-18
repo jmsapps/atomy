@@ -1,8 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { PYSX_URL, VITE_URL, resetPractice, signIn } from "../support/practice.js";
+import { VITE_URL, resetPractice, signIn } from "../support/practice.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 

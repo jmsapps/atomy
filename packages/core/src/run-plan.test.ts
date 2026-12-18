@@ -56,7 +56,7 @@ const BOTH = { credentials: ["qa.username", "qa.password"] };
 
 describe("freezing a plan (RUN-01)", () => {
   it("flattens enabled steps in order with stable occurrence keys", () => {
-    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:8751" });
+    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:5174" });
     expect(plan.steps.map((planned) => planned.stepId)).toEqual([
       "open",
       "email",
@@ -83,17 +83,17 @@ describe("freezing a plan (RUN-01)", () => {
         { ...source.sections[1]!, enabled: false },
       ],
     };
-    const plan = freezePlan(disabled, { baseUrl: "http://127.0.0.1:8751" });
+    const plan = freezePlan(disabled, { baseUrl: "http://127.0.0.1:5174" });
     expect(plan.steps.map((planned) => planned.stepId)).toEqual(["open", "password"]);
   });
 
   it("collects the credential aliases the plan will need", () => {
-    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:8751" });
+    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:5174" });
     expect(plan.requiredCredentials).toEqual(["qa.password", "qa.username"]);
   });
 
   it("carries a generated instruction for every step", () => {
-    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:8751" });
+    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:5174" });
     expect(plan.steps[0]?.instruction).toBe("Open /login.");
     expect(plan.steps[3]?.instruction).toBe('Check that the heading “Dashboard” is visible.');
   });
@@ -113,13 +113,13 @@ describe("freezing a plan (RUN-01)", () => {
         source.sections[1]!,
       ],
     };
-    const plan = freezePlan(withManual, { baseUrl: "http://127.0.0.1:8751" });
+    const plan = freezePlan(withManual, { baseUrl: "http://127.0.0.1:5174" });
     expect(plan.steps.find((planned) => planned.stepId === "by-hand")?.required).toBe(false);
   });
 });
 
 describe("preflight (RUN-01)", () => {
-  const plan = (): RunPlan => freezePlan(definition(), { baseUrl: "http://127.0.0.1:8751" });
+  const plan = (): RunPlan => freezePlan(definition(), { baseUrl: "http://127.0.0.1:5174" });
 
   it("passes a complete plan with both aliases available", () => {
     expect(preflight(plan(), BOTH)).toEqual([]);
@@ -145,7 +145,7 @@ describe("preflight (RUN-01)", () => {
         },
       ],
     };
-    const blockers = preflight(freezePlan(broken, { baseUrl: "http://127.0.0.1:8751" }), BOTH);
+    const blockers = preflight(freezePlan(broken, { baseUrl: "http://127.0.0.1:5174" }), BOTH);
     expect(blockers[0]?.kind).toBe("unsupported-action");
     expect(blockers[0]?.stepId).toBe("open");
   });
@@ -158,7 +158,7 @@ describe("preflight (RUN-01)", () => {
         { ...source.sections[0]!, steps: [{ id: "shot", kind: "screenshot", enabled: true }] },
       ],
     };
-    const blockers = preflight(freezePlan(broken, { baseUrl: "http://127.0.0.1:8751" }), BOTH);
+    const blockers = preflight(freezePlan(broken, { baseUrl: "http://127.0.0.1:5174" }), BOTH);
     expect(blockers[0]?.kind).toBe("unsupported-kind");
   });
 
@@ -168,7 +168,7 @@ describe("preflight (RUN-01)", () => {
   });
 
   it("blocks a case with nothing enabled to run", () => {
-    const empty = freezePlan({ ...definition(), sections: [] }, { baseUrl: "http://127.0.0.1:8751" });
+    const empty = freezePlan({ ...definition(), sections: [] }, { baseUrl: "http://127.0.0.1:5174" });
     expect(preflight(empty, BOTH).map((blocker) => blocker.kind)).toEqual(["no-steps"]);
   });
 });

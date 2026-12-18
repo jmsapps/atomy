@@ -1,4 +1,4 @@
-# Local-first Playwright test case builder MVP
+# Local-first Playwright test case builder POC
 
 **Product and technical specification · Draft 0.3 · 15 December 2026 · For Codex review**
 
@@ -8,7 +8,7 @@
 
 A QA analyst imports an existing XLSX case (LIB-02), records or assembles browser actions, defines expected behavior, specifies what must appear in evidence, and shares the case with a colleague. The colleague can inspect, edit, run and return the case without access to the author's computer or a shared database. The same saved revision produces manual instructions, automated checks and a report tied to the workbook ID.
 
-**Required for acceptance.** The same standalone builder and framework-agnostic recording instrumentation must work on a test PYSX project and a test Vite React project. Each project requires passing test cases, hands-on user review and explicit user approval. Section 9 defines the evidence and decision for each project.
+**Required for acceptance.** Verify the standalone builder and framework-independent recorder against the Vite React practice app. Section 9 defines the evidence and hands-on user approval for the candidate build.
 
 **Collaboration demonstration (milestone 4).** Alice imports LOGIN-001, records a login, clicks Screenshot once on the dashboard and exports one ZIP. Alice also runs the case and exports a results folder (REPORT-02). Bob imports the executable ZIP into an empty library, binds his own test account, runs it against a build with extra content above the dashboard, then returns an edited case. Alice can see exactly what changed before accepting it. If both edited the case, neither loses work.
 
@@ -93,7 +93,7 @@ All writes pass through one validation and revision service. The UI, recorder an
 4. **LIB-04** Match existing cases by TCID. Compare the sheet name and first seven values with the last imported snapshot. Identical input creates no revision, even after local automation edits. Show changed or unmatched source metadata on existing IDs as conflicts and skip those rows, leaving local work intact. Commit confirmed new cases only. Keep the original instructions and expectation visible while QA replaces the manual step with recorded actions and confirmed assertions (EDIT-02). Prose alone cannot satisfy RUN-05.
 5. **LIB-05** Generate one fresh `Test-Results.xlsx` inside the report folder. Include only selected cases, retaining worksheet names, tab order and source row order for a single workbook. For mixed sources, group by sheet name in first selection order. Use a single `Cases` tab for cases without a source sheet. Write one row per TCID using LIB-02. Use current case metadata, original imported Test steps and Expected, and REPORT-03 for Actual Result. For cases authored without a workbook use numbered multiline instructions and expectations from DOC-01. Validate required metadata before export. Write text as literal string cells, including identifiers and formula-like text. Leave the input file untouched.
 
-The MVP uses one fixed template and one results folder. Defer configurable mapping, step-per-row layouts, workbook styling preservation, summary and traceability tabs, and separate workbook exports.
+The POC uses one fixed template and one results folder. Defer configurable mapping, step-per-row layouts, workbook styling preservation, summary and traceability tabs, and separate workbook exports.
 
 ### EDIT — Case editor
 
@@ -122,7 +122,7 @@ Use a case header, ordered section list, step table, properties panel and live m
 
 ### FORM — Editing forms and signing in
 
-**FORM-01 · Session credentials.** Beside Target URL in the localhost GUI, show **Username / Email**, a masked **Password** and **Clear credentials**. Explain that these sign in to the target application. The builder requires no user account. QA enters one pair per running builder session and can reuse it for repeated runs on the same origin. Leave both blank for cases that do not need them. Keep values in memory only. Disable browser form saving where supported. Clear the pair on explicit clear, workspace or target origin change, and builder shutdown. After restart or draft recovery, show empty fields. Multiple accounts, saved sessions, SSO and MFA automation are outside the MVP.
+**FORM-01 · Session credentials.** Beside Target URL in the localhost GUI, show **Username / Email**, a masked **Password** and **Clear credentials**. Explain that these sign in to the target application. The builder requires no user account. QA enters one pair per running builder session and can reuse it for repeated runs on the same origin. Leave both blank for cases that do not need them. Keep values in memory only. Disable browser form saving where supported. Clear the pair on explicit clear, workspace or target origin change, and builder shutdown. After restart or draft recovery, show empty fields. Multiple accounts, saved sessions, SSO and MFA automation are outside the POC.
 
 **FORM-02 · Discover fields.** While recording, focusing or picking a control opens a **Form fields** panel in the GUI. Group visible controls by their native form owner, including controls linked by the HTML `form` attribute. Show an ungrouped control individually when there is no form. Use accessible labels, native types and autocomplete hints. Refresh on relevant DOM changes and re-resolve before acting. Show only field metadata until QA interacts. Never scrape prefilled values or create steps for every field on discovery.
 
@@ -163,7 +163,7 @@ In the localhost GUI, choose a case and insertion point, enter the target URL or
 
 Track session, page, frame, document and event sequence in the controller. Flush completed edits before submission. Reduce a checkbox click and its change event to one state action. Keep the initiating click or Enter press once across submission, redirect or route change. Keep deliberate later URL entries distinct. Reconcile acknowledgements across document replacement without relying on the old page remaining alive. Mark unresolved gaps for review.
 
-**Recorder prototype.** Demonstrate GUI-01 through GUI-07 on both test projects with an in-memory login draft and a safe preview probe before adding persistence. Verify that navigation preserves the last action and sensitive values stay out of recorded events. Replay in a fresh context and check the dashboard independently. This diagnostic exercise cannot earn a full behavioral pass. Complete custom framing under SHOT in milestone 5. Playwright Codegen may inform the picker UX. Use public APIs and typed events for the implementation.
+**Recorder prototype.** Demonstrate GUI-01 through GUI-07 on the Vite React fixture with an in-memory login draft and a safe preview probe before adding persistence. Verify that navigation preserves the last action and sensitive values stay out of recorded events. Replay in a fresh context and check the dashboard independently. This diagnostic exercise cannot earn a full behavioral pass. Complete custom framing under SHOT in milestone 5. Playwright Codegen may inform the picker UX. Use public APIs and typed events for the implementation.
 
 ## 4. Behavior and evidence
 
@@ -464,22 +464,15 @@ QA-Report-<run-id>/
 
 ## 9. Acceptance suite
 
-### 9.1 Required test projects
+### 9.1 Required practice app
 
-Maintain two independently runnable test projects. Use the same small fictional customer administration workflow for both. Supply seeded customers, search, filters, pagination, details, editing and validation, save or cancel confirmation, conditional account settings and logout. Make it possible to vary delays, spacing, labels, missing controls and validation outcomes and reset all changes without Atomy. Keep the fixture data synthetic. Each must expose a login form, dashboard, account menu, delayed content, nested scrolling, fixed banners, duplicate labels and a configurable layout. Use equivalent accessible names and roles for the shared journey. Document setup, start, reset and test data for each. Both projects must run independently of the builder.
+Maintain one independently runnable Vite React practice app. Use synthetic customer data with login, dashboard, account menu, search, filters, pagination, details, editing, validation, conditional account settings and logout. Include configurable delays, spacing, labels, missing controls and validation failures. Provide reset, nested scrolling, fixed banners, duplicate labels, hidden and revealed inputs, and read-only and disabled fields.
 
-| Project | Required behavior | What the test must demonstrate |
-|---|---|---|
-| Test PYSX project | Render HTML on the server and submit the login form through a real full-document navigation. | The original document is replaced, recording continues and the next step targets the new document. |
-| Test Vite React project | Render with React through Vite. Submit without replacing the document, change the client-side route and re-render a control. | The document survives, the control is replaced and the picker resolves its replacement without duplicate events. |
-
-Include a hidden form revealed on demand, a hidden input, ordinary text, select, checkbox, radio, read-only and disabled fields on both projects.
-
-Run the same standalone builder build and shared case definition against both base URLs. Allow local credentials and project-specific visual baselines. Do not fork the shared steps, inject framework-specific workarounds or add QA integration code to either target. Other frameworks, including Svelte, can be tested later. They cannot substitute for either required project.
+Verify that the login changes the client-side route, the document survives, and recording resolves replaced controls without duplicate events. Run a second instance of the same fixture on a separate origin when exercising portability or origin restrictions. Keep the builder and fixture independent.
 
 ### 9.2 Existing acceptance cases
 
-Run browser-dependent AT cases on both projects. Run project-independent storage, schema and package checks once per candidate build and link those shared results from both project reports. Use two independent temporary workspaces and distinct credentials. Run exchange tests without a shared database or shared filesystem beyond the transferred ZIP.
+Run the browser-dependent AT cases against the Vite React fixture. Link storage, schema and package results to the candidate report. Use two independent temporary workspaces and distinct credentials. Run exchange tests without a shared database or shared filesystem beyond the transferred ZIP.
 
 | Test | Exercise | Required result |
 |---|---|---|
@@ -509,7 +502,7 @@ Run browser-dependent AT cases on both projects. Run project-independent storage
 
 ### 9.3 Framework acceptance cases
 
-Automate FW-01 through FW-09 on **each** project. Record the project, builder revision, instrumentation digest, fixture revision, browser profile, case ID, expected and actual outcomes and evidence links. A negative test passes only when it observes the specified failure.
+Automate FW-01 through FW-09 against the Vite React fixture. Record the project, builder revision, instrumentation digest, fixture revision, browser profile, case ID, expected and actual outcomes and evidence links. A negative test passes only when it observes the specified failure.
 
 | ID | Exercise | Required result |
 |---|---|---|
@@ -518,31 +511,30 @@ Automate FW-01 through FW-09 on **each** project. Record the project, builder re
 | FW-03 | Inspect the account button, cancel, then activate it normally. Edit the step in the localhost GUI. | Selection and editor clicks never trigger application actions or add steps. The normal click opens the menu once. |
 | FW-04 | Pick a delayed control, replace its DOM node, then add a visibility check. Deliberately change the expected text and replay a text check. | The current control resolves. The valid check passes and the wrong expectation fails at the correct step. |
 | FW-05 | Highlight the heading, capture automatically, refine in Custom, force a preview failure and replay in a fresh context. | Captures contain neither highlights nor editor UI. Inspection recovers after both previews. Replay has no recorder. Required targets appear together and application obstructions remain detectable. |
-| FW-06 | Export the recorded case, import it into a clean workspace and replay on the other project. Repeat in reverse. | Both directions pass with unchanged shared steps. Instructions, assertions and evidence retain their IDs and meaning. |
+| FW-06 | Export the recorded case, import it into a clean workspace and replay against a second origin of the same fixture. | Replay passes with unchanged shared steps. Instructions, assertions and evidence retain their IDs and meaning. |
 | FW-07 | End recording, interact with the app, then start a second session and record one click. | No stale highlights or events after teardown. The new session receives exactly one click. |
 | FW-08 | Try an invalid and an unreachable destination. Relaunch with a valid URL via the CLI argument. | Both failures are actionable in the GUI. The draft survives. The valid destination is prefilled and opens on request without automatically recording. |
 | FW-09 | Disconnect the GUI during recording, reconnect, resume, then close the target. | Capture pauses, acknowledged steps survive once, gaps are flagged and closing the target stops recording. QA can relaunch from the GUI. |
 
 ### 9.4 User review and approval
 
-After the required tests pass, supply both runnable projects, launch instructions, the reports and the candidate build to the user. On **each** project the user must personally review the workflow, record and edit a case, define an assertion, inspect screenshot framing and replay the saved case. Ask the user to confirm that the two-window workflow is usable, all authoring controls stay in the localhost GUI, the application behaves normally and the instructions and screenshots represent the intended behavior.
+After the required tests pass, supply the runnable practice app, launch instructions, the report and the candidate build to the user. The user must personally review the workflow, record and edit a case, define an assertion, inspect screenshot framing and replay the saved case. Ask the user to confirm that the two-window workflow is usable, all authoring controls stay in the localhost GUI, the application behaves normally and the instructions and screenshots represent the intended behavior.
 
 | Project | Candidate and report | Automated cases | User review | Explicit user decision | Reviewer, date and feedback |
 |---|---|---|---|---|---|
-| PYSX | Pending | Not run | Pending | Pending | — |
 | Vite React | Pending | Not run | Pending | Pending | — |
 
-Record the user's decision for each project as **Approved** or **Changes requested**. A single explicit approval naming both projects may cover both rows. Attach the review reference to the specific build. Test results, visual baseline approval, agent review and silence cannot grant user approval. If tests pass while a decision is missing, report **Awaiting user approval**. If changes are requested, track the feedback, retest affected workflows and obtain renewed approval for affected projects. Keep acceptance open while any required test is failed, skipped or blocked, or either approval is missing.
+Record the user’s decision as **Approved** or **Changes requested**. Attach the review reference to the specific build. Test results, visual baseline approval, agent review and silence cannot grant user approval. If tests pass while a decision is missing, report **Awaiting user approval**. If changes are requested, track the feedback, retest affected workflows and obtain renewed approval for the updated build. Keep acceptance open while any required test is failed, skipped or blocked, or approval is missing.
 
 ## 10. Delivery plan and review decisions
 
 | Milestone | Scope | Exit demonstration |
 |---|---|---|
-| 1. Recorder prototype | Both mock applications, installable two-window shell, session bindings, event ordering, recovery and in-memory replay | Record and replay a login on each app from a fresh browser context before adding SQLite. |
+| 1. Recorder prototype | The Vite React practice app, installable two-window shell, session bindings, event ordering, recovery and in-memory replay | Record and replay a login on the practice app from a fresh browser context before adding SQLite. |
 | 2. Usable test builder | Local revisions and drafts, form editing, behavioral checks, early run history, manual preview and automatic screenshots with nested scrolling | Author a customer case, save, reopen, change the layout and replay with evidence. |
 | 3. Complete QA workflow | Workbook intake, section editing, re-recording, instructions and reviewed report export | Import two tabs, automate a case and open the moved REPORT-02 folder offline. |
 | 4. Collaboration | Single-case ZIP, reviewed return edits and shared blocks with exact pins | Complete the §1 exchange and selectively upgrade a reused login block. |
-| 5. Advanced capabilities and release | Nested blocks, datasets, suites, full package exchange, custom framing, visual baselines, advanced reports, CLI, accessibility, migration and packaging | Install the practice kit, run §9 and attach passing reports and explicit user approval for both projects under §9.4. |
+| 5. Advanced capabilities and release | Nested blocks, datasets, suites, full package exchange, custom framing, visual baselines, advanced reports, CLI, accessibility, migration and packaging | Install the practice kit, run §9 and attach passing reports and explicit user approval for the Vite React fixture under §9.4. |
 
 ### Decisions for review
 
@@ -550,12 +542,12 @@ Record the user's decision for each project as **Approved** or **Changes request
 |---|---|---|
 | Workbook compatibility | LIB-02 fixed template and workspace-wide TCIDs | Verify header spelling, row layout and cross-tab uniqueness against a sanitized sample when available |
 | Distribution | Standalone localhost GUI with proposed packaged runtime | QA operating systems, installation permissions and browser policy |
-| Recorder implementation | Minimal vanilla JS instrumentation with controller-managed session state | Verify navigation, frames, authentication and redaction on both projects |
+| Recorder implementation | Minimal vanilla JS instrumentation with controller-managed session state | Verify navigation, frames, authentication and redaction on the Vite React fixture |
 | Visual consistency across machines | Portable evidence everywhere, visual comparison only on compatible profiles | Supported environments and team baseline approval process |
 | Shared data and session handling | One in-memory username/password pair (FORM-01) and isolated rows | Test account lifecycle, reset procedure and allowed origins |
 | Existing automation | Preserve usable test.step reporting and introduce a shared resolver | Current repository conventions, test fixtures and report samples |
 
-**Release criterion.** Both project rows in §9.4 must show passing required cases, completed user review and explicit user approval. A second analyst can import, inspect, edit, execute and return a case using the UI alone. The original author can review incoming differences, preserve local work and reproduce the accepted revision. No automatic pass is possible for an incomplete behavioral check or an invalid required screenshot.
+**Release criterion.** The Vite React row in §9.4 must show passing required cases, completed user review and explicit user approval. A second analyst can import, inspect, edit, execute and return a case using the UI alone. The original author can review incoming differences, preserve local work and reproduce the accepted revision. No automatic pass is possible for an incomplete behavioral check or an invalid required screenshot.
 
 ## Reference material
 

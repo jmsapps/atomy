@@ -8,7 +8,7 @@ function ev(over: Partial<RecorderEvent>): RecorderEvent {
   return {
     sessionId: "s1",
     documentId: "d1",
-    frameUrl: "http://127.0.0.1:8751/login",
+    frameUrl: "http://127.0.0.1:5174/login",
     sequence,
     type: "click",
     ...over,

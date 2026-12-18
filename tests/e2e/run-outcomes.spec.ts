@@ -2,11 +2,10 @@ import { expect, test } from "@playwright/test";
 import { freezePlan, type CaseDefinition, type Step } from "@atomy/core";
 import { runCase } from "@atomy/backend";
 import { chromium } from "playwright";
-import { PRACTICE_ACCOUNT, PYSX_URL, VITE_URL, resetPractice } from "../support/practice.js";
+import { PRACTICE_ACCOUNT, VITE_URL, resetPractice } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
 
 const TARGETS = [
-  { name: "PYSX", url: PYSX_URL },
   { name: "Vite React", url: VITE_URL },
 ] as const;
 

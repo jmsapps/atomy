@@ -176,7 +176,7 @@ describe("a case that uses a table (DATA-03)", () => {
 describe("freezing one plan per row (RUN-01)", () => {
   it("folds the row's values into every step", () => {
     const plan = freezePlan(caseWith([SEARCH, CHECK], ["ada"]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       row: CUSTOMERS.rows[0]!,
     });
     expect(plan.datasetRowId).toBe("ada");
@@ -187,11 +187,11 @@ describe("freezing one plan per row (RUN-01)", () => {
 
   it("gives each row its own occurrence keys", () => {
     const ada = freezePlan(caseWith([SEARCH], ["ada", "bruno"]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       row: CUSTOMERS.rows[0]!,
     });
     const bruno = freezePlan(caseWith([SEARCH], ["ada", "bruno"]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       row: CUSTOMERS.rows[1]!,
     });
     expect(ada.steps[0]?.occurrence).toBe("case-1/main/search#ada");
@@ -200,7 +200,7 @@ describe("freezing one plan per row (RUN-01)", () => {
   });
 
   it("leaves a case with no row exactly as it was", () => {
-    const plan = freezePlan(caseWith([SEARCH]), { baseUrl: "http://127.0.0.1:8751" });
+    const plan = freezePlan(caseWith([SEARCH]), { baseUrl: "http://127.0.0.1:5174" });
     expect(plan.datasetRowId).toBeNull();
     expect(plan.steps[0]?.occurrence).toBe("case-1/main/search");
     expect(plan.steps[0]?.step.value).toBe("{dataset: name}");
@@ -208,7 +208,7 @@ describe("freezing one plan per row (RUN-01)", () => {
 
   it("a later edit to the table cannot reach a frozen plan", () => {
     const plan = freezePlan(caseWith([SEARCH], ["ada"]), {
-      baseUrl: "http://127.0.0.1:8751",
+      baseUrl: "http://127.0.0.1:5174",
       row: CUSTOMERS.rows[0]!,
     });
     // The table moves on; the plan was taken by value and does not follow.
