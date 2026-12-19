@@ -40,7 +40,7 @@ for (const target of TARGETS) {
       await targetPage.getByRole("button", { name: "Customers", exact: true }).click();
       await targetPage.getByRole("button", { name: "View Ada Fairweather" }).click();
       await targetPage.getByRole("heading", { name: "Ada Fairweather" }).waitFor();
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
     });
 
     test("groups controls by their form owner and marks what cannot be edited", async ({ page }) => {

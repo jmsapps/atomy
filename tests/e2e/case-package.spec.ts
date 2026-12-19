@@ -27,7 +27,7 @@ function login(uuid: string): CaseDefinition {
 }
 
 for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
-  test("exchanges and returns a standalone case from " + sourceUrl, async ({ page }) => {
+  test("exchanges and returns a standalone case from " + sourceUrl + " (FW-06, AT-12)", async ({ page }) => {
     const source = await startEditor({ prefillUrl: sourceUrl + "/login" });
     const target = await startEditor({ prefillUrl: targetUrl + "/login" });
     try {
@@ -108,7 +108,7 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
   });
 }
 
-test("exports the restored active revision after archive and unarchive", async ({ page }) => {
+test("exports the restored active revision after archive and unarchive (AT-17)", async ({ page }) => {
   const editor = await startEditor();
   try {
     const { workspaceId, store } = editor;
@@ -133,7 +133,7 @@ test("exports the restored active revision after archive and unarchive", async (
   } finally { await editor.stop(); }
 });
 
-test("an unrelated case ID collision can only be kept or copied", async ({ page }) => {
+test("an unrelated case ID collision can only be kept or copied (AT-13)", async ({ page }) => {
   const editor = await startEditor();
   try {
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Local login");

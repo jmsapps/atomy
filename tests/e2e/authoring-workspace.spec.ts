@@ -128,16 +128,16 @@ test.describe("recording workspace (ST-4.2)", () => {
 
     // Empty: recording is unavailable until a target is open.
     await expect(page.getByText("Not recording")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Record", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Pause" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Finish" })).toBeDisabled();
 
     await openTarget(page);
-    await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Record", exact: true })).toBeEnabled();
 
-    await page.getByRole("button", { name: "Record" }).click();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
     await expect(page.getByText("Recording", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Record", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Pause" })).toBeEnabled();
 
     await page.getByRole("button", { name: "Pause" }).click();
@@ -158,13 +158,13 @@ test.describe("recording workspace (ST-4.2)", () => {
     editor = await startEditor();
     await page.goto(editor.url);
     await openTarget(page);
-    await page.getByRole("button", { name: "Record" }).click();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
     await expect(page.getByText("Recording", { exact: true })).toBeVisible();
 
     await editor.stop();
 
     await expect(page.getByText("Disconnected — capture paused")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Record", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Open target" })).toBeDisabled();
   });
 
@@ -213,7 +213,7 @@ test.describe("recording workspace (ST-4.2)", () => {
     editor = await startEditor();
     await page.goto(editor.url);
     await openTarget(page);
-    await page.getByRole("button", { name: "Record" }).click();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
 
     await expect(page.getByText("This case has no steps yet.")).toBeVisible();
 
@@ -299,7 +299,7 @@ test.describe("preview and result surfaces (ST-4.3)", () => {
     editor = await startEditor();
     await page.goto(editor.url);
     await openTarget(page);
-    await page.getByRole("button", { name: "Record" }).click();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
     await longCase(page);
 
     const failing = (await steps(page).nth(3).getAttribute("data-step-id")) ?? "";

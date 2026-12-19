@@ -38,6 +38,8 @@ export interface Workspace {
   readonly errors: ReadonlyMap<string, readonly { field: string; message: string }[]>;
   readonly selected: Step | undefined;
   setTitle(title: string): void;
+  /** LIB-05: the workbook requirement this case proves. */
+  setReqId(reqId: string): void;
   select(stepId: string | null): void;
   add(step: NewStep, index?: number): void;
   update(stepId: string, changes: Partial<Omit<Step, "id">>): void;
@@ -115,6 +117,7 @@ export function useWorkspace(): Workspace {
     errors,
     selected,
     setTitle: (title) => change((current) => ({ ...current, title, dirty: true })),
+    setReqId: (reqId) => change((current) => ({ ...current, reqId, dirty: true })),
     // Selection is not an edit, so it never enters the history.
     select: (stepId) => setDraft((current) => selectStep(current, stepId)),
     add: (step, index) =>

@@ -32,7 +32,7 @@ for (const target of TARGETS) {
       await page.goto(editor.url);
       await setCredentials(page);
       await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
 
       await page.getByRole("button", { name: "Find form fields" }).click();
       const fields = page.getByRole("table", { name: /Controls grouped/ });
@@ -76,7 +76,7 @@ for (const target of TARGETS) {
       await page.goto(editor.url);
       await setCredentials(page);
       await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
 
@@ -95,7 +95,7 @@ for (const target of TARGETS) {
       await page.goto(editor.url);
       await setCredentials(page);
       await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
 
@@ -110,7 +110,7 @@ for (const target of TARGETS) {
       editor = await startEditor();
       await page.goto(editor.url);
       await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
 
@@ -137,7 +137,7 @@ for (const target of TARGETS) {
       await openTarget(page, `${target.url}/login`);
 
       const targetPage = editor.controller.page!;
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
 
       // Sign in on the target, so inspection runs against a signed-in page.
       await targetPage.getByLabel("Email", { exact: true }).fill(PRACTICE_ACCOUNT.email);
@@ -159,7 +159,7 @@ for (const target of TARGETS) {
       expect(editor.recorder.steps()).toHaveLength(before);
 
       // Back in record mode the same control behaves normally, exactly once.
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await targetPage.getByRole("button", { name: "Account menu" }).click();
       await expect(targetPage.getByRole("menu")).toBeVisible();
       await expect.poll(() => editor.recorder.steps().length).toBe(before + 1);
@@ -185,7 +185,7 @@ for (const target of TARGETS) {
       expect(bannerAfter!.y).toBeCloseTo(bannerBefore!.y, 0);
       expect(bannerAfter!.height).toBeCloseTo(bannerBefore!.height, 0);
 
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await targetPage.getByRole("button", { name: "Show recovery options" }).click();
       await expect(targetPage.getByLabel("Recovery email")).toBeVisible();
     });

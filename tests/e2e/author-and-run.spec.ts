@@ -57,7 +57,7 @@ for (const target of TARGETS) {
       await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
       // --- record a login ------------------------------------------------------
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
       await page.getByRole("checkbox", { name: "Confirm Password" }).check();

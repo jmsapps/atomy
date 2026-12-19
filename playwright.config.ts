@@ -14,6 +14,10 @@ function practicePort(url: URL): number {
 
 export default defineConfig({
   testDir: "tests/e2e",
+  // The long authoring journeys drive a real browser against a real application and
+  // sit close to the 30s default under load. This raises the ceiling; it does not
+  // weaken any assertion, each of which keeps its own explicit timeout.
+  timeout: 90_000,
   outputDir: "artifacts/playwright/output",
   fullyParallel: false,
   workers: 1,

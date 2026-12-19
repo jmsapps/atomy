@@ -301,8 +301,9 @@ export class RecorderSession {
     this.#publish();
   }
 
+  /** OPS-02: a cancelled recording keeps nothing, so there is nothing to review. */
   async cancel(page: Page | null): Promise<void> {
-    this.#mode = "stopped";
+    this.#mode = "idle";
     this.#events = [];
     this.#acknowledged = 0;
     if (page !== null) await this.#teardown(page);

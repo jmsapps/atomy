@@ -1,9 +1,13 @@
 import {
   SCHEMA_VERSION,
   validateBlock,
+  validateDataset,
   validateDefinition,
+  validateSuite,
   type BlockDefinition,
   type CaseDefinition,
+  type DatasetDefinition,
+  type SuiteDefinition,
   type ValidationError,
 } from "@atomy/core";
 import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
@@ -52,6 +56,41 @@ const CHECKPOINT = {
     required: { type: "array", items: TARGET_SCHEMA }, masks: { type: "array", items: TARGET_SCHEMA },
     onFailure: { enum: ["fail", "warn"] }, mustAlreadyBeInFrame: { type: "boolean" },
     timeoutMs: { type: "integer", minimum: 1 },
+    anchor: TARGET_SCHEMA,
+    alignment: { enum: ["start", "centered", "end"] },
+    paddingPx: { type: "number", minimum: 0 },
+    baseline: {
+      type: "object", additionalProperties: false, required: ["assetId", "sha256", "approved"],
+      properties: {
+        assetId: { type: "string", minLength: 1 },
+        sha256: { type: "string", minLength: 64, maxLength: 64 },
+        approved: { type: "boolean" },
+        reviewer: { type: "string" },
+        approvedAt: { type: "string" },
+        sourceRunId: { type: "string" },
+        revisionId: { type: "string" },
+        reviewerOrigin: { enum: ["user", "recorder", "agent"] },
+        composition: { type: "string" },
+        thresholdPixels: { type: "integer", minimum: 0 },
+        fingerprint: {
+          type: "object", additionalProperties: false,
+          required: ["browser", "platform", "viewport", "scale", "locale", "timeZone", "colourScheme", "fonts"],
+          properties: {
+            browser: { type: "string" },
+            platform: { type: "string" },
+            viewport: {
+              type: "object", additionalProperties: false, required: ["width", "height"],
+              properties: { width: { type: "integer", minimum: 1 }, height: { type: "integer", minimum: 1 } },
+            },
+            scale: { type: "number", minimum: 0 },
+            locale: { type: "string" },
+            timeZone: { type: "string" },
+            colourScheme: { enum: ["light", "dark"] },
+            fonts: { type: "string" },
+          },
+        },
+      },
+    },
     recordedScroll: {
       type: "object", additionalProperties: false, required: ["x", "y"],
       properties: { x: { type: "number" }, y: { type: "number" } },
@@ -92,6 +131,18 @@ export const CASE_SCHEMA = {
     preconditions: { type: "array", items: { type: "string" } },
     suite: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
+    dataset: {
+      type: "object",
+      additionalProperties: false,
+      required: ["uuid", "revisionId", "rows"],
+      properties: {
+        uuid: { type: "string", minLength: 36, maxLength: 36 },
+        revisionId: { type: "string", minLength: 36, maxLength: 36 },
+        id: { type: "string" },
+        name: { type: "string" },
+        rows: { type: "array", items: { type: "string" } },
+      },
+    },
     sections: {
       type: "array",
       items: {
@@ -201,7 +252,11 @@ function schemaErrors(errors: readonly ErrorObject[] | null | undefined): readon
     entity: "document",
     path: error.instancePath === "" ? "(root)" : error.instancePath.replace(/^\//, "").replace(/\//g, "."),
     field: String(error.params["additionalProperty"] ?? error.params["missingProperty"] ?? error.keyword),
-    reason: error.message ?? "invalid",
+    // OPS-03: an unknown field is named, never dropped without a word about it.
+    reason:
+      error.keyword === "additionalProperties"
+        ? `unknown field ${String(error.params["additionalProperty"])}`
+        : (error.message ?? "invalid"),
   }));
 }
 
@@ -257,8 +312,131 @@ export function parseCaseYaml(source: string): ParseResult {
   return { ok: true, definition };
 }
 
-export function toCaseYaml(definition: CaseDefinition | BlockDefinition): string {
+export function toCaseYaml(
+  definition: CaseDefinition | BlockDefinition | DatasetDefinition | SuiteDefinition,
+): string {
   return stringify(definition, { aliasDuplicateObjects: false, lineWidth: 0 });
+}
+
+export const DATASET_SCHEMA = {
+  $id: "https://atomy.local/schemas/dataset-1.json",
+  type: "object",
+  additionalProperties: false,
+  required: ["schemaVersion", "kind", "uuid", "id", "name", "revisionId", "columns", "rows"],
+  properties: {
+    schemaVersion: { type: "integer" },
+    kind: { const: "dataset" },
+    uuid: { type: "string", minLength: 36, maxLength: 36 },
+    id: { type: "string", minLength: 1 },
+    name: { type: "string", minLength: 1 },
+    revisionId: { type: "string", minLength: 36, maxLength: 36 },
+    description: { type: "string" },
+    columns: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "type"],
+        properties: {
+          name: { type: "string", minLength: 1 },
+          type: { enum: ["text", "number", "boolean", "credential"] },
+          required: { type: "boolean" },
+          sensitive: { type: "boolean" },
+        },
+      },
+    },
+    rows: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "values"],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          values: { type: "object", additionalProperties: { type: "string" } },
+        },
+      },
+    },
+  },
+} as const;
+
+export const SUITE_SCHEMA = {
+  $id: "https://atomy.local/schemas/suite-1.json",
+  type: "object",
+  additionalProperties: false,
+  required: ["schemaVersion", "kind", "uuid", "id", "name", "revisionId", "entries"],
+  properties: {
+    schemaVersion: { type: "integer" },
+    kind: { const: "suite" },
+    uuid: { type: "string", minLength: 36, maxLength: 36 },
+    id: { type: "string", minLength: 1 },
+    name: { type: "string", minLength: 1 },
+    revisionId: { type: "string", minLength: 36, maxLength: 36 },
+    description: { type: "string" },
+    parallel: {
+      type: "object",
+      additionalProperties: false,
+      required: ["workers"],
+      properties: { workers: { type: "integer", minimum: 1 } },
+    },
+    entries: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["caseUuid", "revisionId"],
+        properties: {
+          caseUuid: { type: "string", minLength: 1 },
+          revisionId: { type: "string", minLength: 36, maxLength: 36 },
+          id: { type: "string" },
+          independent: { type: "boolean" },
+          range: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              sectionId: { type: "string" },
+              throughStepId: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+const compiledDataset: ValidateFunction = ajv.compile(DATASET_SCHEMA);
+const compiledSuite: ValidateFunction = ajv.compile(SUITE_SCHEMA);
+
+export type DatasetParseResult =
+  | { readonly ok: true; readonly dataset: DatasetDefinition }
+  | ParseFailure;
+
+export function parseDatasetYaml(source: string): DatasetParseResult {
+  const document = readDocument(source);
+  if (!document.ok) return document;
+  if (!compiledDataset(document.value)) {
+    return { ok: false, errors: schemaErrors(compiledDataset.errors) };
+  }
+  const dataset = document.value as DatasetDefinition;
+  const semantic = validateDataset(dataset);
+  if (semantic.length > 0) return { ok: false, errors: semantic };
+  return { ok: true, dataset };
+}
+
+export type SuiteParseResult =
+  | { readonly ok: true; readonly suite: SuiteDefinition }
+  | ParseFailure;
+
+export function parseSuiteYaml(source: string): SuiteParseResult {
+  const document = readDocument(source);
+  if (!document.ok) return document;
+  if (!compiledSuite(document.value)) {
+    return { ok: false, errors: schemaErrors(compiledSuite.errors) };
+  }
+  const suite = document.value as SuiteDefinition;
+  const semantic = validateSuite(suite);
+  if (semantic.length > 0) return { ok: false, errors: semantic };
+  return { ok: true, suite };
 }
 
 export type BlockParseResult =

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { pinnedBlocks, type BlockDefinition, type CaseDefinition } from "@atomy/core";
+import { APP_VERSION, pinnedBlocks, type BlockDefinition, type CaseDefinition } from "@atomy/core";
 import JSZip from "jszip";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
 import { parseBlockYaml, parseCaseYaml, toCaseYaml } from "./definition-io.js";
@@ -120,7 +120,7 @@ export async function writeCasePackage(
     formatVersion: 1,
     exportId: randomUUID(),
     createdAt: new Date().toISOString(),
-    producerVersion: "0.1.0",
+    producerVersion: APP_VERSION,
     roots: [definitionPath],
     requirements: {
       credentials: credentialsFor(definition, blocks.map((entry) => entry.block)),

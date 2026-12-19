@@ -306,3 +306,67 @@ describe("an observation keeps the reason behind it", () => {
     expect(document).toContain("| the target was not found |");
   });
 });
+
+describe("nested boundaries, rows and pins in Results.md (REPORT-01, ST-17.1)", () => {
+  const nested = run({
+    datasetRowId: "ada",
+    profile: "Practice",
+    blockPins: ["login-1", "login-1/credentials"],
+    steps: [
+      {
+        occurrence: "case/main/open#ada",
+        stepId: "open",
+        instruction: "Open /login.",
+        status: "passed",
+        durationMs: 10,
+      },
+      {
+        occurrence: "case/main/login-1/credentials/user#ada",
+        stepId: "login-1/credentials/user",
+        instruction: "Enter the session username in “Email”.",
+        status: "passed",
+        durationMs: 12,
+      },
+      {
+        occurrence: "case/main/login-1/submit#ada",
+        stepId: "login-1/submit",
+        instruction: "Select the button “Sign in”.",
+        status: "passed",
+        durationMs: 14,
+      },
+    ],
+  });
+
+  it("names the block boundary each step came from", () => {
+    const document = renderResults(definition(), nested, CONTEXT);
+    expect(document).toContain("| login-1 → credentials | case/main/login-1/credentials/user#ada |");
+    expect(document).toContain("| login-1 | case/main/login-1/submit#ada |");
+    // A step the case wrote itself has no block boundary.
+    expect(document).toContain("| — | case/main/open#ada |");
+  });
+
+  it("records the row, the profile and the block occurrences", () => {
+    const document = renderResults(definition(), nested, CONTEXT);
+    expect(document).toContain("- Dataset row: ada");
+    expect(document).toContain("- Profile fingerprint: Practice");
+    expect(document).toContain("- Block occurrence: login-1/credentials");
+  });
+
+  it("says nothing extra for a run that has none of them", () => {
+    const document = renderResults(definition(), run(), CONTEXT);
+    expect(document).not.toContain("- Dataset row:");
+    expect(document).not.toContain("- Block occurrence:");
+  });
+
+  it("keeps the expanded order the run executed", () => {
+    const document = renderResults(definition(), nested, CONTEXT);
+    const rows = document
+      .split("\n")
+      .filter((line) => line.startsWith("| ") && line.includes("case/main/"));
+    expect(rows.map((line) => line.split("|")[2]?.trim())).toEqual([
+      "case/main/open#ada",
+      "case/main/login-1/credentials/user#ada",
+      "case/main/login-1/submit#ada",
+    ]);
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actualResultFor, caseFolder, relativeCasePath } from "@atomy/backend";
+import { actualResultFor, actualResultForRows, caseFolder, relativeCasePath } from "@atomy/backend";
 import type { StoredRun, StoredRunStep } from "@atomy/backend";
 
 function step(over: Partial<StoredRunStep>): StoredRunStep {
@@ -255,5 +255,58 @@ describe("a report describes the run that happened (ST-11.1)", () => {
       store.close();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a case that ran over several dataset rows (REPORT-03, ST-17.1)", () => {
+  const row = (id: string, outcome: string, over: Partial<StoredRun> = {}): StoredRun => ({
+    ...run(),
+    runId: `run-${id}`,
+    datasetRowId: id,
+    outcome,
+    ...over,
+  });
+
+  it("reads as one row when only one ran", () => {
+    expect(actualResultForRows([row("ada", "passed")])).toBe(actualResultFor(row("ada", "passed")));
+  });
+
+  it("counts the outcomes and passes only when every row passed", () => {
+    const all = actualResultForRows([row("ada", "passed"), row("bruno", "passed")]);
+    expect(all).toContain("Passed — 2 rows: 2 passed");
+  });
+
+  it("fails the aggregate when any row failed, and names that row", () => {
+    const mixed = actualResultForRows([
+      row("ada", "passed"),
+      row("bruno", "failed", {
+        steps: [
+          {
+            occurrence: "case/main/search#bruno",
+            stepId: "search",
+            instruction: "Search.",
+            status: "failed",
+            expected: "1 match",
+            observed: "0 matches",
+            durationMs: 10,
+          },
+        ],
+      }),
+    ]);
+    expect(mixed).toContain("Failed — 2 rows: 1 failed, 1 passed");
+    expect(mixed).toContain("row bruno:");
+    expect(mixed).toContain("expected 1 match, observed 0 matches");
+    // The row that passed is not retold.
+    expect(mixed).not.toContain("row ada:");
+  });
+
+  it("a blocked row also prevents the aggregate pass", () => {
+    const blocked = actualResultForRows([row("ada", "passed"), row("bruno", "blocked")]);
+    expect(blocked).toContain("Failed — 2 rows");
+    expect(blocked).toContain("1 blocked");
+  });
+
+  it("says nothing happened when no row ran", () => {
+    expect(actualResultForRows([])).toBe("Not executed");
   });
 });

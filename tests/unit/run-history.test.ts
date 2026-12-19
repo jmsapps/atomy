@@ -166,3 +166,99 @@ describe("run history (ST-7.4)", () => {
     expect(store.latestRun(caseUuid)).toBeNull();
   });
 });
+
+describe("finding earlier results (REPORT-02, ST-17.2)", () => {
+  function record(over: Partial<StoredRun> & { caseUuid: string; revisionId: string }): void {
+    store.recordRun({
+      runId: newUuid(),
+      tcid: "CUST-001",
+      caseName: "Customer search",
+      environmentLabel: "Practice",
+      baseUrl: "http://127.0.0.1:5174",
+      startedAt: "2026-12-10T10:00:00.000Z",
+      durationMs: 100,
+      outcome: "passed",
+      reason: null,
+      datasetRowId: null,
+      profile: "desktop",
+      blockPins: [],
+      steps: [],
+      ...over,
+    });
+  }
+
+  function seedTwoRevisions(): { caseUuid: string; first: string; second: string } {
+    const caseUuid = store.createCase(workspace, "CUST-001", "Customer search");
+    const first = store.saveSnapshot(caseUuid, definitionFor(caseUuid, "CUST-001")).revisionId;
+    const second = store.saveSnapshot(
+      caseUuid,
+      { ...definitionFor(caseUuid, "CUST-001"), name: "Customer search v2" },
+      { expectedActiveRevisionId: first },
+    ).revisionId;
+    return { caseUuid, first, second };
+  }
+
+  it("filters by revision, so an older run stays findable after the active one moves", () => {
+    const { caseUuid, first, second } = seedTwoRevisions();
+    record({ caseUuid, revisionId: first, outcome: "failed" });
+    record({ caseUuid, revisionId: second, outcome: "passed" });
+
+    const older = store.findRuns(workspace, { revisionId: first });
+    expect(older).toHaveLength(1);
+    expect(older[0]?.outcome).toBe("failed");
+    // LIB-01: a result for an older revision is still marked stale.
+    expect(older[0]?.stale).toBe(true);
+    expect(store.findRuns(workspace, { revisionId: second })[0]?.stale).toBe(false);
+  });
+
+  it("filters by outcome and by date, and combines them", () => {
+    const { caseUuid, first, second } = seedTwoRevisions();
+    record({ caseUuid, revisionId: first, outcome: "failed", startedAt: "2026-12-01T09:00:00.000Z" });
+    record({ caseUuid, revisionId: second, outcome: "failed", startedAt: "2026-12-20T09:00:00.000Z" });
+    record({ caseUuid, revisionId: second, outcome: "passed", startedAt: "2026-12-20T10:00:00.000Z" });
+
+    expect(store.findRuns(workspace, { outcome: "failed" })).toHaveLength(2);
+    expect(store.findRuns(workspace, { from: "2026-12-15T00:00:00.000Z" })).toHaveLength(2);
+    expect(
+      store.findRuns(workspace, { outcome: "failed", from: "2026-12-15T00:00:00.000Z" }),
+    ).toHaveLength(1);
+    // A bare date on the upper bound covers the whole day.
+    expect(store.findRuns(workspace, { to: "2026-12-20" })).toHaveLength(3);
+    expect(store.findRuns(workspace, { to: "2026-12-01" })).toHaveLength(1);
+  });
+
+  it("filters by dataset row", () => {
+    const { caseUuid, second } = seedTwoRevisions();
+    record({ caseUuid, revisionId: second, datasetRowId: "ada" });
+    record({ caseUuid, revisionId: second, datasetRowId: "bruno" });
+    expect(store.findRuns(workspace, { datasetRowId: "bruno" })).toHaveLength(1);
+  });
+
+  it("keeps the executed snapshot reachable from an old failure", () => {
+    const { caseUuid, first, second } = seedTwoRevisions();
+    record({ caseUuid, revisionId: first, outcome: "failed" });
+
+    const failure = store.findRuns(workspace, { outcome: "failed" })[0]!;
+    // The run names the revision it executed, and that revision still reads.
+    expect(failure.revisionId).toBe(first);
+    expect(store.readRevision(failure.revisionId)?.name).toBe("CUST-001");
+    expect(store.readActive(caseUuid)?.name).toBe("Customer search v2");
+    expect(second).not.toBe(first);
+  });
+
+  it("keeps the profile and row of an old run available", () => {
+    const { caseUuid, second } = seedTwoRevisions();
+    record({ caseUuid, revisionId: second, datasetRowId: "ada", profile: "desktop-dark" });
+    const found = store.findRuns(workspace, { datasetRowId: "ada" })[0]!;
+    expect(found.profile).toBe("desktop-dark");
+    expect(found.datasetRowId).toBe("ada");
+  });
+
+  it("sees nothing from another workspace", () => {
+    const { caseUuid, second } = seedTwoRevisions();
+    record({ caseUuid, revisionId: second });
+    const other = store.createWorkspace("Other").id;
+    expect(store.findRuns(other)).toEqual([]);
+    expect(store.findRuns(workspace)).toHaveLength(1);
+  });
+});

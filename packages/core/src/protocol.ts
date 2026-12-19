@@ -80,6 +80,16 @@ export interface SwapBlockCommand {
   readonly definition: unknown;
 }
 
+/** REPORT-02: local history, filtered by case, revision, date and result. */
+export interface FindRunsCommand {
+  readonly type: "find-runs";
+  readonly caseUuid?: string;
+  readonly revisionId?: string;
+  readonly outcome?: string;
+  readonly from?: string;
+  readonly to?: string;
+}
+
 /** BLK-04: list the named data tables, searchable by id or name. */
 export interface ListDatasetsCommand {
   readonly type: "list-datasets";
@@ -211,6 +221,7 @@ export type CommandBody =
   | SwapBlockCommand
   | ExpandOccurrenceCommand
   | ListDatasetsCommand
+  | FindRunsCommand
   | UpgradeBlockCommand
   | BlockUsageCommand
   | CreateCaseCommand
@@ -302,6 +313,11 @@ export interface RunSummaryMessage {
   readonly startedAt: string;
   readonly environmentLabel: string;
   readonly stale: boolean;
+  /** REPORT-02: the case, revision and row this result belongs to. */
+  readonly tcid?: string;
+  readonly revisionId?: string;
+  readonly datasetRowId?: string | null;
+  readonly profile?: string | null;
 }
 
 export interface RunStepMessage {
@@ -402,6 +418,11 @@ export interface BlockSummary {
   /** BLK-01: the steps, so the editor can preview them with values bound. */
   readonly steps: unknown;
   readonly usedBy: number;
+}
+
+export interface RunsFoundEvent {
+  readonly type: "runs-found";
+  readonly runs: readonly RunSummaryMessage[];
 }
 
 export interface BlocksEvent {
@@ -522,6 +543,7 @@ export type ServerEvent =
   | BlockUpgradedEvent
   | OccurrenceExpandedEvent
   | DatasetsEvent
+  | RunsFoundEvent
   | BlockExtractedEvent
   | ExportFinishedEvent;
 
@@ -654,6 +676,18 @@ export function parseCommand(raw: unknown): Command | null {
         definition: record["definition"],
       },
     };
+  }
+
+  if (type === "find-runs") {
+    const body: FindRunsCommand = {
+      type: "find-runs",
+      ...(typeof record["caseUuid"] === "string" ? { caseUuid: record["caseUuid"] } : {}),
+      ...(typeof record["revisionId"] === "string" ? { revisionId: record["revisionId"] } : {}),
+      ...(typeof record["outcome"] === "string" ? { outcome: record["outcome"] } : {}),
+      ...(typeof record["from"] === "string" ? { from: record["from"] } : {}),
+      ...(typeof record["to"] === "string" ? { to: record["to"] } : {}),
+    };
+    return { id, body };
   }
 
   if (type === "list-datasets") {

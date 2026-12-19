@@ -17,6 +17,8 @@ export interface LibraryPanelProps {
   readonly history: readonly RevisionSummary[];
   readonly runs: readonly RunSummaryMessage[];
   readonly busy: boolean;
+  /** REPORT-02: ask the library for the runs matching these filters. */
+  onFindRuns?(filter: { outcome: string; from: string; scope: "case" | "active" }): void;
   onSearch(query: string, includeArchived: boolean): void;
   onCreate(tcid: string, name: string): void;
   onOpen(caseUuid: string): void;
@@ -34,6 +36,9 @@ export interface LibraryPanelProps {
 export function LibraryPanel(props: LibraryPanelProps): ReactNode {
   const [query, setQuery] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [outcome, setOutcome] = useState("");
+  const [from, setFrom] = useState("");
+  const [scope, setScope] = useState<"case" | "active">("case");
   const fileInput = useRef<HTMLInputElement>(null);
   const [tcid, setTcid] = useState("");
   const [name, setName] = useState("");
@@ -299,9 +304,59 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
           <div className="panel-head">
             <h2 id="runs-heading">Run history</h2>
           </div>
+
+          {props.onFindRuns !== undefined && (
+            <div className="actions" id="history-filters">
+              <div className="field">
+                <label htmlFor="history-outcome">Result</label>
+                <select
+                  id="history-outcome"
+                  value={outcome}
+                  onChange={(event) => {
+                    setOutcome(event.target.value);
+                    props.onFindRuns!({ outcome: event.target.value, from, scope });
+                  }}
+                >
+                  <option value="">Any result</option>
+                  <option value="passed">passed</option>
+                  <option value="failed">failed</option>
+                  <option value="blocked">blocked</option>
+                  <option value="incomplete">incomplete</option>
+                  <option value="cancelled">cancelled</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="history-from">On or after</label>
+                <input
+                  id="history-from"
+                  type="date"
+                  value={from}
+                  onChange={(event) => {
+                    setFrom(event.target.value);
+                    props.onFindRuns!({ outcome, from: event.target.value, scope });
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="history-scope">Revision</label>
+                <select
+                  id="history-scope"
+                  value={scope}
+                  onChange={(event) => {
+                    setScope(event.target.value as "case" | "active");
+                    props.onFindRuns!({ outcome, from, scope: event.target.value as "case" | "active" });
+                  }}
+                >
+                  <option value="case">Every revision of this case</option>
+                  <option value="active">The active revision only</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           {props.runs.length === 0 ? (
             <p className="muted" id="runs-empty">
-              This case has not been run yet.
+              No run matches these filters.
             </p>
           ) : (
             <table className="grid" aria-label="Past runs">
@@ -311,6 +366,7 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
                   <th scope="col">Started</th>
                   <th scope="col">Outcome</th>
                   <th scope="col">Environment</th>
+                  <th scope="col">Row</th>
                   <th scope="col">Revision</th>
                   <th scope="col">Actions</th>
                 </tr>
@@ -321,6 +377,7 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
                     <td>{run.startedAt}</td>
                     <td>{run.outcome}</td>
                     <td>{run.environmentLabel}</td>
+                    <td>{run.datasetRowId ?? "—"}</td>
                     <td>{run.stale ? "stale" : "current"}</td>
                     <td>
                       <button

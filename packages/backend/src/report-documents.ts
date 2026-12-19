@@ -114,9 +114,14 @@ export function renderResults(
   if (run.reason !== null && run.reason !== "") lines.push(`- Reason: ${run.reason}`);
   if (run.stale) lines.push(`- Note: the case has changed since this run`);
 
+  // A run recorded before these fields existed simply has nothing to say here.
+  if (run.datasetRowId != null) lines.push(`- Dataset row: ${run.datasetRowId}`);
+  if (run.profile != null) lines.push(`- Profile fingerprint: ${run.profile}`);
+  for (const pin of run.blockPins ?? []) lines.push(`- Block occurrence: ${pin}`);
+
   lines.push("", "## Steps", "");
-  lines.push("| Occurrence | Instruction | Expected | Observed | Result | Duration | Evidence |");
-  lines.push("|---|---|---|---|---|---|---|");
+  lines.push("| Block | Occurrence | Instruction | Expected | Observed | Result | Duration | Evidence |");
+  lines.push("|---|---|---|---|---|---|---|---|");
 
   const byStep = new Map(evidence.map((entry) => [entry.stepId, entry]));
   for (const step of run.steps) {
@@ -141,8 +146,10 @@ export function renderResults(
       .filter((part) => part !== undefined && part !== "")
       .join(" — ");
     const result = step.errorCategory === undefined ? step.status : `${step.status} (${step.errorCategory})`;
+    // DATA-04: the chain between the section and the leaf is the block boundary.
+    const chain = step.occurrence.split("#")[0]!.split("/").slice(2, -1).join(" → ");
     lines.push(
-      `| ${escapeCell(step.occurrence)} | ${escapeCell(step.instruction)} | ${escapeCell(step.expected ?? "")} | ${escapeCell(observed)} | ${result} | ${step.durationMs} ms | ${cell} |`,
+      `| ${escapeCell(chain === "" ? "—" : chain)} | ${escapeCell(step.occurrence)} | ${escapeCell(step.instruction)} | ${escapeCell(step.expected ?? "")} | ${escapeCell(observed)} | ${result} | ${step.durationMs} ms | ${cell} |`,
     );
   }
 

@@ -112,7 +112,7 @@ for (const target of TARGETS) {
       expect(await page.locator("[data-atomy-mask]").count()).toBe(0);
     });
 
-    test("suppresses the capture when a required mask is missing", async () => {
+    test("suppresses the capture when a required mask is missing (AT-18, SHOT-03)", async () => {
       const { page } = await signedIn();
 
       await expect(

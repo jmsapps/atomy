@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { instructionFor, type Step } from "@atomy/core";
 import type { Workspace } from "./useWorkspace.js";
 
@@ -33,17 +33,38 @@ export function StepList({
   const [blockId, setBlockId] = useState("");
   const [blockName, setBlockName] = useState("");
 
+  // OPS-02: moving a step reorders the rows, which blurs the one being moved. Focus
+  // is restored after the commit that moved it, so the next key press still lands.
+  const movedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const moved = movedRef.current;
+    if (moved === null) return;
+    movedRef.current = null;
+    listRef.current?.querySelector<HTMLElement>(`[data-step-id="${moved}"]`)?.focus();
+  });
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (steps.length === 0) return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const current = steps.findIndex((step) => step.id === workspace.draft.selectedStepId);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const offset = event.key === "ArrowDown" ? 1 : -1;
+
+    // OPS-02: the keyboard alternative to dragging a step into place.
+    if (event.altKey) {
+      const selected = steps[current];
+      if (selected === undefined) return;
       event.preventDefault();
-      const next = event.key === "ArrowDown" ? Math.min(current + 1, steps.length - 1) : Math.max(current - 1, 0);
-      const target = steps[next === -1 ? 0 : next];
-      if (target !== undefined) {
-        workspace.select(target.id);
-        listRef.current?.querySelector<HTMLElement>(`[data-step-id="${target.id}"]`)?.focus();
-      }
+      movedRef.current = selected.id;
+      workspace.move(selected.id, offset);
+      return;
+    }
+
+    event.preventDefault();
+    const next = offset === 1 ? Math.min(current + 1, steps.length - 1) : Math.max(current - 1, 0);
+    const target = steps[next === -1 ? 0 : next];
+    if (target !== undefined) {
+      workspace.select(target.id);
+      listRef.current?.querySelector<HTMLElement>(`[data-step-id="${target.id}"]`)?.focus();
     }
   };
 
@@ -88,6 +109,7 @@ export function StepList({
           className="step-list"
           role="listbox"
           aria-label="Case steps"
+          aria-describedby="step-list-keys"
           ref={listRef}
           onKeyDown={onKeyDown}
         >
@@ -267,6 +289,10 @@ export function StepList({
           </div>
         </div>
       )}
+
+      <p className="muted" id="step-list-keys">
+        Arrow keys move between steps. Hold Alt with an arrow key to move the selected step.
+      </p>
 
       {workspace.selected !== undefined && (
         <div className="actions">

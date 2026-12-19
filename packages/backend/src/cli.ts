@@ -7,17 +7,44 @@ import { join } from "node:path";
 import { RecorderSession } from "./recorder-session.js";
 import { WorkspaceStore } from "./workspace-store.js";
 import { TargetController } from "./target-controller.js";
+import { runCli } from "./cli-verbs.js";
+import { runCase, runSuite } from "./runner.js";
+import { exportRunFolder } from "./report-export.js";
+import { createInterface } from "node:readline";
+
+/** RUN-04: prompt with echo disabled, so a secret never reaches the terminal. */
+async function promptSecret(label: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  try {
+    const muted = process.stdout.write.bind(process.stdout);
+    (process.stdout as { write: typeof muted }).write = ((chunk: string) =>
+      muted(chunk.includes(label) ? chunk : "")) as typeof muted;
+    try {
+      return await new Promise<string>((resolve) => rl.question(`${label}: `, resolve));
+    } finally {
+      (process.stdout as { write: typeof muted }).write = muted;
+    }
+  } finally {
+    rl.close();
+  }
+}
 
 interface Options {
   readonly url: string | undefined;
   readonly port: number;
   readonly headless: boolean;
+  /** OPS-01: which library to open. The default one lives in the home directory. */
+  readonly workspace: string;
+  /** REPORT-02: where exported report folders are written. */
+  readonly reports: string | undefined;
 }
 
 function parseArgs(argv: readonly string[]): Options {
   let url: string | undefined;
   let port = 0;
   let headless = false;
+  let workspace = join(homedir(), ".atomy", "workspace.sqlite");
+  let reports: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -31,19 +58,57 @@ function parseArgs(argv: readonly string[]): Options {
       index += 1;
     } else if (arg?.startsWith("--port=")) {
       port = Number(arg.slice("--port=".length));
+    } else if (arg === "--workspace") {
+      workspace = argv[index + 1] ?? workspace;
+      index += 1;
+    } else if (arg?.startsWith("--workspace=")) {
+      workspace = arg.slice("--workspace=".length);
+    } else if (arg === "--reports") {
+      reports = argv[index + 1] ?? reports;
+      index += 1;
+    } else if (arg?.startsWith("--reports=")) {
+      reports = arg.slice("--reports=".length);
     } else if (arg === "--headless") {
       headless = true;
     } else if (arg === "--help" || arg === "-h") {
-      console.log("Usage: atomy [--url <absolute http(s) URL>] [--port <port>] [--headless]");
+      console.log(
+        [
+          "Usage: atomy [serve|validate|plan|run|render] [options]  (atomy help)",
+          "",
+          "  --url <address>      prefill the target field",
+          "  --workspace <file>   open this library instead of ~/.atomy/workspace.sqlite",
+          "  --reports <folder>   write report folders here instead of ~/.atomy/reports",
+          "  --port <number>      serve on this port instead of a free one",
+          "  --headless           open the target without a visible window",
+        ].join("\n"),
+      );
       process.exit(0);
     }
   }
 
-  return { url, port: Number.isFinite(port) ? port : 0, headless };
+  return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, reports };
 }
 
 async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+
+  // RUN-04: every verb but `serve` runs headless and exits with its own code.
+  const verb = argv[0] ?? "";
+  if (["validate", "plan", "run", "render", "help"].includes(verb)) {
+    const code = await runCli(
+      argv,
+      {
+        out: (text) => process.stdout.write(`${text}\n`),
+        err: (text) => process.stderr.write(`${text}\n`),
+        interactive: process.stdin.isTTY === true,
+        askSecret: promptSecret,
+      },
+      { openStore: (file) => new WorkspaceStore(file), runCase, runSuite, exportRunFolder },
+    );
+    process.exit(code);
+  }
+
+  const options = parseArgs(argv);
 
   if (options.url !== undefined) {
     const parsed = parseTargetUrl(options.url);
@@ -53,7 +118,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const store = new WorkspaceStore(join(homedir(), ".atomy", "workspace.sqlite"));
+  const store = new WorkspaceStore(options.workspace);
   const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Default workspace");
   const recorder = new RecorderSession();
   const controller = new TargetController({ headless: options.headless, recorder });
@@ -64,6 +129,7 @@ async function main(): Promise<void> {
     store,
     workspaceId: workspace.id,
     port: options.port,
+    ...(options.reports === undefined ? {} : { reportsRoot: options.reports }),
     ...(options.url === undefined ? {} : { prefillUrl: options.url }),
   });
 

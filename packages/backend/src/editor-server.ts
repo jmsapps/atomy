@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { compareCaseFields, readCasePackage, writeCasePackage } from "./case-package.js";
+import { isDeepStrictEqual } from "node:util";
+import { compareCaseFields, writeCasePackage, type CasePackage } from "./case-package.js";
+import {
+  confirmMigration,
+  describeMigration,
+  MigrationRefused,
+  stageMigration,
+} from "./migration.js";
+import type { GraphPackage } from "./graph-package.js";
 import { toCaseYaml } from "./definition-io.js";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -49,6 +57,10 @@ function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
     startedAt: run.startedAt,
     environmentLabel: run.environmentLabel,
     stale: run.stale,
+    tcid: run.tcid,
+    revisionId: run.revisionId,
+    datasetRowId: run.datasetRowId ?? null,
+    profile: run.profile ?? null,
   };
 }
 
@@ -70,6 +82,9 @@ function blockedExpansion(
     durationMs: 0,
     outcome: "blocked",
     reason: `${cause.message} — at ${cause.path}`,
+    datasetRowId: null,
+    profile: profile.environmentLabel,
+    blockPins: [],
     steps: [],
   };
 }
@@ -134,6 +149,21 @@ function constantTimeEquals(a: string, b: string): boolean {
  * Loopback only, a per-session token on every privileged exchange, and an Origin
  * check on the socket upgrade. The application under test talks to none of this.
  */
+/** A migrated graph read back as the one case and the blocks it pins. */
+function asCasePackage(graph: GraphPackage): CasePackage {
+  const root = graph.roots[0];
+  const rootEntity = graph.entities.find((entry) => entry.definition.revisionId === root?.revisionId);
+  if (root === undefined || rootEntity === undefined || rootEntity.definition.kind !== "case") {
+    throw new Error("This package does not hold a standalone case.");
+  }
+  return {
+    definition: rootEntity.definition,
+    blocks: graph.entities.flatMap((entry) =>
+      entry.definition.kind === "block" ? [entry.definition] : [],
+    ),
+  };
+}
+
 export class EditorServer {
   readonly #options: EditorServerOptions;
   readonly #token = newSessionToken();
@@ -303,8 +333,15 @@ export class EditorServer {
             if (size > 50_200_000) throw new Error("ZIP exceeds the upload size limit.");
             chunks.push(chunk as Buffer);
           }
-          const unpacked = await readCasePackage(Buffer.concat(chunks), (id) => store.readRevision(id));
+          // OPS-03: stage, summarise, and only commit once the reviewer decides.
+          const staged = await stageMigration(Buffer.concat(chunks));
+          if (!staged.summary.ok) throw new MigrationRefused(staged.summary.problems);
+          const unpacked = asCasePackage(confirmMigration(staged));
           const definition = unpacked.definition;
+          const previous = store.readRevision(definition.revisionId);
+          if (previous !== null && !isDeepStrictEqual(previous, definition)) {
+            throw new Error("The revision UUID already identifies a different definition.");
+          }
           const current = store.findByTcid(workspaceId, definition.id);
           const expected = current === null ? null : { uuid: current.uuid, revisionId: current.activeRevisionId };
           const id = randomUUID();
@@ -315,7 +352,7 @@ export class EditorServer {
             return previous < 0 || previous === index
               ? [] : [{ name: section.name, before: previous + 1, after: index + 1 }];
           });
-          json(200, { id, tcid: definition.id, moves, changes: local === null ? [] : compareCaseFields(local, definition), incoming: toCaseYaml(definition),
+          json(200, { id, tcid: definition.id, moves, migration: describeMigration(staged.summary), changes: local === null ? [] : compareCaseFields(local, definition), incoming: toCaseYaml(definition),
             local: local === null ? null : toCaseYaml(local),
             collision: current !== null || store.getCase(definition.uuid) !== null,
             replace: current?.uuid === definition.uuid,
@@ -630,6 +667,15 @@ export class EditorServer {
             blockId: target.id,
             occurrenceId: command.body.occurrenceId,
             definition: result.definition,
+          });
+          return ok();
+        }
+
+        case "find-runs": {
+          const { type: _type, ...filter } = command.body;
+          this.#send(socket, {
+            type: "runs-found",
+            runs: this.#store().findRuns(this.#workspaceId(), filter).map(summaryOf),
           });
           return ok();
         }

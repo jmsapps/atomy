@@ -165,6 +165,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setBlockUsage((current) => ({ ...current, [event.blockUuid]: event.entries }));
         return;
       }
+      if (event.type === "runs-found") {
+        setRunHistory(event.runs);
+        return;
+      }
       if (event.type === "datasets") {
         setDatasets(event.datasets);
         return;
@@ -308,8 +312,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       setTab("results");
       window.requestAnimationFrame(() => {
         const field =
-          document.querySelector<HTMLElement>("#step-target[aria-invalid='true']") ??
-          document.querySelector<HTMLElement>("#step-value[aria-invalid='true']") ??
+          document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
           document.querySelector<HTMLElement>("#step-target") ??
           document.querySelector<HTMLElement>("#step-description");
         field?.focus();
@@ -317,6 +320,26 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     },
     [workspace],
   );
+
+  /**
+   * OPS-02: a save that cannot succeed says why in words and puts the caret in the
+   * first field that has to change, so the keyboard alone is enough to recover.
+   */
+  const focusFirstInvalid = useCallback((): boolean => {
+    const steps = workspace.draft.sections.flatMap((section) => section.steps);
+    const firstInvalid = steps.find((step) => (workspace.errors.get(step.id)?.length ?? 0) > 0);
+    if (firstInvalid === undefined) return false;
+    const problem = workspace.errors.get(firstInvalid.id)![0]!;
+    workspace.select(firstInvalid.id);
+    setError(`${firstInvalid.id}: ${problem.message}`);
+    window.requestAnimationFrame(() => {
+      const field =
+        document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
+        document.querySelector<HTMLElement>(`#step-${problem.field}`);
+      field?.focus();
+    });
+    return true;
+  }, [workspace]);
 
   const send = useCallback(async (body: Parameters<NonNullable<typeof channel.current>["send"]>[0]) => {
     setBusy(true);
@@ -493,6 +516,17 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 openCaseUuid={openCaseUuid}
                 history={history}
                 runs={runHistory}
+                onFindRuns={(filter) =>
+                  void send({
+                    type: "find-runs",
+                    ...(openCaseUuid === null ? {} : { caseUuid: openCaseUuid }),
+                    ...(filter.outcome === "" ? {} : { outcome: filter.outcome }),
+                    ...(filter.from === "" ? {} : { from: `${filter.from}T00:00:00.000Z` }),
+                    ...(filter.scope === "active" && activeRevisionId !== null
+                      ? { revisionId: activeRevisionId }
+                      : {}),
+                  })
+                }
                 busy={busy}
                 importPreview={importPreview}
                 importError={importError}
@@ -666,6 +700,18 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     onChange={(event) => workspace.setTitle(event.target.value)}
                   />
                 </div>
+                <div className="field">
+                  <label htmlFor="case-req-id">Req ID</label>
+                  <input
+                    id="case-req-id"
+                    type="text"
+                    value={workspace.draft.reqId ?? ""}
+                    onChange={(event) => workspace.setReqId(event.target.value)}
+                  />
+                  <p className="muted">
+                    The workbook requirement this case proves. A report row needs it.
+                  </p>
+                </div>
                 <div className="actions">
                   <button
                     id="save-case"
@@ -673,6 +719,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     disabled={busy || openCaseUuid === null}
                     onClick={() => {
                       if (openCaseUuid === null) return;
+                      if (focusFirstInvalid()) return;
                       void send({
                         type: "save-case",
                         caseUuid: openCaseUuid,
@@ -782,6 +829,18 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     onClick={() => void send({ type: "finish-recording" })}
                   >
                     Finish
+                  </button>
+                  <button
+                    id="cancel-recording"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || (mode !== "recording" && mode !== "paused")}
+                    onClick={() => {
+                      setRecorderSteps([]);
+                      void send({ type: "cancel-recording" });
+                    }}
+                  >
+                    Cancel recording
                   </button>
                   <button
                     id="screenshot"

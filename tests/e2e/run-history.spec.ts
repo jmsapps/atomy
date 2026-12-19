@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,7 +59,7 @@ test.afterEach(async () => {
 });
 
 test.describe("run records and staleness (ST-7.4)", () => {
-  test("runs v4, restores v2 as v5, restarts and reopens the v4 result as stale", async ({
+  test("runs v4, restores v2 as v5, restarts and reopens the v4 result as stale (AT-17)", async ({
     page,
   }) => {
     await page.goto(editor.url);
@@ -180,4 +181,90 @@ test.describe("run records and staleness (ST-7.4)", () => {
     await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 60_000 });
     await expect(page.getByRole("table", { name: "Run results" })).toBeVisible();
   });
+});
+
+test("history filters find an earlier failure after the active revision moves (ST-17.2)", async ({
+  page,
+}) => {
+  editor = await startEditor({ store, prefillUrl: `${VITE_URL}/login` });
+  await page.goto(editor.url);
+  await openLibrary(page);
+  await page.getByLabel("Case ID").fill("HIST-001");
+  await page.getByLabel("Title").fill("History");
+  await page.getByRole("button", { name: "Create case" }).click();
+  await page.getByRole("button", { name: "Open HIST-001" }).click();
+
+  const caseUuid = store.listCases(editor.workspaceId)[0]!.uuid;
+  const first = store.saveSnapshot(caseUuid, {
+    schemaVersion: 1,
+    kind: "case",
+    uuid: caseUuid,
+    id: "HIST-001",
+    name: "History",
+    revisionId: randomUUID(),
+    sections: [{ id: "main", name: "Main", steps: [] }],
+  });
+  const second = store.saveSnapshot(
+    caseUuid,
+    {
+      schemaVersion: 1,
+      kind: "case",
+      uuid: caseUuid,
+      id: "HIST-001",
+      name: "History v2",
+      revisionId: randomUUID(),
+      sections: [{ id: "main", name: "Main", steps: [] }],
+    },
+    { expectedActiveRevisionId: first.revisionId },
+  );
+
+  const record = (revisionId: string, outcome: string, startedAt: string, row: string | null) =>
+    store.recordRun({
+      runId: randomUUID(),
+      caseUuid,
+      revisionId,
+      tcid: "HIST-001",
+      caseName: "History",
+      environmentLabel: "Practice",
+      baseUrl: VITE_URL,
+      startedAt,
+      durationMs: 10,
+      outcome,
+      reason: null,
+      datasetRowId: row,
+      profile: "desktop",
+      blockPins: [],
+      steps: [],
+    });
+
+  record(first.revisionId, "failed", "2026-12-01T09:00:00.000Z", "ada");
+  record(second.revisionId, "passed", "2026-12-20T09:00:00.000Z", null);
+
+  await openLibrary(page);
+  await page.getByRole("button", { name: "Open HIST-001" }).click();
+  // Opening a case moves to the Case place; the history lives in the Library.
+  await openLibrary(page);
+  const rows = page.getByRole("table", { name: "Past runs" }).getByRole("row");
+  await expect(rows).toHaveCount(3);
+
+  // Filtering by result finds the old failure and shows the row it ran on.
+  await page.getByLabel("Result").selectOption("failed");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText("ada");
+  await expect(rows.nth(1)).toContainText("stale");
+
+  // Narrowing to the active revision excludes it again.
+  await page.locator("#history-scope").selectOption("active");
+  await expect(page.locator("#runs-empty")).toContainText("No run matches these filters");
+
+  // A date filter on its own keeps only the newer run.
+  await page.getByLabel("Result").selectOption("");
+  await page.locator("#history-scope").selectOption("case");
+  await page.getByLabel("On or after").fill("2026-12-15");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText("passed");
+
+  // The executed snapshot behind the old failure is still readable.
+  expect(store.readRevision(first.revisionId)?.name).toBe("History");
+  expect(store.readActive(caseUuid)?.name).toBe("History v2");
 });

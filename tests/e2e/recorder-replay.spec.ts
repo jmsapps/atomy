@@ -45,7 +45,7 @@ for (const target of TARGETS) {
       const targetPage = editor.controller.page!;
       expect(new URL(targetPage.url()).origin).toBe(target.url);
 
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await expect(page.getByText("Recording", { exact: true })).toBeVisible();
 
       // FORM-02 / FORM-03: discover, confirm, fill. Filling never submits.

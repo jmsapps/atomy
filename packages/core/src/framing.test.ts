@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   boundsSpan,
+  composeFrame,
   desiredScroll,
   feasibleForAll,
   feasibleInterval,
@@ -10,7 +11,15 @@ import {
   planScroll,
   usableMatches,
   type LandmarkMatch,
+  type MeasuredTarget,
 } from "./framing.js";
+import type { Rect, ScreenshotCheckpoint } from "./screenshots.js";
+import {
+  approveBaseline,
+  checkBaseline,
+  comparisonVerdict,
+  type RenderingFingerprint,
+} from "./baselines.js";
 import type { Landmark, ScreenshotCheckpoint } from "./screenshots.js";
 
 function landmark(over: Partial<Landmark> = {}): Landmark {
@@ -283,5 +292,428 @@ describe("framing report (SHOT-04)", () => {
     expect(report.saved).toBe(1);
     expect(report.matched).toBe(1);
     expect(report.status).toBe("ok");
+  });
+});
+
+describe("composing a custom frame (SHOT-02, SHOT-03, ST-16.1)", () => {
+  const viewport = { width: 1000, height: 600 };
+  const document = { width: 1000, height: 3000 };
+  const scroll = { x: 0, y: 0 };
+
+  const target = (name: string, bounds: Rect, clipped = false): MeasuredTarget => ({
+    name,
+    bounds,
+    clipped,
+  });
+
+  it("centres the required group in the viewport by default", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Heading", { x: 100, y: 1000, width: 200, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      padding: 16,
+    });
+
+    expect(composition.problem).toBeNull();
+    // The 72px padded group sits in the middle of a 600px frame.
+    expect(composition.crop?.y).toBe(1000 - 16 - (600 - 72) / 2);
+    expect(composition.crop?.height).toBe(600);
+  });
+
+  it("aligns to the start and the end when asked", () => {
+    const options = {
+      scope: "viewport" as const,
+      required: [target("Heading", { x: 100, y: 1000, width: 200, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      padding: 16,
+    };
+    expect(composeFrame({ ...options, alignment: "start" }).crop?.y).toBe(984);
+    expect(composeFrame({ ...options, alignment: "end" }).crop?.y).toBe(984 - (600 - 72));
+  });
+
+  it("applies the padding once around the whole group, not per target", () => {
+    const composition = composeFrame({
+      scope: "region",
+      required: [
+        target("One", { x: 100, y: 100, width: 100, height: 50 }),
+        target("Two", { x: 300, y: 200, width: 100, height: 50 }),
+      ],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      padding: 16,
+    });
+    // Union is 100,100 to 400,250. Padded once: 84,84 to 416,266.
+    expect(composition.crop).toEqual({ x: 84, y: 84, width: 332, height: 182 });
+  });
+
+  it("refuses a group that cannot fit the viewport in one frame (AT-08)", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [
+        target("Top", { x: 0, y: 0, width: 100, height: 40 }),
+        target("Bottom", { x: 0, y: 900, width: 100, height: 40 }),
+      ],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      padding: 16,
+    });
+    expect(composition.problem).toBe("impossible-fit");
+    expect(composition.offenders).toEqual(["Top", "Bottom"]);
+    expect(composition.requested?.height).toBe(972);
+  });
+
+  it("refuses when an application overlay covers a required target (AT-08)", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Dashboard", { x: 0, y: 10, width: 300, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      obstructions: [target("Sticky banner", { x: 0, y: 0, width: 1000, height: 60 })],
+    });
+    expect(composition.problem).toBe("obstructed");
+    expect(composition.offenders).toEqual(["Sticky banner"]);
+  });
+
+  it("ignores an overlay that covers nothing required", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Dashboard", { x: 0, y: 200, width: 300, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      obstructions: [target("Sticky banner", { x: 0, y: 0, width: 1000, height: 60 })],
+    });
+    expect(composition.problem).toBeNull();
+  });
+
+  it("refuses a required target its own ancestor cuts off", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Row", { x: 0, y: 100, width: 100, height: 40 }, true)],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+    });
+    expect(composition.problem).toBe("clipped");
+    expect(composition.offenders).toEqual(["Row"]);
+  });
+
+  it("falls back to the current viewport when nothing is required", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [],
+      anchor: null,
+      viewport,
+      document,
+      scroll: { x: 0, y: 450 },
+    });
+    expect(composition.crop).toEqual({ x: 0, y: 450, width: 1000, height: 600 });
+    expect(composition.problem).toBeNull();
+  });
+
+  it("keeps the frame inside the document", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Footer", { x: 0, y: 2950, width: 100, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+      padding: 16,
+    });
+    expect(composition.crop?.y).toBe(2400);
+    expect(composition.crop!.y + composition.crop!.height).toBe(3000);
+  });
+});
+
+describe("element and region scopes (ST-16.2)", () => {
+  const viewport = { width: 1000, height: 600 };
+  const document = { width: 1000, height: 3000 };
+  const scroll = { x: 0, y: 0 };
+  const target = (name: string, bounds: Rect, clipped = false): MeasuredTarget => ({ name, bounds, clipped });
+
+  it("crops to the element plus its padding", () => {
+    const composition = composeFrame({
+      scope: "element",
+      required: [],
+      anchor: target("Card", { x: 200, y: 400, width: 300, height: 200 }),
+      viewport,
+      document,
+      scroll,
+      padding: 16,
+    });
+    expect(composition.crop).toEqual({ x: 184, y: 384, width: 332, height: 232 });
+  });
+
+  it("may be taller than the viewport, because the crop is taken from the page", () => {
+    const composition = composeFrame({
+      scope: "element",
+      required: [],
+      anchor: target("Long list", { x: 0, y: 0, width: 400, height: 1200 }),
+      viewport,
+      document,
+      scroll,
+    });
+    expect(composition.problem).toBeNull();
+    expect(composition.crop?.height).toBe(1200);
+  });
+
+  it("refuses an element bigger than the document", () => {
+    const composition = composeFrame({
+      scope: "element",
+      required: [],
+      anchor: target("Impossible", { x: 0, y: 0, width: 4000, height: 100 }),
+      viewport,
+      document,
+      scroll,
+    });
+    expect(composition.problem).toBe("impossible-fit");
+  });
+
+  it("says so when a region scope has nothing to frame", () => {
+    const composition = composeFrame({
+      scope: "region",
+      required: [],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+    });
+    expect(composition.problem).toBe("no-targets");
+  });
+
+  it("refuses when a required target sits outside the element crop", () => {
+    const composition = composeFrame({
+      scope: "element",
+      required: [target("Far away", { x: 900, y: 2000, width: 50, height: 20 })],
+      anchor: target("Card", { x: 0, y: 0, width: 300, height: 200 }),
+      viewport,
+      document,
+      scroll,
+    });
+    expect(composition.problem).toBe("impossible-fit");
+    expect(composition.offenders).toEqual(["Far away"]);
+  });
+
+  it("a split capture cannot satisfy a single-frame constraint", () => {
+    // Two targets 900px apart in a 600px viewport: no single frame holds both.
+    const both = composeFrame({
+      scope: "viewport",
+      required: [
+        target("A", { x: 0, y: 0, width: 40, height: 20 }),
+        target("B", { x: 0, y: 900, width: 40, height: 20 }),
+      ],
+      anchor: null,
+      viewport,
+      document,
+      scroll,
+    });
+    expect(both.problem).toBe("impossible-fit");
+
+    // Capturing them separately succeeds, and says nothing about the pair.
+    for (const name of ["A", "B"]) {
+      const one = composeFrame({
+        scope: "viewport",
+        required: [target(name, { x: 0, y: name === "A" ? 0 : 900, width: 40, height: 20 })],
+        anchor: null,
+        viewport,
+        document,
+        scroll,
+      });
+      expect(one.problem).toBeNull();
+    }
+  });
+});
+
+describe("full page and initial visibility (ST-16.3, AT-10)", () => {
+  const viewport = { width: 1000, height: 600 };
+  const document = { width: 1000, height: 3000 };
+  const target = (name: string, bounds: Rect, clipped = false): MeasuredTarget => ({ name, bounds, clipped });
+
+  it("captures the whole document", () => {
+    const composition = composeFrame({
+      scope: "fullPage",
+      required: [target("Footer", { x: 0, y: 2900, width: 100, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll: { x: 0, y: 0 },
+    });
+    expect(composition.crop).toEqual({ x: 0, y: 0, width: 1000, height: 3000 });
+  });
+
+  it("still fails a clipped nested control on a full-page capture", () => {
+    const composition = composeFrame({
+      scope: "fullPage",
+      required: [target("Inside a panel", { x: 0, y: 500, width: 100, height: 40 }, true)],
+      anchor: null,
+      viewport,
+      document,
+      scroll: { x: 0, y: 0 },
+    });
+    expect(composition.problem).toBe("clipped");
+  });
+
+  it("fails without moving the page when the target is offscreen (AT-10)", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Offscreen", { x: 0, y: 2000, width: 100, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll: { x: 0, y: 0 },
+      mustAlreadyBeInFrame: true,
+    });
+    expect(composition.problem).toBe("needs-scroll");
+    expect(composition.offenders).toEqual(["Offscreen"]);
+    expect(composition.crop).toBeNull();
+  });
+
+  it("succeeds without moving when the target is already in frame", () => {
+    const composition = composeFrame({
+      scope: "viewport",
+      required: [target("Visible", { x: 0, y: 100, width: 100, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll: { x: 0, y: 0 },
+      mustAlreadyBeInFrame: true,
+    });
+    expect(composition.problem).toBeNull();
+    // The frame is exactly where the page already is.
+    expect(composition.crop).toEqual({ x: 0, y: 0, width: 1000, height: 600 });
+  });
+
+  it("a separate evidence checkpoint may scroll to the same target (AT-10)", () => {
+    const scrolling = composeFrame({
+      scope: "viewport",
+      required: [target("Offscreen", { x: 0, y: 2000, width: 100, height: 40 })],
+      anchor: null,
+      viewport,
+      document,
+      scroll: { x: 0, y: 0 },
+    });
+    expect(scrolling.problem).toBeNull();
+    expect(scrolling.crop?.y).toBeGreaterThan(0);
+  });
+});
+
+describe("approving a baseline (SHOT-06, ST-16.4)", () => {
+  const fingerprint: RenderingFingerprint = {
+    browser: "chromium/141",
+    platform: "darwin",
+    viewport: { width: 1280, height: 720 },
+    scale: 1,
+    locale: "en-GB",
+    timeZone: "UTC",
+    colourScheme: "light",
+    fonts: "system",
+  };
+
+  const base: ScreenshotCheckpoint = {
+    id: "shot-1",
+    caption: "the dashboard",
+    purpose: "visual",
+    framing: "custom",
+    scope: "viewport",
+    profile: "desktop",
+    viewport: { width: 1280, height: 720 },
+    landmarks: [],
+    required: [{ role: "heading", name: "Dashboard" }],
+    masks: [],
+    onFailure: "fail",
+    mustAlreadyBeInFrame: false,
+    timeoutMs: 10_000,
+    recordedScroll: { x: 0, y: 0 },
+  };
+
+  const approved = approveBaseline(
+    base,
+    { assetId: "shot-1", sha256: "a".repeat(64) },
+    {
+      reviewer: "QA",
+      approvedAt: "2026-12-18T10:00:00.000Z",
+      sourceRunId: "run-1",
+      actor: { origin: "user", name: "QA" },
+      revisionId: "rev-1",
+    },
+    fingerprint,
+  );
+
+  it("records who approved it, when, and from which run", () => {
+    expect(approved.baseline).toMatchObject({
+      assetId: "shot-1",
+      approved: true,
+      reviewer: "QA",
+      approvedAt: "2026-12-18T10:00:00.000Z",
+      sourceRunId: "run-1",
+    });
+    expect(approved.purpose).toBe("visual");
+  });
+
+  it("is ready to compare under the profile it was approved on", () => {
+    expect(checkBaseline(approved, fingerprint)).toEqual({ status: "ready", reasons: [] });
+  });
+
+  it("needs review when there is no baseline at all", () => {
+    expect(checkBaseline(base, fingerprint).status).toBe("missing");
+  });
+
+  it("needs review when the image was never approved", () => {
+    const unapproved: ScreenshotCheckpoint = {
+      ...base,
+      baseline: { assetId: "shot-1", sha256: "a".repeat(64), approved: false },
+    };
+    expect(checkBaseline(unapproved, fingerprint).status).toBe("missing");
+  });
+
+  it("needs review under a different rendering profile", () => {
+    const check = checkBaseline(approved, { ...fingerprint, viewport: { width: 800, height: 600 } });
+    expect(check.status).toBe("incompatible");
+    expect(check.reasons[0]).toContain("different rendering profile");
+  });
+
+  it("needs review after the required targets change", () => {
+    const moved = { ...approved, required: [{ role: "heading", name: "Customers" }] };
+    const check = checkBaseline(moved, fingerprint);
+    expect(check.status).toBe("incompatible");
+    expect(check.reasons[0]).toContain("composition changed");
+  });
+
+  it("needs review after the masks change", () => {
+    const masked = { ...approved, masks: [{ name: "Signed in as" }] };
+    expect(checkBaseline(masked, fingerprint).status).toBe("incompatible");
+  });
+
+  it("needs review after the framing composition changes", () => {
+    expect(checkBaseline({ ...approved, paddingPx: 32 }, fingerprint).status).toBe("incompatible");
+    expect(checkBaseline({ ...approved, alignment: "start" }, fingerprint).status).toBe("incompatible");
+    expect(checkBaseline({ ...approved, scope: "fullPage" }, fingerprint).status).toBe("incompatible");
+  });
+
+  it("leaves the checkpoint it was approved from untouched", () => {
+    expect(base.baseline).toBeUndefined();
+    expect(base.purpose).toBe("visual");
+  });
+
+  it("matches only within the configured threshold", () => {
+    expect(comparisonVerdict(0, 1000).matched).toBe(true);
+    expect(comparisonVerdict(1, 1000).matched).toBe(false);
+    expect(comparisonVerdict(5, 1000, 10).matched).toBe(true);
+    expect(comparisonVerdict(11, 1000, 10).matched).toBe(false);
   });
 });

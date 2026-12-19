@@ -214,6 +214,10 @@ export interface CaptureOptions {
   readonly timeoutMs?: number;
   /** Extra targets that must be masked; a missing one suppresses the capture. */
   readonly requiredMasks?: readonly StepTarget[];
+  /** SHOT-02: an element or region crop, in page coordinates. */
+  readonly clip?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  /** SHOT-02: the whole document rather than the viewport. */
+  readonly fullPage?: boolean;
 }
 
 /**
@@ -249,7 +253,13 @@ export async function captureViewport(page: Page, options: CaptureOptions): Prom
   const masks = survey.maskSelectors.map((selector) => page.locator(selector));
   let image: Buffer;
   try {
-    image = await page.screenshot({ mask: masks, animations: "disabled", scale: "css" });
+    image = await page.screenshot({
+      mask: masks,
+      animations: "disabled",
+      scale: "css",
+      ...(options.fullPage === true ? { fullPage: true } : {}),
+      ...(options.clip === undefined ? {} : { clip: options.clip, fullPage: true }),
+    });
   } finally {
     await page
       .evaluate(() => {

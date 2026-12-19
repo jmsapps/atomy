@@ -11,6 +11,8 @@ import {
   type BlockDefinition,
   type CaseDefinition,
   type DatasetDefinition,
+  type GraphRoot,
+  type GraphSources,
   type SuiteDefinition,
   type SuiteSources,
 } from "@atomy/core";
@@ -123,6 +125,12 @@ export interface StoredRunSummary {
   readonly outcome: string;
   readonly reason: string | null;
   readonly stale: boolean;
+  /** REPORT-01: the dataset row this run was frozen against, if any. */
+  readonly datasetRowId: string | null;
+  /** REPORT-01: the rendering profile the run was pinned to. */
+  readonly profile: string | null;
+  /** REPORT-01: the block revisions the frozen plan expanded. */
+  readonly blockPins: readonly string[];
 }
 
 export interface StoredRun extends StoredRunSummary {
@@ -195,7 +203,10 @@ CREATE TABLE IF NOT EXISTS runs (
   duration_ms INTEGER NOT NULL,
   outcome     TEXT NOT NULL,
   reason      TEXT,
-  steps       TEXT NOT NULL
+  steps       TEXT NOT NULL,
+  dataset_row TEXT,
+  profile     TEXT,
+  block_pins  TEXT
 );
 
 CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_uuid, started_at);
@@ -250,6 +261,21 @@ export class WorkspaceStore {
     if (!columns.includes("kind")) {
       this.#db.exec("ALTER TABLE cases ADD COLUMN kind TEXT NOT NULL DEFAULT 'case'");
     }
+
+    // REPORT-01 fields a workspace written before suites and tables has no room for.
+    const runColumns = this.#db
+      .prepare("PRAGMA table_info(runs)")
+      .all()
+      .map((row) => String((row as SqlRow)["name"]));
+    for (const [name, definition] of [
+      ["dataset_row", "TEXT"],
+      ["profile", "TEXT"],
+      ["block_pins", "TEXT"],
+    ]) {
+      if (!runColumns.includes(name!)) {
+        this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
+      }
+    }
   }
 
   #prepare(sql: string): StatementSync {
@@ -260,8 +286,24 @@ export class WorkspaceStore {
     return statement;
   }
 
+  /**
+   * STORE-03: one transaction, however many layers ask for one. The outermost call
+   * owns the commit, so a failure anywhere inside rolls the whole thing back.
+   */
+  #depth = 0;
+
   #transaction<T>(work: () => T): T {
+    if (this.#depth > 0) {
+      this.#depth += 1;
+      try {
+        return work();
+      } finally {
+        this.#depth -= 1;
+      }
+    }
+
     this.#db.exec("BEGIN IMMEDIATE");
+    this.#depth = 1;
     try {
       const result = work();
       this.#db.exec("COMMIT");
@@ -269,6 +311,8 @@ export class WorkspaceStore {
     } catch (cause) {
       this.#db.exec("ROLLBACK");
       throw cause;
+    } finally {
+      this.#depth = 0;
     }
   }
 
@@ -641,6 +685,74 @@ export class WorkspaceStore {
     return active === null || active === undefined ? null : this.readSuiteRevision(active);
   }
 
+  /** STORE-03: run a caller's work as one transaction, rolled back on any failure. */
+  transaction<T>(work: () => T): T {
+    return this.#transaction(work);
+  }
+
+  /**
+   * IMP-03: take one revision of any kind into this workspace. An identity already
+   * here keeps its active revision unless this is its first; a copy lands under a
+   * free identifier so nothing already here is overwritten.
+   */
+  importEntityRevision(
+    workspaceId: string,
+    kind: "case" | "dataset" | "suite",
+    definition: CaseDefinition | DatasetDefinition | SuiteDefinition,
+    asCopy: boolean,
+  ): { uuid: string; id: string; revisionId: string; outcome: string } {
+    const existing = this.readRevision(definition.revisionId);
+    const owner = this.getCase(definition.uuid);
+
+    if (!asCopy && existing !== null && owner?.kind === kind) {
+      if (isDeepStrictEqual(existing, definition)) {
+        return { uuid: definition.uuid, id: definition.id, revisionId: definition.revisionId, outcome: "reused" };
+      }
+      throw new Error(`revision ${definition.revisionId} already means something else here`);
+    }
+
+    const copy = asCopy || existing !== null || (owner !== null && owner.kind !== kind);
+    const uuid = copy ? newUuid() : definition.uuid;
+    const revisionId = copy ? newUuid() : definition.revisionId;
+    const tcid = copy || owner === null ? this.#freeTcid(workspaceId, definition.id) : owner.tcid;
+    const stored = { ...definition, uuid, id: tcid, revisionId } as typeof definition;
+
+    if (copy || owner === null) {
+      this.#prepare(
+        "INSERT INTO cases (uuid, workspace_id, kind, tcid, name, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
+      ).run(uuid, workspaceId, kind, tcid, definition.name);
+    }
+    this.#insertRevision(uuid, revisionId, stored as never);
+    this.#prepare("UPDATE cases SET active_revision_id = ?, name = ? WHERE uuid = ?").run(
+      revisionId,
+      definition.name,
+      uuid,
+    );
+    this.#prepare("INSERT OR IGNORE INTO imported_revisions (revision_id) VALUES (?)").run(revisionId);
+
+    return { uuid, id: tcid, revisionId, outcome: copy ? "copied" : owner === null ? "added" : "replaced" };
+  }
+
+  /** PKG-02: the snapshot a package export walks its dependency graph through. */
+  graphSources(): GraphSources {
+    return {
+      readCase: (revisionId) => {
+        const parsed = this.readRevision(revisionId);
+        return parsed !== null && parsed.kind === "case" ? parsed : null;
+      },
+      readBlock: (revisionId) => this.readBlockRevision(revisionId),
+      readDataset: (revisionId) => this.readDatasetRevision(revisionId),
+      readSuite: (revisionId) => this.readSuiteRevision(revisionId),
+    };
+  }
+
+  /** PKG-01: the active revisions of everything unarchived, as export roots. */
+  libraryRoots(workspaceId: string): readonly GraphRoot[] {
+    return this.listCases(workspaceId, { kind: "case" })
+      .filter((row) => row.activeRevisionId !== null)
+      .map((row) => ({ kind: "case" as const, revisionId: row.activeRevisionId! }));
+  }
+
   /** RUN-02: the one snapshot every member of a suite run is read from. */
   suiteSources(): SuiteSources {
     return {
@@ -883,8 +995,8 @@ export class WorkspaceStore {
   recordRun(record: Omit<StoredRun, "stale">): void {
     this.#prepare(
       `INSERT INTO runs (run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-                         started_at, duration_ms, outcome, reason, steps)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         started_at, duration_ms, outcome, reason, steps, dataset_row, profile, block_pins)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       record.runId,
       record.caseUuid,
@@ -898,6 +1010,9 @@ export class WorkspaceStore {
       record.outcome,
       record.reason,
       JSON.stringify(record.steps),
+      record.datasetRowId ?? null,
+      record.profile ?? null,
+      JSON.stringify(record.blockPins ?? []),
     );
   }
 
@@ -917,14 +1032,74 @@ export class WorkspaceStore {
       reason: optional(row, "reason"),
       // LIB-01: a result for an older revision is marked stale.
       stale: activeRevisionId !== null && revisionId !== activeRevisionId,
+      datasetRowId: optional(row, "dataset_row"),
+      profile: optional(row, "profile"),
+      blockPins: JSON.parse(optional(row, "block_pins") ?? "[]") as readonly string[],
     };
+  }
+
+  /**
+   * REPORT-02: local history, filtered. Any combination of case, revision, date
+   * range and outcome, newest first, across the whole workspace.
+   */
+  findRuns(
+    workspaceId: string,
+    filter: {
+      caseUuid?: string;
+      revisionId?: string;
+      outcome?: string;
+      from?: string;
+      to?: string;
+      datasetRowId?: string;
+    } = {},
+  ): readonly StoredRunSummary[] {
+    const clauses = ["c.workspace_id = ?"];
+    const values: unknown[] = [workspaceId];
+
+    if (filter.caseUuid !== undefined) {
+      clauses.push("r.case_uuid = ?");
+      values.push(filter.caseUuid);
+    }
+    if (filter.revisionId !== undefined) {
+      clauses.push("r.revision_id = ?");
+      values.push(filter.revisionId);
+    }
+    if (filter.outcome !== undefined) {
+      clauses.push("r.outcome = ?");
+      values.push(filter.outcome);
+    }
+    if (filter.datasetRowId !== undefined) {
+      clauses.push("r.dataset_row = ?");
+      values.push(filter.datasetRowId);
+    }
+    // Inclusive of the whole day a bare date names.
+    if (filter.from !== undefined) {
+      clauses.push("r.started_at >= ?");
+      values.push(filter.from);
+    }
+    if (filter.to !== undefined) {
+      clauses.push("r.started_at <= ?");
+      values.push(filter.to.length === 10 ? `${filter.to}T23:59:59.999Z` : filter.to);
+    }
+
+    return this.#prepare(
+      `SELECT r.run_id, r.case_uuid, r.revision_id, r.tcid, r.case_name, r.environment,
+              r.base_url, r.started_at, r.duration_ms, r.outcome, r.reason,
+              r.dataset_row, r.profile, r.block_pins, c.active_revision_id AS active
+         FROM runs r
+         JOIN cases c ON c.uuid = r.case_uuid
+        WHERE ${clauses.join(" AND ")}
+     ORDER BY r.started_at DESC, r.rowid DESC`,
+    )
+      .all(...(values as never[]))
+      .map((raw) => this.#toRun(raw as SqlRow, optional(raw as SqlRow, "active")));
   }
 
   listRuns(caseUuid: string): readonly StoredRunSummary[] {
     const active = this.getCase(caseUuid)?.activeRevisionId ?? null;
     return this.#prepare(
       `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-              started_at, duration_ms, outcome, reason
+              started_at, duration_ms, outcome, reason, dataset_row, profile, block_pins
          FROM runs WHERE case_uuid = ? ORDER BY started_at DESC, rowid DESC`,
     )
       .all(caseUuid)
@@ -935,10 +1110,49 @@ export class WorkspaceStore {
     return this.listRuns(caseUuid)[0] ?? null;
   }
 
+  /**
+   * REPORT-02: delete one run and say which evidence files it owned. Nothing else
+   * is touched — a definition, a revision and an approved baseline all outlive it.
+   */
+  deleteRun(runId: string): readonly string[] {
+    const run = this.readRun(runId);
+    if (run === null) return [];
+    this.#prepare("DELETE FROM runs WHERE run_id = ?").run(runId);
+    return run.steps
+      .map((step) => step.evidencePath)
+      .filter((path): path is string => path !== undefined && path !== "");
+  }
+
+  /**
+   * REPORT-02: configurable retention. Runs older than the cutoff are removed and
+   * their evidence named, keeping at least `keepPerCase` most recent runs per case
+   * so a case is never left with no history at all.
+   */
+  expireRuns(
+    workspaceId: string,
+    options: { before: string; keepPerCase?: number },
+  ): { readonly removed: readonly string[]; readonly evidence: readonly string[] } {
+    const keep = options.keepPerCase ?? 1;
+    const removed: string[] = [];
+    const evidence: string[] = [];
+
+    for (const row of this.listCases(workspaceId, { kind: "case", includeArchived: true })) {
+      const runs = this.listRuns(row.uuid);
+      // listRuns is newest first, so everything past the kept head is a candidate.
+      for (const run of runs.slice(keep)) {
+        if (run.startedAt >= options.before) continue;
+        evidence.push(...this.deleteRun(run.runId));
+        removed.push(run.runId);
+      }
+    }
+
+    return { removed, evidence };
+  }
+
   readRun(runId: string): StoredRun | null {
     const row = this.#prepare(
       `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-              started_at, duration_ms, outcome, reason, steps
+              started_at, duration_ms, outcome, reason, steps, dataset_row, profile, block_pins
          FROM runs WHERE run_id = ?`,
     ).get(runId) as SqlRow | undefined;
     if (row === undefined) return null;

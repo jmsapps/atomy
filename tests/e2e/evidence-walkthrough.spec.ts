@@ -55,7 +55,7 @@ for (const target of TARGETS) {
 
       // 3. record the sign-in
       const targetPage = editor.controller.page!;
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
       await page.getByRole("checkbox", { name: "Confirm Password" }).check();

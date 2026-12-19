@@ -57,7 +57,7 @@ for (const target of TARGETS) {
       await targetPage.getByRole("button", { name: "View Ada Fairweather" }).click();
       await targetPage.getByRole("heading", { name: "Ada Fairweather" }).waitFor();
 
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       // Type straight into the target — an unconfirmed capture.
       await targetPage.getByLabel("Full name").fill(SECRET);
       await targetPage.getByLabel("Email address").click();
@@ -81,7 +81,9 @@ for (const target of TARGETS) {
 
       // Saving is refused while the marker stands.
       await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByRole("alert").first()).toContainText("reviewed before it is saved");
+      // OPS-02: the refusal names the step and what to do about it.
+      await expect(page.getByRole("alert").first()).toContainText("Review this captured value");
+      await expect(page.locator("#unresolved-value")).toHaveCount(1);
 
       await page.getByRole("button", { name: "Keep this value as test data" }).click();
       await expect(page.locator("#unresolved-value")).toHaveCount(0);
@@ -132,7 +134,9 @@ for (const target of TARGETS) {
       await expect(steps.filter({ hasText: "Needs review" })).toHaveCount(1);
 
       await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByRole("alert").first()).toContainText("reviewed before it is saved");
+      // OPS-02: the refusal names the step and what to do about it.
+      await expect(page.getByRole("alert").first()).toContainText("Review this captured value");
+      await expect(page.locator("#unresolved-value")).toHaveCount(1);
     });
 
     test("discarding the value keeps it out of the saved case", async ({ page }) => {
@@ -159,7 +163,7 @@ for (const target of TARGETS) {
       await page.getByRole("button", { name: "Open target" }).click();
       await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
-      await page.getByRole("button", { name: "Record" }).click();
+      await page.getByRole("button", { name: "Record", exact: true }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
       await page.getByRole("checkbox", { name: "Confirm Password" }).check();

@@ -97,7 +97,7 @@ async function captureCheckpoint(page: Page): Promise<void> {
 
 for (const target of TARGETS) {
   test.describe(`${target.name} import, run and export (ST-11.4, AT-19)`, () => {
-    test("exports a mixed selection that still works after it is moved", async ({ page }) => {
+    test("exports a mixed selection that still works after it is moved (AT-18)", async ({ page }) => {
       await automateLoginCase(page, target.url);
       await captureCheckpoint(page);
 

@@ -117,7 +117,7 @@ test.describe("library and case identity (ST-6.3, ST-6.4)", () => {
 });
 
 test.describe("revisions, drafts and stale writes (ST-6.5, ST-6.6, ST-6.7)", () => {
-  test("saves through v4, restores v2 as v5 and keeps every snapshot readable", async ({ page }) => {
+  test("saves through v4, restores v2 as v5 and keeps every snapshot readable (AT-17)", async ({ page }) => {
     await page.goto(editor.url);
     await createCase(page, "LOGIN-001", "Successful login");
     await openCase(page, "LOGIN-001");
@@ -205,7 +205,7 @@ test.describe("revisions, drafts and stale writes (ST-6.5, ST-6.6, ST-6.7)", () 
     );
   });
 
-  test("blocks a stale save from a second window and keeps the losing draft", async ({
+  test("blocks a stale save from a second window and keeps the losing draft (AT-17)", async ({
     page,
     context,
   }) => {

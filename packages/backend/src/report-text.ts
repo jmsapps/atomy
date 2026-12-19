@@ -54,6 +54,31 @@ export function actualResultFor(run: StoredRun): string {
 }
 
 /** REPORT-02: a safe, collision-free folder name derived from sheet and TCID. */
+/**
+ * REPORT-03: one reading for a case that ran over several dataset rows. The counts
+ * are by outcome, and a pass needs **every** selected row to have passed.
+ */
+export function actualResultForRows(runs: readonly StoredRun[]): string {
+  if (runs.length === 0) return "Not executed";
+  if (runs.length === 1) return actualResultFor(runs[0]!);
+
+  const counts = new Map<string, number>();
+  for (const run of runs) counts.set(run.outcome, (counts.get(run.outcome) ?? 0) + 1);
+
+  const everyRowPassed = runs.every((run) => run.outcome === "passed");
+  const tally = [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([outcome, count]) => `${count} ${outcome}`)
+    .join(", ");
+
+  const parts = [`${everyRowPassed ? "Passed" : "Failed"} — ${runs.length} rows: ${tally}`];
+  for (const run of runs) {
+    if (run.outcome === "passed") continue;
+    parts.push(`row ${run.datasetRowId ?? run.runId}: ${actualResultFor(run)}`);
+  }
+  return parts.join("; ");
+}
+
 export function caseFolder(sheet: string, tcid: string, taken: ReadonlySet<string>): string {
   const base = `${slugify(sheet, "cases")}/${slugify(tcid, "case")}`;
   if (!taken.has(base)) return base;

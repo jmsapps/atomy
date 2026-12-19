@@ -1,9 +1,13 @@
 import {
   boundsSpan,
+  composeFrame,
+  CUSTOM_PADDING_PX,
   framingReport,
   planScroll,
   scrollingLandmarks,
+  type Composition,
   type LandmarkMatch,
+  type MeasuredTarget,
   type Rect,
   type ScreenshotCheckpoint,
   type StepTarget,
@@ -140,6 +144,146 @@ async function restoreContainers(page: Page, checkpoint: ScreenshotCheckpoint): 
   }
 }
 
+/** SHOT-03 step 2: measure a target in page coordinates and say if an ancestor cuts it off. */
+async function measure(page: Page, target: StepTarget): Promise<MeasuredTarget | null> {
+  const locator = locate(page, target).first();
+  const found = await locator.count();
+  if (found === 0) return null;
+  const measured = await locator.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    let clipped = false;
+    let parent = node.parentElement;
+    while (parent !== null && parent !== document.body) {
+      const style = getComputedStyle(parent);
+      if (["auto", "scroll", "hidden", "clip"].includes(style.overflowY) ||
+          ["auto", "scroll", "hidden", "clip"].includes(style.overflowX)) {
+        const frame = parent.getBoundingClientRect();
+        if (box.top < frame.top || box.bottom > frame.bottom ||
+            box.left < frame.left || box.right > frame.right) {
+          clipped = true;
+        }
+      }
+      parent = parent.parentElement;
+    }
+    return {
+      x: box.x + window.scrollX,
+      y: box.y + window.scrollY,
+      width: box.width,
+      height: box.height,
+      clipped,
+    };
+  });
+  return {
+    name: target.name ?? target.label ?? "",
+    bounds: { x: measured.x, y: measured.y, width: measured.width, height: measured.height },
+    clipped: measured.clipped,
+  };
+}
+
+/** SHOT-03 step 2: the fixed and sticky chrome that can cover required content. */
+async function measureObstructions(page: Page): Promise<readonly MeasuredTarget[]> {
+  return page.evaluate(() => {
+    const found: { name: string; bounds: { x: number; y: number; width: number; height: number }; clipped: boolean }[] = [];
+    for (const node of document.querySelectorAll("body *")) {
+      const style = getComputedStyle(node);
+      if (style.position !== "fixed" && style.position !== "sticky") continue;
+      if (style.visibility === "hidden" || style.display === "none") continue;
+      const box = node.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) continue;
+      found.push({
+        name: (node.getAttribute("aria-label") ?? node.id ?? node.tagName).toString(),
+        bounds: { x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height },
+        clipped: false,
+      });
+    }
+    return found;
+  });
+}
+
+async function pageFrame(page: Page): Promise<{
+  viewport: { width: number; height: number };
+  document: { width: number; height: number };
+  scroll: { x: number; y: number };
+}> {
+  return page.evaluate(() => ({
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    document: {
+      width: document.documentElement.scrollWidth,
+      height: document.documentElement.scrollHeight,
+    },
+    scroll: { x: window.scrollX, y: window.scrollY },
+  }));
+}
+
+/**
+ * SHOT-03: compose a custom frame against the live page. Returns the problem to
+ * report, or the crop to capture.
+ */
+export async function composeAgainstPage(
+  page: Page,
+  checkpoint: ScreenshotCheckpoint,
+): Promise<Composition> {
+  const frame = await pageFrame(page);
+  const required: MeasuredTarget[] = [];
+  const targets = [
+    ...checkpoint.required,
+    ...checkpoint.landmarks.filter((landmark) => landmark.required).map((landmark) => landmark.target),
+  ];
+  for (const target of targets) {
+    const measured = await measure(page, target);
+    if (measured === null) {
+      return {
+        crop: null,
+        problem: "no-targets",
+        offenders: [target.name ?? ""],
+        requested: null,
+      };
+    }
+    required.push(measured);
+  }
+
+  const anchor = checkpoint.anchor === undefined ? null : await measure(page, checkpoint.anchor);
+  if ((checkpoint.scope ?? "viewport") === "element" && anchor === null) {
+    return { crop: null, problem: "no-targets", offenders: [checkpoint.anchor?.name ?? ""], requested: null };
+  }
+
+  return composeFrame({
+    scope: checkpoint.scope ?? "viewport",
+    required,
+    anchor,
+    viewport: frame.viewport,
+    document: frame.document,
+    scroll: frame.scroll,
+    padding: checkpoint.paddingPx ?? (checkpoint.framing === "custom" ? CUSTOM_PADDING_PX : 0),
+    ...(checkpoint.alignment === undefined ? {} : { alignment: checkpoint.alignment }),
+    obstructions: await measureObstructions(page),
+    ...(checkpoint.mustAlreadyBeInFrame ? { mustAlreadyBeInFrame: true } : {}),
+  });
+}
+
+/** SHOT-04: say which targets failed, what was asked for and why. */
+function describeComposition(composition: Composition): string {
+  const names = composition.offenders.join(", ");
+  const asked =
+    composition.requested === null
+      ? ""
+      : ` (requested ${Math.round(composition.requested.width)}×${Math.round(composition.requested.height)} at ${Math.round(composition.requested.x)},${Math.round(composition.requested.y)})`;
+  switch (composition.problem) {
+    case "impossible-fit":
+      return `the required targets cannot fit in one frame: ${names}${asked}`;
+    case "obstructed":
+      return `a required target is covered by ${names}${asked}`;
+    case "clipped":
+      return `the required target “${names}” is cut off by its own container`;
+    case "needs-scroll":
+      return `the required target “${names}” was not already in frame, and this checkpoint forbids scrolling`;
+    case "no-targets":
+      return `the required target “${names}” was missing or ambiguous`;
+    default:
+      return "the frame could not be composed";
+  }
+}
+
 export async function restoreAndCapture(
   page: Page,
   checkpoint: ScreenshotCheckpoint,
@@ -219,7 +363,12 @@ export async function restoreAndCapture(
   } else if (decision.offset !== null) {
     await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" as ScrollBehavior }), decision.offset);
     await waitForStableLayout(page, Math.min(budget, 2000));
-  } else if (decision.problem === "impossible-fit") {
+  } else if (
+    decision.problem === "impossible-fit" &&
+    checkpoint.framing !== "custom" &&
+    (checkpoint.scope ?? "viewport") === "viewport"
+  ) {
+    // A custom frame composes its own answer below, with the measured bounds.
     return {
       status: "failed",
       saved: scrollingLandmarks(checkpoint).length,
@@ -230,6 +379,59 @@ export async function restoreAndCapture(
       path: null,
       detail: "the required targets cannot fit in one frame",
     };
+  }
+
+  // --- a custom frame or a non-viewport scope composes its own crop ----------
+  // SHOT-02 defaults: Automatic framing on the viewport when the checkpoint says
+  // nothing. Only a declared custom frame or a non-viewport scope composes a crop.
+  const scope = checkpoint.scope ?? "viewport";
+  if (checkpoint.framing === "custom" || scope !== "viewport") {
+    const composed = await composeAgainstPage(page, checkpoint);
+    const where = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+    const saved = scrollingLandmarks(checkpoint).length;
+
+    if (composed.problem !== null || composed.crop === null) {
+      return {
+        status: "failed",
+        saved,
+        matched: 0,
+        missing: composed.offenders,
+        scrolledTo: where,
+        requiredBounds,
+        path: null,
+        detail: describeComposition(composed),
+      };
+    }
+
+    try {
+      const captured = await captureViewport(page, {
+        path: options.path,
+        echoes: options.echoes,
+        timeoutMs: budget,
+        ...(scope === "fullPage" ? { fullPage: true } : { clip: composed.crop }),
+      });
+      return {
+        status: "ok",
+        saved,
+        matched: saved,
+        missing: [],
+        scrolledTo: where,
+        requiredBounds,
+        path: captured.path,
+        detail: null,
+      };
+    } catch (cause) {
+      return {
+        status: "failed",
+        saved,
+        matched: 0,
+        missing: [],
+        scrolledTo: where,
+        requiredBounds,
+        path: null,
+        detail: cause instanceof CaptureSuppressed ? cause.message : String(cause),
+      };
+    }
   }
 
   // --- verify the frame we actually ended up with ----------------------------

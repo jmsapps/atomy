@@ -12,6 +12,8 @@ interface Review {
   moves: { name: string; before: number; after: number }[];
   /** PKG-02: the pinned blocks that travelled with this case. */
   blocks: { id: string; name: string; revisionId: string; known: boolean }[];
+  /** OPS-03: the versions this package was written at and what reading it needed. */
+  migration: string[];
 }
 
 export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
@@ -112,6 +114,9 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
         <div><h4>Local revision</h4><pre style={{ overflow: "auto" }}>{review.local ?? "No local case with this ID."}</pre></div>
         <div><h4>Incoming revision</h4><pre style={{ overflow: "auto" }}>{review.incoming}</pre></div>
       </div>
+      <ul aria-label="Versions and migration" id="package-migration">
+        {review.migration.map((line, index) => <li key={index}>{line}</li>)}
+      </ul>
       {review.changes.length > 0 && <table className="grid" aria-label="Changed fields">
         <thead><tr><th>Field</th><th>Local</th><th>Incoming</th></tr></thead>
         <tbody>{review.changes.map((change) => <tr key={change.field}>

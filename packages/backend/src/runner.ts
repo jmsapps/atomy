@@ -53,6 +53,10 @@ export interface RunRecord {
   readonly durationMs: number;
   readonly outcome: RunOutcome;
   readonly reason: string | null;
+  /** REPORT-01: the row, profile and block pins this run was frozen against. */
+  readonly datasetRowId: string | null;
+  readonly profile: string | null;
+  readonly blockPins: readonly string[];
   readonly steps: readonly RunStepRecord[];
 }
 
@@ -96,12 +100,31 @@ function aliasesFor(credentials: CredentialPair | undefined): readonly string[] 
   return credentials === undefined ? [] : ["qa.username", "qa.password"];
 }
 
+function provenance(plan: RunPlan): {
+  datasetRowId: string | null;
+  profile: string | null;
+  blockPins: readonly string[];
+} {
+  return {
+    datasetRowId: plan.datasetRowId,
+    profile: plan.environmentLabel,
+    blockPins: [
+      ...new Set(
+        plan.steps
+          .map((planned) => planned.occurrence.split("/").slice(2, -1).join("/"))
+          .filter((chain) => chain !== ""),
+      ),
+    ],
+  };
+}
+
 function blockedRecord(
   plan: RunPlan,
   blockers: readonly RunBlocker[],
   startedAt: string,
 ): RunRecord {
   return {
+    ...provenance(plan),
     runId: newUuid(),
     caseUuid: plan.caseUuid,
     tcid: plan.tcid,
@@ -410,6 +433,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   const sanitized = steps.map((step) => redactStep(step, redact));
   const { outcome, reason } = classifyRun(plan, sanitized);
   return {
+    ...provenance(plan),
     runId: newUuid(),
     caseUuid: plan.caseUuid,
     tcid: plan.tcid,

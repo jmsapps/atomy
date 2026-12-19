@@ -60,18 +60,133 @@ await writeFile(
   )}\n`,
 );
 
+await cp("docs", join(OUT, "docs"), { recursive: true });
+// main.tsx reaches up to ../../shared, so the kit keeps that relative layout.
+await cp("fixtures/shared", join(OUT, "practice", "shared"), { recursive: true });
+await cp("fixtures/vite-react-app", join(OUT, "practice", "vite-react-app"), {
+  recursive: true,
+  filter: (path) =>
+    !path.includes("node_modules") && !path.includes("/dist") && !path.endsWith(".test.ts"),
+});
+
+// Its tsconfig extends one that only exists in the checkout, so the kit carries a
+// self-contained copy with the same compiler settings.
+const base = JSON.parse(await readFile("tsconfig.base.json", "utf8"));
+const practiceTsconfig = JSON.parse(
+  await readFile("fixtures/vite-react-app/tsconfig.json", "utf8"),
+);
+delete practiceTsconfig.extends;
+await writeFile(
+  join(OUT, "practice", "vite-react-app", "tsconfig.json"),
+  `${JSON.stringify(
+    {
+      ...practiceTsconfig,
+      compilerOptions: { ...base.compilerOptions, ...practiceTsconfig.compilerOptions },
+    },
+    null,
+    2,
+  )}\n`,
+);
+
+// The practice app is a workspace member here and inherits its build tooling from
+// the root manifest. Inside the kit it is on its own, so it declares that tooling.
+const practiceManifest = JSON.parse(
+  await readFile("fixtures/vite-react-app/package.json", "utf8"),
+);
+const root = JSON.parse(await readFile("package.json", "utf8")).devDependencies;
+await writeFile(
+  join(OUT, "practice", "vite-react-app", "package.json"),
+  `${JSON.stringify(
+    {
+      name: practiceManifest.name,
+      version: practiceManifest.version,
+      private: true,
+      type: "module",
+      scripts: { dev: "vite", build: "vite build", preview: "vite preview" },
+      dependencies: practiceManifest.dependencies,
+      devDependencies: {
+        vite: root.vite,
+        "@vitejs/plugin-react": root["@vitejs/plugin-react"],
+      },
+    },
+    null,
+    2,
+  )}\n`,
+);
+
 await writeFile(
   join(OUT, "README.md"),
   [
-    "# Atomy (early build)",
+    "# Atomy practice kit (early build)",
     "",
-    "Start it from any directory:",
+    "Everything the editor serves is in this folder. Nothing here depends on a",
+    "checkout of the application under test.",
+    "",
+    "## What you need",
+    "",
+    "- Node.js 22 or newer (`node --version`).",
+    "- A Chromium browser for Playwright. If one is not already installed:",
+    "",
+    "      npx playwright install chromium",
+    "",
+    "  Playwright opens the application under test in its own window. The editor",
+    "  itself runs in whatever browser you point at the address it prints.",
+    "",
+    "## Install",
     "",
     "    npm install --omit=dev        # once, in this folder",
-    "    node <path-to-this-folder>/server/cli.js --url http://127.0.0.1:5174/login",
     "",
-    "The editor prints its own URL, including the session token for this run.",
-    "Nothing here depends on a checkout of the application under test.",
+    "## Launch",
+    "",
+    "    node ./server/cli.js --url http://127.0.0.1:5174/login",
+    "",
+    "The editor prints its own address, including the session token for this run.",
+    "It serves on loopback only and mints a new token every time it starts.",
+    "",
+    "Options:",
+    "",
+    "    --url <address>      prefill the target field",
+    "    --workspace <file>   open this library (default ~/.atomy/workspace.sqlite)",
+    "    --reports <folder>   write report folders here (default ~/.atomy/reports)",
+    "    --port <number>      serve on this port instead of a free one",
+    "    --headless           open the target without a visible window",
+    "",
+    "A run writes its evidence to `./artifacts`, relative to the directory you",
+    "launched from. Nothing else is written there.",
+    "",
+    "## The practice application",
+    "",
+    "A copy of the Vite React practice app ships in `practice/vite-react-app`.",
+    "Start it in its own terminal:",
+    "",
+    "    cd practice/vite-react-app",
+    "    npm install",
+    "    npm run dev -- --port 5174 --strictPort --host 127.0.0.1",
+    "",
+    "Sign in with the documented practice account. It holds synthetic data only.",
+    "",
+    "## Reset",
+    "",
+    "- **The practice application** keeps its state in the browser profile that",
+    "  opened it. Open `/fixtures` in that window and choose *Reset practice data*.",
+    "- **Your library** is the single SQLite file named by `--workspace`. To start",
+    "  from an empty one, launch with `--workspace ./practice-library.sqlite`.",
+    "- **Evidence** is the `artifacts` folder next to where you launched.",
+    "",
+    "## Stop",
+    "",
+    "Ctrl-C in the terminal running the editor. It closes the target window, stops",
+    "serving and releases its port. The session token does not survive a restart.",
+    "",
+    "## Guides",
+    "",
+    "- `docs/practice-apps.md` — the practice application and what it is for",
+    "- `docs/quickstart-login-001.md` — the first case, start to finish",
+    "- `docs/walkthrough-customer-evidence.md` — recording, framing and evidence",
+    "- `docs/practice-workbook-guide.md` — importing a workbook",
+    "- `docs/case-exchange.md` — sending a case to a colleague and getting it back",
+    "",
+    "After installing, authoring, reviewing and exchanging all work offline.",
     "",
   ].join("\n"),
 );

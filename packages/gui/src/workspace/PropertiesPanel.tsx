@@ -40,7 +40,7 @@ function BlockReference({
   const upToDate = summary === undefined || summary.activeRevisionId === pinned;
 
   return (
-    <section className="panel" aria-labelledby="properties-heading">
+    <section className="panel" id="properties" aria-labelledby="properties-heading">
       <div className="panel-head">
         <h2 id="properties-heading">Properties</h2>
         <span className="muted" id="selected-step-id">
@@ -161,6 +161,26 @@ function BlockReference({
   );
 }
 
+/** REC-02: the roles the recorder produces, offered to hand-authored targets too. */
+const TARGET_ROLES = [
+  "button",
+  "link",
+  "textbox",
+  "checkbox",
+  "radio",
+  "combobox",
+  "option",
+  "heading",
+  "tab",
+  "menuitem",
+  "cell",
+  "row",
+  "listitem",
+  "img",
+  "alert",
+  "status",
+] as const;
+
 function errorFor(workspace: Workspace, step: Step, field: string): string | undefined {
   return workspace.errors.get(step.id)?.find((error) => error.field === field)?.message;
 }
@@ -212,7 +232,7 @@ export function PropertiesPanel({
 
   if (step === undefined) {
     return (
-      <section className="panel" aria-labelledby="properties-heading">
+      <section className="panel" id="properties" aria-labelledby="properties-heading">
         <div className="panel-head">
           <h2 id="properties-heading">Properties</h2>
         </div>
@@ -241,7 +261,7 @@ export function PropertiesPanel({
   }
 
   return (
-    <section className="panel" aria-labelledby="properties-heading">
+    <section className="panel" id="properties" aria-labelledby="properties-heading">
       <div className="panel-head">
         <h2 id="properties-heading">Properties</h2>
         <span className="muted" id="selected-step-id">
@@ -295,18 +315,43 @@ export function PropertiesPanel({
       {step.kind !== "manual" &&
         step.kind !== "screenshot" &&
         !(step.kind === "assert" && isPageProperty((step.property ?? "visibility") as AssertProperty)) && (
-          <Field id="step-target" label="Target element" error={errorFor(workspace, step, "target")}>
-            {(describedBy, invalid) => (
-              <input
-                id="step-target"
-                type="text"
-                value={targetName}
-                aria-invalid={invalid}
-                aria-describedby={describedBy}
-                onChange={(event) => set({ target: { ...(step.target ?? {}), name: event.target.value } })}
-              />
-            )}
-          </Field>
+          <>
+            <Field id="step-target" label="Target element" error={errorFor(workspace, step, "target")}>
+              {(describedBy, invalid) => (
+                <input
+                  id="step-target"
+                  type="text"
+                  value={targetName}
+                  aria-invalid={invalid}
+                  aria-describedby={describedBy}
+                  onChange={(event) => set({ target: { ...(step.target ?? {}), name: event.target.value } })}
+                />
+              )}
+            </Field>
+            {/* REC-02: a name alone is ambiguous when a page uses it twice — a
+                heading and a button both called "Sign in". Recording captures the
+                role; authoring by hand needs a way to say it. */}
+            <div className="field">
+              <label htmlFor="step-target-role">Target role</label>
+              <select
+                id="step-target-role"
+                value={step.target?.role ?? ""}
+                onChange={(event) => {
+                  const role = event.target.value;
+                  const rest = { ...(step.target ?? {}) };
+                  delete (rest as { role?: string }).role;
+                  set({ target: role === "" ? rest : { ...rest, role } });
+                }}
+              >
+                <option value="">Any element with that name</option>
+                {TARGET_ROLES.map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
         )}
 
       {step.kind === "assert" && (
