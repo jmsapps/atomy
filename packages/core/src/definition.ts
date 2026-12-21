@@ -1,7 +1,10 @@
 import type { Step } from "./case-draft.js";
 import type { DatasetBinding } from "./datasets.js";
+import { validateInstructionBoundaries, type Instruction } from "./instructions.js";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [1, SCHEMA_VERSION];
 
 export interface Reference {
   readonly uuid: string;
@@ -14,6 +17,7 @@ export interface SectionDefinition {
   readonly name: string;
   readonly enabled?: boolean;
   readonly steps: readonly Step[];
+  readonly instructions?: readonly Instruction[];
 }
 
 /** DATA-01: the revision envelope every saved snapshot carries. */
@@ -59,7 +63,7 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
   const errors: ValidationError[] = [];
   const entity = `case ${definition.id}`;
 
-  if (definition.schemaVersion !== SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(definition.schemaVersion)) {
     errors.push({
       entity,
       path: "schemaVersion",
@@ -71,6 +75,7 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
   const sectionIds = new Set<string>();
   const stepIds = new Set<string>();
   const occurrenceIds = new Set<string>();
+  const instructionIds = new Set<string>();
 
   for (const [sectionIndex, section] of definition.sections.entries()) {
     const sectionPath = `sections[${sectionIndex}]`;
@@ -78,6 +83,16 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
       errors.push({ entity, path: sectionPath, field: "id", reason: `duplicate section id ${section.id}` });
     }
     sectionIds.add(section.id);
+
+    errors.push(
+      ...validateInstructionBoundaries(
+        entity,
+        `section ${section.id}`,
+        sectionPath,
+        section,
+        instructionIds,
+      ),
+    );
 
     for (const [stepIndex, step] of section.steps.entries()) {
       const path = `${sectionPath}.steps[${stepIndex}]`;
@@ -145,6 +160,7 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
 
   return errors;
 }
+
 
 function validateFillValue(entity: string, path: string, step: Step): readonly ValidationError[] {
   const value = step.value ?? "";

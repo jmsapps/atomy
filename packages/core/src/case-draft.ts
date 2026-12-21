@@ -1,6 +1,14 @@
 import { validateAssertion, type AssertProperty } from "./assertions.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 import { newUuid, uniqueId } from "./ids.js";
+import { SCHEMA_VERSION } from "./definition.js";
+import {
+  groupOperations,
+  groupOwnership,
+  resolveInstructions,
+  type Instruction,
+  type InstructionGrouping,
+} from "./instructions.js";
 import type { BlockBinding } from "./blocks.js";
 import type { DatasetBinding } from "./datasets.js";
 
@@ -89,9 +97,28 @@ export interface Section {
   readonly id: string;
   readonly name: string;
   readonly steps: readonly Step[];
+  readonly instructions?: readonly Instruction[];
   /** EDIT-01: collapsed is an editor view state; enabled travels with the case. */
   readonly collapsed?: boolean;
   readonly enabled?: boolean;
+}
+
+function regroup(
+  section: Section,
+  steps: readonly Step[],
+  overrides: ReadonlyMap<string, string> = new Map(),
+): Section {
+  if (section.instructions === undefined) return { ...section, steps };
+  const { owners, metadata } = groupOwnership(section);
+  for (const [operationId, instructionId] of overrides) owners.set(operationId, instructionId);
+  return { ...section, steps, instructions: groupOperations(steps, owners, metadata) };
+}
+
+function ownerAt(section: Section, steps: readonly Step[], index: number): string | undefined {
+  const { owners } = groupOwnership(section);
+  const before = steps[index - 1];
+  const after = steps[index + 1];
+  return owners.get(before?.id ?? "") ?? owners.get(after?.id ?? "");
 }
 
 export interface CaseDraft {
@@ -109,7 +136,7 @@ export interface CaseDraft {
 }
 
 export function createDraft(title = "Untitled case"): CaseDraft {
-  const section: Section = { id: "steps", name: "Steps", steps: [] };
+  const section: Section = { id: "steps", name: "Steps", steps: [], instructions: [] };
   return {
     uuid: newUuid(),
     title,
@@ -134,13 +161,20 @@ function takenIds(draft: CaseDraft): ReadonlySet<string> {
   return new Set(allSteps(draft).map((step) => step.id));
 }
 
-function mapSection(draft: CaseDraft, sectionId: string, change: (steps: readonly Step[]) => readonly Step[]): CaseDraft {
+function mapSection(
+  draft: CaseDraft,
+  sectionId: string,
+  change: (steps: readonly Step[]) => readonly Step[],
+  overrides?: (steps: readonly Step[], section: Section) => ReadonlyMap<string, string>,
+): CaseDraft {
   return {
     ...draft,
     dirty: true,
-    sections: draft.sections.map((section) =>
-      section.id === sectionId ? { ...section, steps: change(section.steps) } : section,
-    ),
+    sections: draft.sections.map((section) => {
+      if (section.id !== sectionId) return section;
+      const steps = change(section.steps);
+      return regroup(section, steps, overrides?.(steps, section));
+    }),
   };
 }
 
@@ -176,13 +210,19 @@ export function insertStep(
   sectionId: string,
   step: NewStep,
   index?: number,
+  instructionId?: string,
 ): { draft: CaseDraft; stepId: string } {
   const id = uniqueId(baseIdFor(step), takenIds(draft), "step");
   const created: Step = { id, enabled: true, ...step };
-  const next = mapSection(draft, sectionId, (steps) => {
-    const at = index === undefined ? steps.length : Math.max(0, Math.min(index, steps.length));
-    return [...steps.slice(0, at), created, ...steps.slice(at)];
-  });
+  const next = mapSection(
+    draft,
+    sectionId,
+    (steps) => {
+      const at = index === undefined ? steps.length : Math.max(0, Math.min(index, steps.length));
+      return [...steps.slice(0, at), created, ...steps.slice(at)];
+    },
+    instructionId === undefined ? undefined : () => new Map([[id, instructionId]]),
+  );
   return { draft: { ...next, selectedStepId: id }, stepId: id };
 }
 
@@ -202,7 +242,7 @@ export function updateStep(
   };
 }
 
-/** EDIT-01: moves retain identity. */
+/** EDIT-01: moves retain identity. An operation adopts the instruction it moves into. */
 export function moveStep(draft: CaseDraft, stepId: string, offset: number): CaseDraft {
   return {
     ...draft,
@@ -216,12 +256,13 @@ export function moveStep(draft: CaseDraft, stepId: string, offset: number): Case
       const [moved] = steps.splice(from, 1);
       if (moved === undefined) return section;
       steps.splice(to, 0, moved);
-      return { ...section, steps };
+      const adopted = ownerAt(section, steps, to);
+      return regroup(section, steps, adopted === undefined ? undefined : new Map([[stepId, adopted]]));
     }),
   };
 }
 
-/** EDIT-01: duplicates receive new IDs. */
+/** EDIT-01: duplicates receive new IDs and stay inside the instruction they came from. */
 export function duplicateStep(draft: CaseDraft, stepId: string): { draft: CaseDraft; stepId: string | null } {
   const source = findStep(draft, stepId);
   if (source === undefined) return { draft, stepId: null };
@@ -235,7 +276,9 @@ export function duplicateStep(draft: CaseDraft, stepId: string): { draft: CaseDr
       sections: draft.sections.map((section) => {
         const at = section.steps.findIndex((step) => step.id === stepId);
         if (at === -1) return section;
-        return { ...section, steps: [...section.steps.slice(0, at + 1), copy, ...section.steps.slice(at + 1)] };
+        const steps = [...section.steps.slice(0, at + 1), copy, ...section.steps.slice(at + 1)];
+        const owner = groupOwnership(section).owners.get(stepId);
+        return regroup(section, steps, owner === undefined ? undefined : new Map([[id, owner]]));
       }),
     },
     stepId: id,
@@ -248,15 +291,200 @@ export function removeStep(draft: CaseDraft, stepId: string): CaseDraft {
     ...draft,
     dirty: true,
     selectedStepId: draft.selectedStepId === stepId ? (remaining[0]?.id ?? null) : draft.selectedStepId,
-    sections: draft.sections.map((section) => ({
-      ...section,
-      steps: section.steps.filter((step) => step.id !== stepId),
-    })),
+    sections: draft.sections.map((section) =>
+      regroup(section, section.steps.filter((step) => step.id !== stepId)),
+    ),
   };
 }
 
 export function selectStep(draft: CaseDraft, stepId: string | null): CaseDraft {
   return { ...draft, selectedStepId: stepId };
+}
+
+export interface InstructionDetails {
+  readonly text?: string;
+  readonly expectedResult?: string;
+}
+
+export function groupIntoInstruction(
+  draft: CaseDraft,
+  sectionId: string,
+  operationIds: readonly string[],
+  details: InstructionDetails = {},
+): { draft: CaseDraft; instructionId: string | null } {
+  const section = draft.sections.find((entry) => entry.id === sectionId);
+  if (section === undefined || operationIds.length === 0) return { draft, instructionId: null };
+
+  const positions = operationIds.map((id) => section.steps.findIndex((step) => step.id === id));
+  if (positions.some((position) => position === -1)) return { draft, instructionId: null };
+
+  const ordered = [...positions].sort((left, right) => left - right);
+  const contiguous = ordered.every((position, offset) => position === ordered[0]! + offset);
+  if (!contiguous) return { draft, instructionId: null };
+
+  const existing = resolveInstructions(section);
+  const taken = new Set([
+    ...section.steps.map((step) => step.id),
+    ...existing.map((instruction) => instruction.id),
+  ]);
+  const members = ordered.map((position) => section.steps[position]!);
+  const id = uniqueId(`step-${members[0]!.id}`, taken, "step");
+  const instruction: Instruction = {
+    id,
+    operationIds: members.map((step) => step.id),
+    ...(details.text === undefined
+      ? {}
+      : { text: details.text, textBasis: generatedInstructionText(members) }),
+    ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
+  };
+
+  const base: Section = { ...section, instructions: [...existing, instruction] };
+  const overrides = new Map(instruction.operationIds.map((operationId) => [operationId, id]));
+
+  return {
+    draft: {
+      ...draft,
+      dirty: true,
+      sections: draft.sections.map((entry) =>
+        entry.id === sectionId ? regroup(base, base.steps, overrides) : entry,
+      ),
+    },
+    instructionId: id,
+  };
+}
+
+export function moveInstruction(draft: CaseDraft, instructionId: string, offset: number): CaseDraft {
+  return {
+    ...draft,
+    dirty: true,
+    sections: draft.sections.map((section) => {
+      const instructions = resolveInstructions(section);
+      const from = instructions.findIndex((instruction) => instruction.id === instructionId);
+      if (from === -1) return section;
+
+      const to = Math.max(0, Math.min(from + offset, instructions.length - 1));
+      if (to === from) return section;
+
+      const reordered = [...instructions];
+      const [moved] = reordered.splice(from, 1);
+      if (moved === undefined) return section;
+      reordered.splice(to, 0, moved);
+
+      const byId = new Map(section.steps.map((step) => [step.id, step]));
+      const steps = reordered.flatMap((instruction) =>
+        instruction.operationIds.flatMap((id) => {
+          const step = byId.get(id);
+          return step === undefined ? [] : [step];
+        }),
+      );
+      return { ...section, steps, instructions: reordered };
+    }),
+  };
+}
+
+export function duplicateInstruction(
+  draft: CaseDraft,
+  instructionId: string,
+): { draft: CaseDraft; instructionId: string | null } {
+  const section = draft.sections.find((entry) =>
+    resolveInstructions(entry).some((instruction) => instruction.id === instructionId),
+  );
+  if (section === undefined) return { draft, instructionId: null };
+
+  const source = resolveInstructions(section).find((entry) => entry.id === instructionId)!;
+  const byId = new Map(section.steps.map((step) => [step.id, step]));
+  const operations = source.operationIds.flatMap((id) => {
+    const step = byId.get(id);
+    return step === undefined ? [] : [step];
+  });
+  if (operations.length === 0) return { draft, instructionId: null };
+
+  const taken = new Set(allSteps(draft).map((step) => step.id));
+  const renamed = new Map<string, string>();
+  for (const operation of operations) {
+    const id = uniqueId(operation.id, taken, "step");
+    taken.add(id);
+    renamed.set(operation.id, id);
+  }
+
+  const copies: Step[] = operations.map((operation) => {
+    const id = renamed.get(operation.id)!;
+    return {
+      ...operation,
+      id,
+      ...(operation.after === undefined ? {} : { after: renamed.get(operation.after) ?? operation.after }),
+      ...(operation.occurrenceId === undefined ? {} : { occurrenceId: id }),
+    };
+  });
+
+  const instructions = resolveInstructions(section);
+  const copyId = uniqueId(
+    `step-${copies[0]!.id}`,
+    new Set([...taken, ...instructions.map((entry) => entry.id)]),
+    "step",
+  );
+  const copied: Instruction = { ...source, id: copyId, operationIds: copies.map((step) => step.id) };
+
+  const last = section.steps.findIndex((step) => step.id === source.operationIds.at(-1));
+  const steps = [...section.steps.slice(0, last + 1), ...copies, ...section.steps.slice(last + 1)];
+  const at = instructions.findIndex((entry) => entry.id === instructionId);
+
+  return {
+    draft: {
+      ...draft,
+      dirty: true,
+      selectedStepId: copies[0]!.id,
+      sections: draft.sections.map((entry) =>
+        entry.id === section.id
+          ? {
+              ...entry,
+              steps,
+              instructions: [...instructions.slice(0, at + 1), copied, ...instructions.slice(at + 1)],
+            }
+          : entry,
+      ),
+    },
+    instructionId: copyId,
+  };
+}
+
+export interface InstructionChange {
+  readonly text?: string;
+  readonly expectedResult?: string;
+  readonly enabled?: boolean;
+}
+
+export function updateInstruction(
+  draft: CaseDraft,
+  instructionId: string,
+  change: InstructionChange,
+): CaseDraft {
+  return {
+    ...draft,
+    dirty: true,
+    sections: draft.sections.map((section) => {
+      const instructions = resolveInstructions(section);
+      if (!instructions.some((instruction) => instruction.id === instructionId)) return section;
+      const byId = new Map(section.steps.map((step) => [step.id, step]));
+      return {
+        ...section,
+        instructions: instructions.map((instruction) => {
+          if (instruction.id !== instructionId) return instruction;
+          const operations = instruction.operationIds.flatMap((id) => {
+            const step = byId.get(id);
+            return step === undefined ? [] : [step];
+          });
+          return {
+            ...instruction,
+            ...change,
+            ...(change.text === undefined
+              ? {}
+              : { textBasis: generatedInstructionText(operations) }),
+          };
+        }),
+      };
+    }),
+  };
 }
 
 // ------------------------------------------------------------------- sections
@@ -336,9 +564,10 @@ export function moveStepToSection(
       if (section.id === sectionId) {
         const without = section.steps.filter((entry) => entry.id !== stepId);
         const at = index === undefined ? without.length : Math.max(0, Math.min(index, without.length));
-        return { ...section, steps: [...without.slice(0, at), step, ...without.slice(at)] };
+        const steps = [...without.slice(0, at), step, ...without.slice(at)];
+        return regroup(section, steps);
       }
-      return { ...section, steps: section.steps.filter((entry) => entry.id !== stepId) };
+      return regroup(section, section.steps.filter((entry) => entry.id !== stepId));
     }),
   };
 }
@@ -373,22 +602,28 @@ export function replaceRange(
     (step) => step.after !== undefined && removing.has(step.after) && !removing.has(step.id),
   );
 
-  let next: CaseDraft = {
+  const owner = groupOwnership(section).owners.get(stepIds[0] ?? "");
+  const taken = new Set(allSteps(draft).map((step) => step.id));
+  const created: Step[] = [];
+  for (const replacement of replacements) {
+    const id = uniqueId(baseIdFor(replacement), taken, "step");
+    taken.add(id);
+    created.push({ id, enabled: true, ...replacement });
+  }
+
+  const kept = section.steps.filter((step) => !removing.has(step.id));
+  const steps = [...kept.slice(0, at), ...created, ...kept.slice(at)];
+  const insertedIds = created.map((step) => step.id);
+  const overrides =
+    owner === undefined ? undefined : new Map(insertedIds.map((id) => [id, owner]));
+
+  const next: CaseDraft = {
     ...draft,
     dirty: true,
     sections: draft.sections.map((entry) =>
-      entry.id === section.id
-        ? { ...entry, steps: entry.steps.filter((step) => !removing.has(step.id)) }
-        : entry,
+      entry.id === section.id ? regroup(entry, steps, overrides) : entry,
     ),
   };
-
-  const insertedIds: string[] = [];
-  for (const [offset, replacement] of replacements.entries()) {
-    const result = insertStep(next, section.id, replacement, at + offset);
-    next = result.draft;
-    insertedIds.push(result.stepId);
-  }
 
   return {
     draft: { ...next, selectedStepId: insertedIds[0] ?? null },
@@ -488,6 +723,24 @@ export function instructionFor(step: Step): string {
   return step.description !== undefined && step.description !== "" ? step.description : generatedInstruction(step);
 }
 
+export function generatedInstructionText(operations: readonly Step[]): string {
+  return operations.map(instructionFor).join(" ");
+}
+
+export function instructionText(instruction: Instruction, operations: readonly Step[]): string {
+  const text = instruction.text ?? "";
+  return text === "" ? generatedInstructionText(operations) : text;
+}
+
+export function isInstructionStale(
+  instruction: Instruction,
+  operations: readonly Step[],
+): boolean {
+  if ((instruction.text ?? "") === "") return false;
+  if (instruction.textBasis === undefined) return false;
+  return instruction.textBasis !== generatedInstructionText(operations);
+}
+
 export interface FieldError {
   readonly field: string;
   readonly message: string;
@@ -560,7 +813,7 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
   sections: readonly Section[];
 } {
   return {
-    schemaVersion: 1,
+    schemaVersion: SCHEMA_VERSION,
     kind: "case",
     uuid: identity.uuid,
     id: identity.id,
@@ -575,6 +828,7 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
       id: section.id,
       name: section.name,
       steps: section.steps,
+      instructions: resolveInstructions(section),
     })),
   };
 }
@@ -599,6 +853,7 @@ export function definitionToDraft(definition: {
       id: section.id,
       name: section.name,
       steps: section.steps,
+      instructions: resolveInstructions(section),
     })),
     selectedStepId: definition.sections[0]?.steps[0]?.id ?? null,
     dirty: false,

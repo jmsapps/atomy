@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCommand } from "./protocol.js";
+import { parseCommand, parseStripCommand, STRIP_COMMANDS } from "./protocol.js";
 
 describe("command parsing", () => {
   it("accepts the three supported commands", () => {
@@ -37,5 +37,44 @@ describe("command parsing", () => {
     [{ id: "5", body: { type: "open-target", url: 7 } }],
   ])("rejects %j", (raw) => {
     expect(parseCommand(raw)).toBeNull();
+  });
+});
+
+describe("the in-page recorder strip's command path (ST-2.1)", () => {
+  it("accepts each declared strip command by name alone", () => {
+    for (const type of STRIP_COMMANDS) {
+      expect(parseStripCommand({ type })).toEqual({ type });
+    }
+  });
+
+  it.each([
+    ["set-credentials"],
+    ["fill-fields"],
+    ["save-case"],
+    ["export-report"],
+    ["open-target"],
+    ["evaluate"],
+  ])("refuses %s, which is not the strip's to ask for", (type) => {
+    expect(parseStripCommand({ type })).toBeNull();
+  });
+
+  it("refuses a strip command carrying any payload of its own", () => {
+    expect(parseStripCommand({ type: "save-step", value: "secret" })).toBeNull();
+    expect(parseStripCommand({ type: "start-recording", credential: "qa.password" })).toBeNull();
+    expect(parseStripCommand({ type: "take-screenshot", checkpoint: { id: "x" } })).toBeNull();
+  });
+
+  it.each([[null], [undefined], ["start-recording"], [42], [{}], [{ type: 7 }]])(
+    "refuses %s as a strip command",
+    (raw) => {
+      expect(parseStripCommand(raw)).toBeNull();
+    },
+  );
+
+  it("keeps privileged commands off the strip contract entirely", () => {
+    const privileged = ["set-credentials", "save-case", "fill-fields", "commit-import", "run-case"];
+    for (const type of privileged) {
+      expect(STRIP_COMMANDS as readonly string[]).not.toContain(type);
+    }
   });
 });

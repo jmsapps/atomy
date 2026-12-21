@@ -126,3 +126,128 @@ describe("step proposals", () => {
     expect(stepForEvent(event({ type: "pick" }))).toBeNull();
   });
 });
+
+describe("admitting only what the controller saw (ST-2.1)", () => {
+  const APPROVED = "http://127.0.0.1:5174";
+  const inTheMainFrame = {
+    frameUrl: `${APPROVED}/login`,
+    mainFrame: true,
+    current: true,
+  };
+
+  it("accepts an event whose own account agrees with the controller", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+    expect(admit(state, BASE, inTheMainFrame)).toMatchObject({ ok: true });
+  });
+
+  it("refuses an event from a frame claiming to be somewhere else", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+    const forged = { ...BASE, frameUrl: `${APPROVED}/login` };
+
+    expect(
+      admit(state, forged, {
+        frameUrl: "http://evil.test/frame",
+        mainFrame: false,
+        current: true,
+      }),
+    ).toEqual({ ok: false, reason: "unapproved-origin" });
+  });
+
+  it("refuses a subframe on the approved origin from speaking for the page", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+
+    expect(admit(state, BASE, { ...inTheMainFrame, mainFrame: false })).toEqual({
+      ok: false,
+      reason: "forged-frame",
+    });
+  });
+
+  it("refuses an event from a document the controller has moved on from", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+
+    expect(admit(state, BASE, { ...inTheMainFrame, current: false })).toEqual({
+      ok: false,
+      reason: "stale-document",
+    });
+  });
+
+  it("refuses a page proposal that tries to bind a credential", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+    const proposal = {
+      ...BASE,
+      type: "input-commit" as const,
+      target: { tag: "input", inputType: "password", label: "Password", matchCount: 1 },
+      credential: "qa.password",
+    };
+
+    expect(admit(state, proposal, inTheMainFrame)).toEqual({
+      ok: false,
+      reason: "privileged-field",
+    });
+    expect(parseRecorderEvent(proposal)).toBeNull();
+  });
+
+  it("refuses a page proposal that claims the analyst already confirmed it", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+    const proposal = {
+      ...BASE,
+      type: "input-commit" as const,
+      target: { tag: "input", inputType: "text", label: "Email", matchCount: 1 },
+      value: "planted@example.test",
+      confirmed: true,
+    };
+
+    expect(admit(state, proposal, inTheMainFrame)).toEqual({
+      ok: false,
+      reason: "privileged-field",
+    });
+  });
+
+  it("refuses a page proposal carrying a screenshot checkpoint", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+    const proposal = {
+      ...BASE,
+      type: "screenshot" as const,
+      checkpoint: { id: "shot-1", caption: "planted", masks: [] },
+    };
+
+    expect(admit(state, proposal, inTheMainFrame)).toEqual({
+      ok: false,
+      reason: "privileged-field",
+    });
+  });
+
+  it("captures a value the page typed as unresolved, never as reviewed test data", () => {
+    const typed = parseRecorderEvent({
+      ...BASE,
+      type: "input-commit",
+      target: { tag: "input", inputType: "text", label: "Email", matchCount: 1 },
+      value: "qa@example.test",
+    });
+
+    expect(typed).not.toBeNull();
+    expect(stepForEvent(typed as RecorderEvent)).toMatchObject({
+      action: "fill",
+      value: "qa@example.test",
+      unresolved: true,
+    });
+  });
+
+  it("still deduplicates and orders admitted deliveries", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+
+    expect(admit(state, { ...BASE, sequence: 2 }, inTheMainFrame)).toMatchObject({ ok: true });
+    expect(admit(state, { ...BASE, sequence: 2 }, inTheMainFrame)).toEqual({
+      ok: false,
+      reason: "duplicate",
+    });
+    expect(admit(state, { ...BASE, sequence: 1 }, inTheMainFrame)).toEqual({
+      ok: false,
+      reason: "out-of-order",
+    });
+    expect(admit(state, { ...BASE, sessionId: "other" }, inTheMainFrame)).toEqual({
+      ok: false,
+      reason: "stale-session",
+    });
+  });
+});

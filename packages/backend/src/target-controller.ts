@@ -1,5 +1,12 @@
-import { AtomyError, originApproved, profileForTarget, type TargetProfile, type TargetState } from "@atomy/core";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import {
+  AtomyError,
+  originApproved,
+  profileForTarget,
+  type EventSource,
+  type TargetProfile,
+  type TargetState,
+} from "@atomy/core";
+import { chromium, type Browser, type BrowserContext, type Frame, type Page } from "playwright";
 import { instrumentationSource } from "./instrumentation.js";
 import type { RecorderSession } from "./recorder-session.js";
 
@@ -94,6 +101,7 @@ export class TargetController {
         if (this.#state === "open") this.#publish("closed", "The target window was closed.");
       });
       await this.#page.goto(url, { timeout: this.#navigationTimeoutMs, waitUntil: "domcontentloaded" });
+      await this.#recorder?.mountChrome(this.#page);
       this.#publish("open");
     } catch (cause) {
       await this.#closeWindow();
@@ -121,10 +129,25 @@ export class TargetController {
     recorder.configure(approvedOrigins, startPath.startsWith("//") ? startUrl! : startPath);
     // GUI-04: one init script, installed once per context, guarded inside the page.
     await context.addInitScript(instrumentationSource(recorder.sessionId));
-    // GUI-07: the page reaches the controller through this one narrow binding.
-    await context.exposeBinding("__atomyEmit", (_source, payload: unknown) => {
-      recorder.handleRawEvent(payload);
+    // GUI-07 / CRED-02: the page reaches the controller through these two bindings
+    // and nothing else. What the delivery is allowed to mean is decided from what
+    // Playwright reports about the frame it came from, never from the payload.
+    await context.exposeBinding("__atomyEmit", (source, payload: unknown) => {
+      recorder.handleRawEvent(payload, this.#observed(source));
     });
+    await context.exposeBinding("__atomyCommand", async (source, payload: unknown) => {
+      const page = this.#page;
+      if (page === null) return false;
+      return recorder.handleStripCommand(payload, this.#observed(source), page);
+    });
+  }
+
+  #observed(source: { page: Page; frame: Frame }): EventSource {
+    return {
+      frameUrl: source.frame.url(),
+      mainFrame: source.frame === source.page.mainFrame(),
+      current: source.page === this.#page && !source.page.isClosed(),
+    };
   }
 
   #watchNavigation(page: Page): void {
@@ -134,7 +157,10 @@ export class TargetController {
       if (frame !== page.mainFrame()) return;
       const url = frame.url();
       recorder.noteNavigation(url, url);
-      void recorder.checkOrigin(page, url).then(() => recorder.reattach(page));
+      void recorder
+        .checkOrigin(page, url)
+        .then(() => recorder.reattach(page))
+        .then(() => recorder.mountChrome(page));
     });
   }
 

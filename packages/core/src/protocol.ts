@@ -564,6 +564,40 @@ const SIMPLE_TYPES = new Set([
 
 const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
 
+/**
+ * REC-01 / CRED-02: the only commands the in-page strip may ask for. Every one of
+ * them is a mode change the controller already owns. Nothing here binds a value,
+ * publishes an edit or reaches the vault, so a forged call can at worst ask for a
+ * mode the analyst could have clicked.
+ */
+export const STRIP_COMMANDS = [
+  "start-recording",
+  "stop-recording",
+  "pause-recording",
+  "resume-recording",
+  "take-screenshot",
+  "save-step",
+  "cancel-recording",
+] as const;
+
+export type StripCommandType = (typeof STRIP_COMMANDS)[number];
+
+export interface StripCommand {
+  readonly type: StripCommandType;
+}
+
+/** CRED-02: the strip proposes by name only; it carries no payload of its own. */
+export function parseStripCommand(raw: unknown): StripCommand | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  const type = record["type"];
+  if (typeof type !== "string") return null;
+  if (!(STRIP_COMMANDS as readonly string[]).includes(type)) return null;
+  // Anything beyond the name is an attempt to smuggle a payload through the strip.
+  if (Object.keys(record).length !== 1) return null;
+  return { type: type as StripCommandType };
+}
+
 /** GUI-07: validate event type and payload; never accept anything else from the channel. */
 export function parseCommand(raw: unknown): Command | null {
   if (typeof raw !== "object" || raw === null) return null;

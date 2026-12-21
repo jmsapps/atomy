@@ -114,6 +114,23 @@ const BLOCK_REFERENCE = {
 
 const BINDINGS = { type: "object", additionalProperties: { type: "string" } } as const;
 
+const INSTRUCTIONS = {
+  type: "array",
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "operationIds"],
+    properties: {
+      id: { type: "string", minLength: 1 },
+      text: { type: "string" },
+      textBasis: { type: "string" },
+      expectedResult: { type: "string" },
+      enabled: { type: "boolean" },
+      operationIds: { type: "array", items: { type: "string", minLength: 1 } },
+    },
+  },
+} as const;
+
 export const CASE_SCHEMA = {
   $id: "https://atomy.local/schemas/case-1.json",
   type: "object",
@@ -153,6 +170,7 @@ export const CASE_SCHEMA = {
           id: { type: "string", minLength: 1 },
           name: { type: "string" },
           enabled: { type: "boolean" },
+          instructions: INSTRUCTIONS,
           steps: {
             type: "array",
             items: {
@@ -223,6 +241,7 @@ export const BLOCK_SCHEMA = {
         },
       },
     },
+    instructions: INSTRUCTIONS,
     steps: CASE_SCHEMA.properties.sections.items.properties.steps,
   },
 } as const;

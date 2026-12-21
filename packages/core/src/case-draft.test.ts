@@ -22,8 +22,17 @@ import {
   removeStep,
   updateStep,
   validateStep,
+  duplicateInstruction,
+  generatedInstructionText,
+  groupIntoInstruction,
+  instructionText,
+  isInstructionStale,
+  moveInstruction,
+  updateInstruction,
   type CaseDraft,
 } from "./case-draft.js";
+import { resolveInstructions } from "./instructions.js";
+import { SCHEMA_VERSION, validateDefinition } from "./definition.js";
 
 function withThreeSteps(): CaseDraft {
   let draft = createDraft("Login");
@@ -475,5 +484,217 @@ describe("business metadata survives editing (LIB-04)", () => {
     });
     expect(blank.reqId).toBeUndefined();
     expect(blank.description).toBeUndefined();
+  });
+});
+
+describe("instruction boundaries", () => {
+  function recordedStep(): { draft: CaseDraft; ids: readonly string[] } {
+    let draft = createDraft("Sign in");
+    const goto = insertStep(draft, "steps", { kind: "action", action: "goto", value: "/login" });
+    draft = goto.draft;
+    const check = insertStep(draft, "steps", {
+      kind: "assert",
+      target: { role: "heading", name: "Dashboard" },
+      property: "visibility",
+      operator: "visible",
+    });
+    draft = check.draft;
+    const shot = insertStep(draft, "steps", { kind: "screenshot", caption: "Dashboard" });
+    draft = updateStep(shot.draft, shot.stepId, { after: check.stepId });
+    return { draft, ids: [goto.stepId, check.stepId, shot.stepId] };
+  }
+
+  const identity = {
+    uuid: "11111111-1111-4111-8111-111111111111",
+    id: "TC-001",
+    revisionId: "22222222-2222-4222-8222-222222222222",
+  };
+
+  it("reads a section written without instructions as one instruction per operation", () => {
+    const { draft, ids } = recordedStep();
+    const section = { ...draft.sections[0]!, instructions: undefined };
+    const resolved = resolveInstructions(section);
+
+    expect(resolved).toHaveLength(3);
+    expect(resolved.map((instruction) => instruction.operationIds)).toEqual(ids.map((id) => [id]));
+    expect(resolved.every((instruction) => !ids.includes(instruction.id))).toBe(true);
+  });
+
+  it("round-trips a navigation, a check and a checkpoint as one instruction", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", ids, {
+      text: "Sign in with an administrator account.",
+      expectedResult: "The heading reads “Dashboard”.",
+    });
+    expect(grouped.instructionId).not.toBeNull();
+
+    const definition = draftToDefinition(grouped.draft, identity);
+    expect(definition.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(validateDefinition(definition as never)).toEqual([]);
+
+    const reopened = definitionToDraft(definition);
+    const instructions = resolveInstructions(reopened.sections[0]!);
+
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]!.id).toBe(grouped.instructionId);
+    expect(instructions[0]!.operationIds).toEqual(ids);
+    expect(instructions[0]!.text).toBe("Sign in with an administrator account.");
+    expect(instructions[0]!.expectedResult).toBe("The heading reads “Dashboard”.");
+    expect(allSteps(reopened)).toEqual(allSteps(grouped.draft));
+  });
+
+  it("keeps an executable expectation separate from the wording an analyst edits", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", ids, { text: "Sign in." });
+    const before = allSteps(grouped.draft);
+
+    const edited = updateInstruction(grouped.draft, grouped.instructionId!, {
+      text: "Sign in as an administrator.",
+      expectedResult: "The dashboard opens.",
+    });
+    const instruction = resolveInstructions(edited.sections[0]!)[0]!;
+
+    expect(allSteps(edited)).toEqual(before);
+    expect(instructionText(instruction, before)).toBe("Sign in as an administrator.");
+    expect(isInstructionStale(instruction, allSteps(edited))).toBe(false);
+
+    const moved = updateStep(edited, ids[1]!, { target: { role: "heading", name: "Reports" } });
+    expect(isInstructionStale(instruction, allSteps(moved))).toBe(true);
+  });
+
+  it("falls back to the generated wording until an analyst writes one", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", ids);
+    const instruction = resolveInstructions(grouped.draft.sections[0]!)[0]!;
+    const operations = allSteps(grouped.draft);
+
+    expect(instruction.text).toBeUndefined();
+    expect(instructionText(instruction, operations)).toBe(generatedInstructionText(operations));
+    expect(isInstructionStale(instruction, operations)).toBe(false);
+  });
+
+  it("refuses to group operations that are not next to each other", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", [ids[0]!, ids[2]!]);
+
+    expect(grouped.instructionId).toBeNull();
+    expect(grouped.draft).toBe(draft);
+  });
+
+  it("moves a whole instruction without changing any operation identity", () => {
+    const { draft, ids } = recordedStep();
+    const first = groupIntoInstruction(draft, "steps", [ids[0]!]);
+    const rest = groupIntoInstruction(first.draft, "steps", [ids[1]!, ids[2]!]);
+
+    const moved = moveInstruction(rest.draft, rest.instructionId!, -1);
+    const instructions = resolveInstructions(moved.sections[0]!);
+
+    expect(instructions.map((instruction) => instruction.id)).toEqual([
+      rest.instructionId,
+      first.instructionId,
+    ]);
+    expect(allSteps(moved).map((step) => step.id)).toEqual([ids[1], ids[2], ids[0]]);
+    expect(new Set(allSteps(moved).map((step) => step.id))).toEqual(new Set(ids));
+  });
+
+  it("moves an operation into the instruction it lands in", () => {
+    const { draft, ids } = recordedStep();
+    const first = groupIntoInstruction(draft, "steps", [ids[0]!]);
+    const rest = groupIntoInstruction(first.draft, "steps", [ids[1]!, ids[2]!]);
+
+    const moved = moveStep(rest.draft, ids[0]!, 1);
+    const instructions = resolveInstructions(moved.sections[0]!);
+
+    expect(allSteps(moved).map((step) => step.id)).toEqual([ids[1], ids[0], ids[2]]);
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]!.id).toBe(rest.instructionId);
+    expect(instructions[0]!.operationIds).toEqual([ids[1], ids[0], ids[2]]);
+  });
+
+  it("gives a duplicated instruction fresh operation ids and relinks its evidence", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", ids, { text: "Sign in." });
+
+    const copied = duplicateInstruction(grouped.draft, grouped.instructionId!);
+    const instructions = resolveInstructions(copied.draft.sections[0]!);
+
+    expect(instructions).toHaveLength(2);
+    expect(instructions[1]!.id).toBe(copied.instructionId);
+    expect(instructions[1]!.text).toBe("Sign in.");
+
+    const copies = instructions[1]!.operationIds;
+    expect(copies.some((id) => ids.includes(id))).toBe(false);
+    expect(allSteps(copied.draft).map((step) => step.id)).toEqual([...ids, ...copies]);
+
+    const copiedShot = findStep(copied.draft, copies[2]!)!;
+    expect(copiedShot.after).toBe(copies[1]);
+    expect(findStep(copied.draft, ids[2]!)!.after).toBe(ids[1]);
+
+    const definition = draftToDefinition(copied.draft, identity);
+    expect(validateDefinition(definition as never)).toEqual([]);
+  });
+
+  it("keeps a replacement inside the instruction it replaced part of", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", ids, { text: "Sign in." });
+
+    const replaced = replaceRange(grouped.draft, [ids[0]!], [
+      { kind: "action", action: "goto", value: "/sign-in" },
+    ]);
+    const instructions = resolveInstructions(replaced.draft.sections[0]!);
+
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]!.id).toBe(grouped.instructionId);
+    expect(instructions[0]!.text).toBe("Sign in.");
+    expect(instructions[0]!.operationIds).toEqual([replaced.insertedIds[0], ids[1], ids[2]]);
+  });
+
+  it("drops an instruction when its last operation is removed", () => {
+    const { draft, ids } = recordedStep();
+    const first = groupIntoInstruction(draft, "steps", [ids[0]!]);
+    const rest = groupIntoInstruction(first.draft, "steps", [ids[1]!, ids[2]!]);
+
+    const removed = removeStep(rest.draft, ids[0]!);
+    const instructions = resolveInstructions(removed.sections[0]!);
+
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]!.id).toBe(rest.instructionId);
+    expect(validateDefinition(draftToDefinition(removed, identity) as never)).toEqual([]);
+  });
+
+  it("reports an instruction naming an operation the section does not run", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", ids, { text: "Sign in." });
+    const definition = draftToDefinition(grouped.draft, identity);
+    const broken = {
+      ...definition,
+      sections: [
+        {
+          ...definition.sections[0]!,
+          instructions: [
+            { ...resolveInstructions(definition.sections[0]!)[0]!, operationIds: ["gone"] },
+          ],
+        },
+      ],
+    };
+
+    const errors = validateDefinition(broken as never);
+    expect(errors.map((error) => error.path)).toEqual(["sections[0].instructions[0]"]);
+    expect(errors[0]?.field).toBe("operationIds");
+    expect(errors[0]?.reason).toContain("no operation gone");
+  });
+
+  it("reads an operation no instruction groups as its own instruction", () => {
+    const { draft, ids } = recordedStep();
+    const grouped = groupIntoInstruction(draft, "steps", [ids[0]!, ids[1]!], { text: "Sign in." });
+    const partial = {
+      ...grouped.draft.sections[0]!,
+      instructions: resolveInstructions(grouped.draft.sections[0]!).slice(0, 1),
+    };
+
+    expect(resolveInstructions(partial).map((instruction) => instruction.operationIds)).toEqual([
+      [ids[0], ids[1]],
+      [ids[2]],
+    ]);
   });
 });

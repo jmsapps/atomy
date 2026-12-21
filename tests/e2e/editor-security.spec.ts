@@ -125,6 +125,104 @@ test.describe("editor service security", () => {
     expect(editor.port).toBe(taken);
   });
 
+  test("the target bridge refuses a synthetic proposal to bind, confirm or capture (ST-2.1)", async ({
+    page,
+  }) => {
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    await page.getByRole("button", { name: "Open target" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+
+    const target = editor.controller.page!;
+    await editor.recorder.start(target);
+    expect(editor.recorder.mode).toBe("recording");
+
+    const before = editor.recorder.steps().length;
+
+    // The page hosts the instrumentation, so it can read the session id. Authority
+    // has to come from somewhere the page cannot reach (CRED-02).
+    const sessionId = await target.evaluate(() => (window as never)["__atomySession"]);
+    expect(sessionId).toBe(editor.recorder.sessionId);
+
+    await target.evaluate(
+      async ([session, origin]) => {
+        const emit = (window as never)["__atomyEmit"] as (payload: unknown) => unknown;
+        const base = { sessionId: session, documentId: "forged", frameUrl: `${origin}/login` };
+        await emit({
+          ...base,
+          sequence: 900,
+          type: "input-commit",
+          target: { tag: "input", inputType: "password", label: "Password", matchCount: 1 },
+          credential: "qa.password",
+        });
+        await emit({
+          ...base,
+          sequence: 901,
+          type: "input-commit",
+          target: { tag: "input", inputType: "text", label: "Email", matchCount: 1 },
+          value: "planted@example.test",
+          confirmed: true,
+        });
+        await emit({
+          ...base,
+          sequence: 902,
+          type: "screenshot",
+          checkpoint: { id: "planted", caption: "planted", masks: [] },
+        });
+      },
+      [sessionId, VITE_URL] as const,
+    );
+
+    const steps = editor.recorder.steps();
+    expect(steps).toHaveLength(before);
+    expect(JSON.stringify(steps)).not.toContain("planted");
+    expect(JSON.stringify(steps)).not.toContain("{credential:");
+    expect(editor.recorder.snapshot().rejected).toContain("privileged-field");
+
+    await editor.recorder.cancel(target);
+  });
+
+  test("the target bridge refuses a strip command that is not the strip's to ask for (ST-2.1)", async ({
+    page,
+  }) => {
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    await page.getByRole("button", { name: "Open target" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+
+    const target = editor.controller.page!;
+    expect(editor.recorder.mode).toBe("idle");
+
+    const refused = await target.evaluate(async () => {
+      const command = (window as never)["__atomyCommand"] as (payload: unknown) => Promise<boolean>;
+      return {
+        credentials: await command({ type: "set-credentials", username: "qa", password: "p" }),
+        save: await command({ type: "save-case" }),
+        smuggled: await command({ type: "start-recording", credential: "qa.password" }),
+        nonsense: await command("start-recording"),
+      };
+    });
+
+    expect(refused).toEqual({
+      credentials: false,
+      save: false,
+      smuggled: false,
+      nonsense: false,
+    });
+    expect(editor.recorder.mode).toBe("idle");
+    expect(editor.recorder.hasCredentials).toBe(false);
+
+    // A declared mode change from the approved main frame is the one thing it can do.
+    const accepted = await target.evaluate(async () => {
+      const command = (window as never)["__atomyCommand"] as (payload: unknown) => Promise<boolean>;
+      return command({ type: "start-recording" });
+    });
+    expect(accepted).toBe(true);
+    expect(editor.recorder.mode).toBe("recording");
+
+    await editor.recorder.cancel(target);
+  });
+
   test("the application under test cannot command the editor or see its token", async ({ page }) => {
     await page.goto(editor.url);
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);

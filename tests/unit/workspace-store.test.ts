@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
 import { DuplicateTcidError, StaleWriteError, WorkspaceStore } from "@atomy/backend";
 import { newUuid, type BlockDefinition, type CaseDefinition } from "@atomy/core";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+  DatabaseSync: new (path: string) => { exec(sql: string): void; close(): void };
+};
 
 let root: string;
 let store: WorkspaceStore;
@@ -688,5 +693,200 @@ describe("a usage graph that follows nesting (ST-14.2)", () => {
     expect(store.blockUsage(workspace, outer)[0]?.occurrences[0]?.direct).toBe(true);
     // Nothing can be said about the nested block, and nothing is invented.
     expect(store.blockUsage(workspace, inner)).toEqual([]);
+  });
+});
+
+describe("portable revision history from the first save (ST-1.2)", () => {
+  it("reopens v1 with zero parents and records each later base", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+    const second = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Renamed"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+
+    const history = store.history(uuid);
+    expect(history.map((row) => row.number)).toEqual([1, 2]);
+    expect(history[0]?.parents).toEqual([]);
+    expect(history[0]?.baseRevisionId).toBeNull();
+    expect(history[1]?.parents).toEqual([first.revisionId]);
+    expect(history[1]?.baseRevisionId).toBe(first.revisionId);
+    expect(history[1]?.revisionId).toBe(second.revisionId);
+  });
+
+  it("starts a duplicate as its own root rather than a child of its source", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const origin = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+    const copy = store.duplicateCase(uuid, "LOGIN-002", "Copy");
+
+    const history = store.history(copy);
+    expect(history).toHaveLength(1);
+    expect(history[0]?.parents).toEqual([]);
+    expect(history[0]?.revisionId).not.toBe(origin.revisionId);
+  });
+
+  it("records the snapshot a restore copied from, under the active revision as parent", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+    const second = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Renamed"), {
+      expectedActiveRevisionId: first.revisionId,
+    });
+    const restored = store.restoreRevision(uuid, first.revisionId);
+
+    expect(restored.parents).toEqual([second.revisionId]);
+    expect(restored.restoredFrom).toBe(first.revisionId);
+    expect(store.history(uuid)).toHaveLength(3);
+  });
+
+  it("keeps both sides of a combination as ordered parents", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const mine = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+    const incoming = newUuid();
+
+    const combined = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Combined"), {
+      expectedActiveRevisionId: mine.revisionId,
+      parents: [mine.revisionId, incoming],
+    });
+
+    expect(combined.parents).toEqual([mine.revisionId, incoming]);
+    expect(combined.baseRevisionId).toBe(mine.revisionId);
+  });
+
+  it("publishes once when an acknowledged save is retried under the same identity", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const definition = definitionFor(uuid, "LOGIN-001");
+
+    const saved = store.saveSnapshot(uuid, definition, {
+      expectedActiveRevisionId: null,
+      requestId: "save-1",
+    });
+    const retried = store.saveSnapshot(uuid, definition, {
+      expectedActiveRevisionId: null,
+      requestId: "save-1",
+    });
+
+    expect(retried.revisionId).toBe(saved.revisionId);
+    expect(retried.number).toBe(1);
+    expect(retried.parents).toEqual([]);
+    expect(store.history(uuid)).toHaveLength(1);
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(saved.revisionId);
+  });
+
+  it("treats a different save identity on the same base as a separate publication", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+      requestId: "save-1",
+    });
+    const second = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Renamed"), {
+      expectedActiveRevisionId: first.revisionId,
+      requestId: "save-2",
+    });
+
+    expect(second.revisionId).not.toBe(first.revisionId);
+    expect(store.history(uuid)).toHaveLength(2);
+  });
+
+  it("lets one of two edits on the same base win and keeps the loser's draft", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const base = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"), {
+      expectedActiveRevisionId: null,
+    });
+
+    const winner = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Winner"), {
+      expectedActiveRevisionId: base.revisionId,
+    });
+
+    const losing = JSON.stringify(definitionFor(uuid, "LOGIN-001", "Loser"));
+    store.saveDraft(uuid, losing, base.revisionId);
+    expect(() =>
+      store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Loser"), {
+        expectedActiveRevisionId: base.revisionId,
+      }),
+    ).toThrow(StaleWriteError);
+
+    const history = store.history(uuid);
+    expect(history).toHaveLength(2);
+    expect(history.filter((row) => row.active)).toHaveLength(1);
+    expect(history[1]?.revisionId).toBe(winner.revisionId);
+    expect(history[1]?.parents).toEqual([base.revisionId]);
+
+    const draft = store.readDraft(uuid);
+    expect(draft?.payload).toBe(losing);
+    expect(draft?.baseRevisionId).toBe(base.revisionId);
+    expect(store.readActive(uuid)?.name).toBe("Winner");
+  });
+
+  it("keeps an imported revision's unknown ancestry distinct from an empty root", () => {
+    const other = store.createWorkspace("Second").id;
+    const incoming = definitionFor(newUuid(), "LOGIN-009", "From a teammate");
+    expect(store.importCase(other, incoming, null)).toBe("added");
+
+    const imported = store.history(incoming.uuid);
+    expect(imported).toHaveLength(1);
+    expect(imported[0]?.parents).toBeNull();
+
+    const mine = store.createCase(workspace, "LOGIN-001", "Mine");
+    store.saveSnapshot(mine, definitionFor(mine, "LOGIN-001"), { expectedActiveRevisionId: null });
+    expect(store.history(mine)[0]?.parents).toEqual([]);
+  });
+
+  it("records an actual base for the first edit of a snapshot with unknown ancestry", () => {
+    const incoming = definitionFor(newUuid(), "LOGIN-009", "From a teammate");
+    store.importCase(workspace, incoming, null);
+
+    const edited = store.saveSnapshot(
+      incoming.uuid,
+      { ...incoming, name: "Edited here" },
+      { expectedActiveRevisionId: incoming.revisionId },
+    );
+
+    expect(edited.parents).toEqual([incoming.revisionId]);
+    expect(edited.baseRevisionId).toBe(incoming.revisionId);
+    expect(store.history(incoming.uuid)[0]?.parents).toBeNull();
+  });
+
+  it("reads a store written before parent links as unknown ancestry, not as a root", () => {
+    const legacy = join(root, "legacy.sqlite");
+    const db = new DatabaseSync(legacy);
+    db.exec(`
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE cases (
+        uuid TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'case',
+        tcid TEXT NOT NULL, name TEXT NOT NULL, suite TEXT, tags TEXT NOT NULL DEFAULT '',
+        archived INTEGER NOT NULL DEFAULT 0, source_snapshot TEXT, active_revision_id TEXT,
+        created_at TEXT NOT NULL, UNIQUE (workspace_id, tcid));
+      CREATE TABLE revisions (
+        revision_id TEXT PRIMARY KEY, case_uuid TEXT NOT NULL, number INTEGER NOT NULL,
+        definition TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, UNIQUE (case_uuid, number));
+      INSERT INTO workspaces VALUES ('ws', 'Legacy', '2026-01-01');
+      INSERT INTO cases (uuid, workspace_id, tcid, name, active_revision_id, created_at)
+        VALUES ('case-1', 'ws', 'LOGIN-001', 'Successful login', 'rev-1', '2026-01-01');
+      INSERT INTO revisions (revision_id, case_uuid, number, definition, created_at)
+        VALUES ('rev-1', 'case-1', 1, '{"kind":"case"}', '2026-01-01');
+    `);
+    db.close();
+
+    const upgraded = new WorkspaceStore(legacy);
+    try {
+      const history = upgraded.history("case-1");
+      expect(history).toHaveLength(1);
+      expect(history[0]?.parents).toBeNull();
+      expect(history[0]?.baseRevisionId).toBeNull();
+      expect(history[0]?.active).toBe(true);
+    } finally {
+      upgraded.close();
+    }
   });
 });

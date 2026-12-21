@@ -281,15 +281,34 @@ describe("a controlled schema migration", () => {
     expect(digest(bytes)).toBe(before);
   });
 
-  it("refuses the same package when no migration is registered", async () => {
+  it("refuses the retired shape when no migration is registered to read it", async () => {
     const { bytes } = await olderPackage();
     const staged = await stageMigration(bytes, []);
 
     expect(staged.summary.ok).toBe(false);
     expect(staged.migrated).toBeNull();
-    expect(staged.summary.problems.join(" ")).toContain(`has no migration to ${SCHEMA_VERSION}`);
+    // Schema 1 is read natively, so nothing rewrites this payload. What refuses it
+    // is its own content: the retired field is named rather than dropped.
+    expect(staged.summary.steps).toEqual([]);
+    expect(staged.summary.problems.join(" ")).toContain("BLK-LOGIN is not valid:");
+    expect(staged.summary.problems.join(" ")).toContain("actions");
     expect(cancelMigration(staged).bytes.equals(bytes)).toBe(true);
     expect(() => confirmMigration(staged)).toThrow(MigrationRefused);
+  });
+
+  it("reads a schema the build understands without rewriting its revision identity", async () => {
+    const pinned = block();
+    const definition = caseUsing(pinned);
+    const bytes = await graphPackageOf(pinned, definition);
+    const staged = await stageMigration(bytes, []);
+
+    expect(staged.summary.problems).toEqual([]);
+    expect(staged.summary.steps).toEqual([]);
+    expect(staged.summary.regeneratedPins).toEqual([]);
+    expect(staged.summary.entities.map((entry) => entry.revisionId)).toEqual([
+      pinned.revisionId,
+      definition.revisionId,
+    ]);
   });
 
   it("reports an unknown field a migration failed to account for, rather than dropping it", async () => {

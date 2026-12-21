@@ -231,6 +231,8 @@ export async function captureViewport(page: Page, options: CaptureOptions): Prom
 
   // GUI-05: suspend highlighting before measuring or capturing.
   await page.evaluate(() => window.__atomySetMode?.("idle")).catch(() => undefined);
+  // REC-01: no Atomy pixel reaches a piece of evidence.
+  await page.evaluate(() => window.__atomyChromeVisible?.(false)).catch(() => undefined);
   await waitForStableLayout(page, Math.min(budget, 3000));
 
   const before = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
@@ -266,6 +268,7 @@ export async function captureViewport(page: Page, options: CaptureOptions): Prom
         for (const node of document.querySelectorAll("[data-atomy-mask]")) {
           node.removeAttribute("data-atomy-mask");
         }
+        window.__atomyChromeVisible?.(true);
       })
       .catch(() => undefined);
   }

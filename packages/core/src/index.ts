@@ -2,6 +2,7 @@ export * from "./ids.js";
 export * from "./failures.js";
 export * from "./targets.js";
 export * from "./protocol.js";
+export * from "./instructions.js";
 export * from "./case-draft.js";
 export * from "./run-results.js";
 export * from "./recorder.js";

@@ -4,6 +4,7 @@ import {
   APP_VERSION,
   PACKAGE_FORMAT,
   SCHEMA_VERSION,
+  SUPPORTED_SCHEMA_VERSIONS,
   checkVersions,
   newUuid,
   type EntityDefinition,
@@ -192,12 +193,17 @@ function revalidate(kind: EntityKind, definition: EntityDefinition): string | nu
   }
 }
 
+/**
+ * §8.2: an older schema this build reads natively needs no step at all. Its content
+ * is left exactly as it arrived, keeping its revision identity, and it moves to the
+ * current schema when the analyst next edits and publishes it.
+ */
 function pathTo(schemaVersion: number, migrations: readonly SchemaMigration[]): SchemaMigration[] | null {
   const path: SchemaMigration[] = [];
   let at = schemaVersion;
   while (at < SCHEMA_VERSION) {
     const next = migrations.find((migration) => migration.from === at);
-    if (next === undefined) return null;
+    if (next === undefined) return SUPPORTED_SCHEMA_VERSIONS.includes(at) ? path : null;
     path.push(next);
     at = next.to;
   }
@@ -332,7 +338,11 @@ export async function stageMigration(
       definition = parsePayload(entry.kind, stringify(raw));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      problems.push(`${describeRaw(entry.raw)} is not valid after migration: ${message}`);
+      problems.push(
+        path.length > 0
+          ? `${describeRaw(entry.raw)} is not valid after migration: ${message}`
+          : `${describeRaw(entry.raw)} is not valid: ${message}`,
+      );
       continue;
     }
 

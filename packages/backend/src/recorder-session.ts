@@ -3,8 +3,10 @@ import {
   createAdmissionState,
   forgetDocument,
   newUuid,
+  parseStripCommand,
   reduceEvents,
   type AdmissionState,
+  type EventSource,
   type RecorderEvent,
   type ReducedStep,
   type RejectionReason,
@@ -315,6 +317,23 @@ export class RecorderSession {
    * a fresh instrumentation instance that starts idle, so the current mode has to
    * be reapplied against the new DOM.
    */
+  /** REC-01: the strip belongs on an approved page, and only on the main frame. */
+  async mountChrome(page: Page): Promise<void> {
+    const url = page.url();
+    let origin: string;
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      return;
+    }
+    const approved = this.#approvedOrigins.includes(origin);
+    await page
+      .mainFrame()
+      .evaluate((visible) => window.__atomyMountChrome?.(visible), approved)
+      .catch(() => undefined);
+    if (approved) await this.#applyMode(page).catch(() => undefined);
+  }
+
   async reattach(page: Page): Promise<void> {
     await this.#applyMode(page);
   }
@@ -340,8 +359,52 @@ export class RecorderSession {
 
   // ------------------------------------------------------------------ events
 
-  handleRawEvent(raw: unknown): void {
-    const result = admit(this.#admission, raw);
+  /**
+   * CRED-02: a strip command is accepted on its name alone, from the approved main
+   * frame of the page the controller currently owns. The page never holds a token:
+   * the authority is where the call physically came from, which only the controller
+   * can attest. Anything that binds a value or publishes an edit stays on the
+   * manager's authenticated channel and is not reachable from here.
+   */
+  async handleStripCommand(raw: unknown, source: EventSource, page: Page): Promise<boolean> {
+    if (!source.current || !source.mainFrame) return false;
+    const origin = (() => {
+      try {
+        return new URL(source.frameUrl).origin;
+      } catch {
+        return null;
+      }
+    })();
+    if (origin === null || !this.#approvedOrigins.includes(origin)) return false;
+
+    const command = parseStripCommand(raw);
+    if (command === null) return false;
+
+    switch (command.type) {
+      case "start-recording":
+        await this.start(page);
+        return true;
+      case "stop-recording":
+      case "save-step":
+        await this.finish(page);
+        return true;
+      case "pause-recording":
+        await this.pause(page, "Capture paused from the recorder controls.");
+        return true;
+      case "resume-recording":
+        await this.resume(page);
+        return true;
+      case "take-screenshot":
+        await this.captureCheckpoint(page, { caption: "the current view" });
+        return true;
+      case "cancel-recording":
+        await this.cancel(page);
+        return true;
+    }
+  }
+
+  handleRawEvent(raw: unknown, source?: EventSource): void {
+    const result = admit(this.#admission, raw, source);
     if (!result.ok) {
       this.#rejected.push(result.reason);
       this.#publish();
@@ -678,5 +741,16 @@ declare global {
     __atomyControllerFill?: (active: boolean) => boolean;
     __atomyControllerFilled?: (selector: string) => void;
     __atomyEmit?: (payload: unknown) => void;
+    __atomyCommand?: (payload: unknown) => Promise<boolean>;
+    __atomyMountChrome?: (visible?: boolean) => boolean;
+    __atomyChromeVisible?: (visible: boolean) => boolean;
+    __atomyChromeState?: () => {
+      mounted: boolean;
+      hosts: number;
+      dock: string;
+      expanded: boolean;
+      mode: string;
+      reachable: boolean;
+    };
   }
 }

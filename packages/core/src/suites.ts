@@ -1,7 +1,7 @@
 import type { BlockResolver } from "./blocks.js";
 import { selectedRows, type DatasetDefinition } from "./datasets.js";
 import type { CaseDefinition, ValidationError } from "./definition.js";
-import { SCHEMA_VERSION } from "./definition.js";
+import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 import { freezePlan, type RunPlan, type RunRange } from "./run-plan.js";
 
 /** RUN-01: one entry pins the exact case revision the suite runs. */
@@ -35,7 +35,7 @@ export function validateSuite(suite: SuiteDefinition): readonly ValidationError[
   const errors: ValidationError[] = [];
   const entity = `suite ${suite.id}`;
 
-  if (suite.schemaVersion !== SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(suite.schemaVersion)) {
     errors.push({
       entity,
       path: "schemaVersion",

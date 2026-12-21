@@ -64,7 +64,20 @@ export type RejectionReason =
   | "stale-document"
   | "duplicate"
   | "out-of-order"
-  | "unapproved-origin";
+  | "unapproved-origin"
+  | "forged-frame"
+  | "privileged-field";
+
+/**
+ * CRED-02: what the controller observed about the delivery itself. These facts come
+ * from Playwright, never from the payload, so a page cannot describe itself.
+ */
+export interface EventSource {
+  readonly frameUrl: string;
+  readonly mainFrame: boolean;
+  /** False once the controller has moved on from the page that sent this. */
+  readonly current: boolean;
+}
 
 export interface Accepted {
   readonly ok: true;
@@ -117,6 +130,17 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
   const sensitive = record["sensitive"] === true;
   const value = record["value"];
 
+  // CRED-02: a binding, a confirmation and a checkpoint are the controller's to
+  // record. A page claiming any of them is proposing a privileged edit, not an
+  // interaction, so the whole delivery is refused rather than quietly stripped.
+  if (
+    record["credential"] !== undefined ||
+    record["confirmed"] !== undefined ||
+    record["checkpoint"] !== undefined
+  ) {
+    return null;
+  }
+
   const event: RecorderEvent = {
     sessionId,
     documentId,
@@ -130,13 +154,6 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     ...(typeof record["key"] === "string" ? { key: record["key"] } : {}),
     ...(typeof record["url"] === "string" ? { url: record["url"] } : {}),
     ...(sensitive ? { sensitive: true } : {}),
-    ...(record["confirmed"] === true ? { confirmed: true } : {}),
-    ...(typeof record["checkpoint"] === "object" && record["checkpoint"] !== null
-      ? { checkpoint: record["checkpoint"] as ScreenshotCheckpoint }
-      : {}),
-    ...(record["credential"] === "qa.username" || record["credential"] === "qa.password"
-      ? { credential: record["credential"] }
-      : {}),
     ...(record["navigationKind"] === "initial" ||
     record["navigationKind"] === "caused" ||
     record["navigationKind"] === "deliberate"
@@ -160,19 +177,42 @@ export function createAdmissionState(
   return { sessionId, approvedOrigins, seen: new Map() };
 }
 
-/** GUI-07: deduplicate on reconnect, and reject stale or unapproved deliveries. */
-export function admit(state: AdmissionState, raw: unknown): Admission {
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GUI-07 / CRED-02: deduplicate on reconnect and reject stale or unapproved
+ * deliveries. When the controller supplies what it actually observed, that is what
+ * decides: the payload's own account of its frame has to agree with it.
+ */
+export function admit(state: AdmissionState, raw: unknown, source?: EventSource): Admission {
+  const privileged =
+    typeof raw === "object" &&
+    raw !== null &&
+    ((raw as Record<string, unknown>)["credential"] !== undefined ||
+      (raw as Record<string, unknown>)["confirmed"] !== undefined ||
+      (raw as Record<string, unknown>)["checkpoint"] !== undefined);
+
   const event = parseRecorderEvent(raw);
-  if (event === null) return { ok: false, reason: "malformed" };
+  if (event === null) return { ok: false, reason: privileged ? "privileged-field" : "malformed" };
   if (event.sessionId !== state.sessionId) return { ok: false, reason: "stale-session" };
 
-  let origin: string;
-  try {
-    origin = new URL(event.frameUrl).origin;
-  } catch {
-    return { ok: false, reason: "malformed" };
-  }
+  if (source !== undefined && !source.current) return { ok: false, reason: "stale-document" };
+
+  const claimed = originOf(event.frameUrl);
+  if (claimed === null) return { ok: false, reason: "malformed" };
+
+  const origin = source === undefined ? claimed : originOf(source.frameUrl);
+  if (origin === null) return { ok: false, reason: "malformed" };
   if (!state.approvedOrigins.includes(origin)) return { ok: false, reason: "unapproved-origin" };
+  if (source !== undefined && (claimed !== origin || !source.mainFrame)) {
+    return { ok: false, reason: "forged-frame" };
+  }
 
   const highest = state.seen.get(event.documentId);
   if (highest !== undefined && event.sequence <= highest) {

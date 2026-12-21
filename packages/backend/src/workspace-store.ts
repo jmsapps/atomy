@@ -90,6 +90,13 @@ export interface RevisionRow {
   readonly note: string | null;
   readonly createdAt: string;
   readonly active: boolean;
+  /**
+   * PROJ-04: the revisions this snapshot was published from, in order. An empty list
+   * is a new entity's root; null is ancestry this workspace has never been told.
+   */
+  readonly parents: readonly string[] | null;
+  readonly baseRevisionId: string | null;
+  readonly restoredFrom: string | null;
 }
 
 export interface DraftRow {
@@ -135,6 +142,17 @@ export interface StoredRunSummary {
 
 export interface StoredRun extends StoredRunSummary {
   readonly steps: readonly StoredRunStep[];
+}
+
+export interface PublishOptions {
+  readonly expectedActiveRevisionId?: string | null;
+  readonly note?: string;
+  /** PROJ-04: retrying an acknowledged save under the same identity publishes once. */
+  readonly requestId?: string;
+  /** PROJ-04: explicit ancestry, such as both sides of a combined revision. */
+  readonly parents?: readonly string[];
+  /** PROJ-04: the snapshot a restore copied its content from. */
+  readonly restoredFrom?: string;
 }
 
 export class StaleWriteError extends Error {
@@ -188,6 +206,10 @@ CREATE TABLE IF NOT EXISTS revisions (
   definition  TEXT NOT NULL,
   note        TEXT,
   created_at  TEXT NOT NULL,
+  parents     TEXT,
+  base_revision_id TEXT,
+  restored_from    TEXT,
+  request_id  TEXT,
   UNIQUE (case_uuid, number)
 );
 
@@ -261,6 +283,21 @@ export class WorkspaceStore {
     if (!columns.includes("kind")) {
       this.#db.exec("ALTER TABLE cases ADD COLUMN kind TEXT NOT NULL DEFAULT 'case'");
     }
+
+    // PROJ-04 fields a workspace written before portable history has no room for.
+    // They stay null on existing rows, which is what unknown ancestry means.
+    const revisionColumns = this.#db
+      .prepare("PRAGMA table_info(revisions)")
+      .all()
+      .map((row) => String((row as SqlRow)["name"]));
+    for (const name of ["parents", "base_revision_id", "restored_from", "request_id"]) {
+      if (!revisionColumns.includes(name)) {
+        this.#db.exec(`ALTER TABLE revisions ADD COLUMN ${name} TEXT`);
+      }
+    }
+    this.#db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS revisions_by_request ON revisions (case_uuid, request_id)",
+    );
 
     // REPORT-01 fields a workspace written before suites and tables has no room for.
     const runColumns = this.#db
@@ -620,7 +657,7 @@ export class WorkspaceStore {
   saveSnapshot(
     caseUuid: string,
     definition: CaseDefinition,
-    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+    options: PublishOptions = {},
   ): RevisionRow {
     const errors = [
       ...validateDefinition(definition),
@@ -637,7 +674,7 @@ export class WorkspaceStore {
   saveBlock(
     blockUuid: string,
     block: BlockDefinition,
-    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+    options: PublishOptions = {},
   ): RevisionRow {
     const errors = validateBlock(block);
     if (errors.length > 0) {
@@ -650,7 +687,7 @@ export class WorkspaceStore {
   saveDataset(
     datasetUuid: string,
     dataset: DatasetDefinition,
-    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+    options: PublishOptions = {},
   ): RevisionRow {
     const errors = validateDataset(dataset);
     if (errors.length > 0) {
@@ -662,7 +699,7 @@ export class WorkspaceStore {
   saveSuite(
     suiteUuid: string,
     suite: SuiteDefinition,
-    options: { expectedActiveRevisionId?: string | null; note?: string } = {},
+    options: PublishOptions = {},
   ): RevisionRow {
     const errors = validateSuite(suite);
     if (errors.length > 0) {
@@ -787,13 +824,20 @@ export class WorkspaceStore {
   #publish(
     caseUuid: string,
     definition: CaseDefinition | BlockDefinition | DatasetDefinition | SuiteDefinition,
-    options: { expectedActiveRevisionId?: string | null; note?: string },
+    options: PublishOptions,
   ): RevisionRow {
     return this.#transaction(() => {
       const current = this.#prepare("SELECT active_revision_id FROM cases WHERE uuid = ?").get(
         caseUuid,
       ) as SqlRow | undefined;
       if (current === undefined) throw new Error(`unknown case ${caseUuid}`);
+
+      // PROJ-04: retrying a save the caller already acknowledged returns that same
+      // revision. It is checked before the base, because the first attempt moved it.
+      if (options.requestId !== undefined) {
+        const already = this.#revisionByRequest(caseUuid, options.requestId);
+        if (already !== null) return already;
+      }
 
       const actual = optional(current, "active_revision_id");
       if (options.expectedActiveRevisionId !== undefined && options.expectedActiveRevisionId !== actual) {
@@ -809,9 +853,26 @@ export class WorkspaceStore {
       const revisionId = newUuid();
       const stored = { ...definition, revisionId };
 
+      // PROJ-04: a first save has no parents at all; every later one names the
+      // revision it was published from. Local numbering never stands in for this.
+      const parents = options.parents ?? (actual === null ? [] : [actual]);
+
       this.#prepare(
-        "INSERT INTO revisions (revision_id, case_uuid, number, definition, note, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
-      ).run(revisionId, caseUuid, number, JSON.stringify(stored), options.note ?? null);
+        `INSERT INTO revisions
+           (revision_id, case_uuid, number, definition, note, created_at,
+            parents, base_revision_id, restored_from, request_id)
+         VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)`,
+      ).run(
+        revisionId,
+        caseUuid,
+        number,
+        JSON.stringify(stored),
+        options.note ?? null,
+        JSON.stringify(parents),
+        actual,
+        options.restoredFrom ?? null,
+        options.requestId ?? null,
+      );
 
       this.#prepare("UPDATE cases SET active_revision_id = ?, name = ? WHERE uuid = ?").run(
         revisionId,
@@ -828,26 +889,51 @@ export class WorkspaceStore {
         note: options.note ?? null,
         createdAt: new Date().toISOString(),
         active: true,
+        parents,
+        baseRevisionId: actual,
+        restoredFrom: options.restoredFrom ?? null,
       };
     });
+  }
+
+  #revisionByRequest(caseUuid: string, requestId: string): RevisionRow | null {
+    const row = this.#prepare(
+      `SELECT r.revision_id, r.number, r.note, r.created_at, r.parents,
+              r.base_revision_id, r.restored_from, c.active_revision_id
+         FROM revisions r
+         JOIN cases c ON c.uuid = r.case_uuid
+        WHERE r.case_uuid = ? AND r.request_id = ?`,
+    ).get(caseUuid, requestId) as SqlRow | undefined;
+    return row === undefined ? null : this.#toRevisionRow(row, optional(row, "active_revision_id"));
+  }
+
+  #toRevisionRow(row: SqlRow, activeRevisionId: string | null): RevisionRow {
+    const parents = optional(row, "parents");
+    return {
+      revisionId: text(row, "revision_id"),
+      number: Number(row["number"]),
+      note: optional(row, "note"),
+      createdAt: text(row, "created_at"),
+      active: text(row, "revision_id") === activeRevisionId,
+      parents: parents === null ? null : (JSON.parse(parents) as readonly string[]),
+      baseRevisionId: optional(row, "base_revision_id"),
+      restoredFrom: optional(row, "restored_from"),
+    };
   }
 
   history(caseUuid: string): readonly RevisionRow[] {
     const active = this.getCase(caseUuid)?.activeRevisionId ?? null;
     return this.#prepare(
-      "SELECT revision_id, number, note, created_at FROM revisions WHERE case_uuid = ? ORDER BY number",
+      `SELECT revision_id, number, note, created_at, parents, base_revision_id, restored_from
+         FROM revisions WHERE case_uuid = ? ORDER BY number`,
     )
       .all(caseUuid)
-      .map((raw) => {
-        const row = raw as SqlRow;
-        return {
-          revisionId: text(row, "revision_id"),
-          number: Number(row["number"]),
-          note: optional(row, "note"),
-          createdAt: text(row, "created_at"),
-          active: text(row, "revision_id") === active,
-        };
-      });
+      .map((raw) => this.#toRevisionRow(raw as SqlRow, active));
+  }
+
+  /** PROJ-04: one snapshot's recorded ancestry, without reading its whole history. */
+  revisionRow(caseUuid: string, revisionId: string): RevisionRow | null {
+    return this.history(caseUuid).find((row) => row.revisionId === revisionId) ?? null;
   }
 
   readRevision(revisionId: string): CaseDefinition | null {
@@ -895,6 +981,7 @@ export class WorkspaceStore {
     const current = this.getCase(caseUuid);
     return this.saveSnapshot(caseUuid, source, {
       expectedActiveRevisionId: current?.activeRevisionId ?? null,
+      restoredFrom: revisionId,
       note: `Restored from revision ${revisionId}`,
     });
   }

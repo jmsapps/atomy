@@ -1,6 +1,6 @@
 import type { Step } from "./case-draft.js";
 import type { CaseDefinition, ValidationError } from "./definition.js";
-import { CREDENTIAL_ALIASES, SCHEMA_VERSION } from "./definition.js";
+import { CREDENTIAL_ALIASES, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
 export const DATASET_COLUMN_TYPES = ["text", "number", "boolean", "credential"] as const;
 export type DatasetColumnType = (typeof DATASET_COLUMN_TYPES)[number];
@@ -75,7 +75,7 @@ export function validateDataset(dataset: DatasetDefinition): readonly Validation
   const entity = `dataset ${dataset.id}`;
   const columns = new Map<string, DatasetColumn>();
 
-  if (dataset.schemaVersion !== SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(dataset.schemaVersion)) {
     errors.push({
       entity,
       path: "schemaVersion",

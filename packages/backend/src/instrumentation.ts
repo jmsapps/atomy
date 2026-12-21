@@ -38,6 +38,9 @@ const SOURCE = String.raw`
   // True while the controller applies a confirmed fill through Playwright. That fill
   // is already recorded by the controller, so the page must not record it again.
   let controllerFill = false;
+  // Where focus was before the analyst reached for the strip, so Escape can put it
+  // back exactly there (REC-01).
+  let lastApplicationFocus = null;
 
   const emit = (payload) => {
     sequence += 1;
@@ -128,6 +131,7 @@ const SOURCE = String.raw`
     let count = 0;
     const candidates = document.querySelectorAll(element.tagName);
     for (const candidate of candidates) {
+      if (candidate.closest && candidate.closest("[data-atomy-ui]")) continue;
       if (roleOf(candidate) !== role) continue;
       if (nameFor(candidate) === name) count += 1;
     }
@@ -136,6 +140,7 @@ const SOURCE = String.raw`
 
   const describe = (element) => {
     if (!element || element.nodeType !== 1) return undefined;
+    if (element.closest && element.closest("[data-atomy-ui]")) return undefined;
     const role = roleOf(element);
     const name = nameFor(element);
     const label = labelTextFor(element);
@@ -150,6 +155,184 @@ const SOURCE = String.raw`
     // A target identified only by position is fragile (REC-02).
     if (!name && !label) description.fragile = true;
     return description;
+  };
+
+  // --------------------------------------------------------------------- strip
+  // REC-01: one compact strip, idle on the first line and recording on the second.
+  // It lives in a closed shadow root so the application's styles and scripts cannot
+  // reach into it, but that isolation is presentation only (§8.1): every privileged
+  // action goes to the controller, which decides from the frame it really came from.
+  let chromeHost = null;
+  let chromeRoot = null;
+  let chromeObserver = null;
+  let dock = "top";
+  let expanded = false;
+  let kind = "Case";
+
+  const DOCK_STYLE = {
+    top: "top:0;left:50%;transform:translateX(-50%);",
+    bottom: "bottom:0;left:50%;transform:translateX(-50%);",
+    left: "left:0;top:50%;transform:translateY(-50%);",
+    right: "right:0;top:50%;transform:translateY(-50%);",
+  };
+
+  const send = (type) => {
+    try {
+      if (typeof window.__atomyCommand === "function") return window.__atomyCommand({ type: type });
+    } catch (_) {
+      /* the channel is gone */
+    }
+    return undefined;
+  };
+
+  const chromeStyles =
+    ":host{all:initial;}" +
+    ".strip{position:fixed;z-index:2147483646;display:flex;gap:6px;align-items:center;" +
+    "font:13px/1.4 system-ui,sans-serif;background:#111827;color:#f9fafb;padding:6px 8px;" +
+    "border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,0.3);margin:6px;}" +
+    "button,select{font:inherit;background:#1f2937;color:#f9fafb;border:1px solid #374151;" +
+    "border-radius:4px;padding:3px 8px;cursor:pointer;}" +
+    "button:focus-visible,select:focus-visible{outline:2px solid #60a5fa;outline-offset:1px;}" +
+    "button[disabled],select[disabled]{opacity:0.5;cursor:default;}" +
+    ".more{display:flex;gap:6px;}";
+
+  const buildChrome = () => {
+    const host = document.createElement("div");
+    host.setAttribute("data-atomy-ui", "");
+    const root = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = chromeStyles;
+    const strip = document.createElement("div");
+    strip.className = "strip";
+    strip.setAttribute("role", "toolbar");
+    strip.setAttribute("aria-label", "Atomy recorder");
+    strip.tabIndex = -1;
+    root.appendChild(style);
+    root.appendChild(strip);
+    return { host: host, root: root, strip: strip };
+  };
+
+  const action = (label, type, disabled) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute("data-atomy-action", type);
+    if (disabled) button.disabled = true;
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      send(type);
+    });
+    return button;
+  };
+
+  const renderChrome = () => {
+    if (!chromeRoot) return;
+    const strip = chromeRoot.querySelector(".strip");
+    if (!strip) return;
+    strip.style.cssText = DOCK_STYLE[dock] || DOCK_STYLE.top;
+    while (strip.firstChild) strip.removeChild(strip.firstChild);
+
+    const selector = document.createElement("select");
+    selector.setAttribute("aria-label", "Recording kind");
+    for (const option of ["Case", "Block"]) {
+      const entry = document.createElement("option");
+      entry.value = option;
+      entry.textContent = option;
+      if (option === kind) entry.selected = true;
+      selector.appendChild(entry);
+    }
+    // REC-01: visible throughout, and locked from Record until save or discard.
+    selector.disabled = mode !== "idle";
+    selector.addEventListener("change", () => {
+      kind = selector.value;
+    });
+    strip.appendChild(selector);
+
+    if (mode === "record") {
+      strip.appendChild(action("Stop", "stop-recording"));
+      strip.appendChild(action("Take Screenshot", "take-screenshot"));
+      strip.appendChild(action("Save Step", "save-step"));
+    } else if (mode === "paused") {
+      // Screenshots and Save Step disappear while paused (MVP-24).
+      strip.appendChild(action("Resume", "resume-recording"));
+      strip.appendChild(action("Stop", "stop-recording"));
+    } else {
+      strip.appendChild(action("Record", "start-recording"));
+    }
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.textContent = expanded ? "Less" : "More";
+    toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    toggle.setAttribute("aria-label", expanded ? "Collapse recorder" : "Expand recorder");
+    toggle.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      expanded = !expanded;
+      renderChrome();
+      focusChrome();
+    });
+    strip.appendChild(toggle);
+
+    if (expanded) {
+      const more = document.createElement("div");
+      more.className = "more";
+      if (mode === "record") more.appendChild(action("Pause", "pause-recording"));
+      more.appendChild(action("Cancel", "cancel-recording"));
+      const move = document.createElement("button");
+      move.type = "button";
+      move.textContent = "Move";
+      move.setAttribute("aria-label", "Dock recorder to the next edge");
+      move.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        moveChrome();
+      });
+      more.appendChild(move);
+      strip.appendChild(more);
+    }
+  };
+
+  const EDGES = ["top", "right", "bottom", "left"];
+
+  // REC-01: docking moves the strip to another edge. Nothing resizes: the strip is
+  // fixed-position, so the application's layout is identical at every edge.
+  const moveChrome = () => {
+    dock = EDGES[(EDGES.indexOf(dock) + 1) % EDGES.length];
+    renderChrome();
+    focusChrome();
+  };
+
+  const focusChrome = () => {
+    if (!chromeRoot) return;
+    const first = chromeRoot.querySelector("select,button");
+    if (first) first.focus();
+  };
+
+  const mountChrome = () => {
+    if (chromeHost && chromeHost.isConnected) return;
+    const built = buildChrome();
+    chromeHost = built.host;
+    chromeRoot = built.root;
+    document.documentElement.appendChild(chromeHost);
+    renderChrome();
+    if (!chromeObserver && typeof MutationObserver === "function") {
+      // A framework rerender can detach the strip. Reattaching the same host keeps
+      // one strip and one set of listeners (REC-01, GUI-04).
+      chromeObserver = new MutationObserver(() => {
+        if (chromeHost && !chromeHost.isConnected) document.documentElement.appendChild(chromeHost);
+      });
+      chromeObserver.observe(document.documentElement, { childList: true, subtree: true });
+    }
+  };
+
+  const unmountChrome = () => {
+    if (chromeObserver) chromeObserver.disconnect();
+    chromeObserver = null;
+    if (chromeHost && chromeHost.isConnected) chromeHost.remove();
+    chromeHost = null;
+    chromeRoot = null;
   };
 
   // ----------------------------------------------------------------- highlight
@@ -182,7 +365,18 @@ const SOURCE = String.raw`
   };
 
   // ------------------------------------------------------------------ listeners
+  // REC-01: Atomy's own controls are never an application target. Every delegated
+  // listener ignores anything that happened inside the strip, and the strip's host
+  // is skipped by description and matching, so it cannot appear in a locator.
+  const insideChrome = (event) => {
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    for (const node of path) if (node === chromeHost) return true;
+    const target = event.target;
+    return !!(target && target.nodeType === 1 && target.closest && target.closest("[data-atomy-ui]"));
+  };
+
   const onPointerMove = (event) => {
+    if (insideChrome(event)) return;
     if (mode !== "inspect") return;
     const element = event.target;
     if (element === hovered) return;
@@ -197,6 +391,7 @@ const SOURCE = String.raw`
   };
 
   const onClick = (event) => {
+    if (insideChrome(event)) return;
     noteGap();
     if (mode === "inspect") {
       // GUI-05: consume the selection gesture so it cannot activate the control.
@@ -210,6 +405,7 @@ const SOURCE = String.raw`
   };
 
   const onChange = (event) => {
+    if (insideChrome(event)) return;
     if (controllerFill) return;
     noteGap();
     if (mode !== "record") return;
@@ -231,6 +427,7 @@ const SOURCE = String.raw`
     [element.id, element.name, labelTextFor(element) || "", element.tagName].join("|");
 
   const onInput = (event) => {
+    if (insideChrome(event)) return;
     if (controllerFill) return;
     const element = event.target;
     if (!element || element.nodeType !== 1) return;
@@ -263,9 +460,35 @@ const SOURCE = String.raw`
     emit({ type: "input-commit", target: describe(element), value: element.value });
   };
 
-  const onFocusOut = (event) => commitEdit(event.target);
+  const onFocusOut = (event) => {
+    if (insideChrome(event)) return;
+    commitEdit(event.target);
+  };
+
+  const onFocusIn = (event) => {
+    if (insideChrome(event)) return;
+    lastApplicationFocus = event.target;
+  };
+
+  // REC-01: a discoverable shortcut focuses the strip; Escape returns to the page.
+  const onChromeKeyDown = (event) => {
+    if (event.altKey && event.shiftKey && (event.key === "A" || event.key === "a")) {
+      event.preventDefault();
+      focusChrome();
+      return true;
+    }
+    if (event.key === "Escape" && insideChrome(event)) {
+      event.preventDefault();
+      if (lastApplicationFocus && lastApplicationFocus.isConnected) lastApplicationFocus.focus();
+      else if (document.body) document.body.focus();
+      return true;
+    }
+    return false;
+  };
 
   const onKeyDown = (event) => {
+    if (onChromeKeyDown(event)) return;
+    if (insideChrome(event)) return;
     noteGap();
     if (mode === "inspect" && event.key === "Escape") {
       clearHighlight();
@@ -283,6 +506,7 @@ const SOURCE = String.raw`
 
   // Pasted content is never read, in any mode.
   const onPaste = (event) => {
+    if (insideChrome(event)) return;
     if (mode !== "record") return;
     const element = event.target;
     if (element && isSensitive(element)) event.stopPropagation();
@@ -293,6 +517,7 @@ const SOURCE = String.raw`
   document.addEventListener("input", onInput, true);
   document.addEventListener("change", onChange, true);
   document.addEventListener("focusout", onFocusOut, true);
+  document.addEventListener("focusin", onFocusIn, true);
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("paste", onPaste, true);
 
@@ -302,8 +527,35 @@ const SOURCE = String.raw`
   window.__atomySetMode = (next) => {
     mode = next === "record" || next === "inspect" || next === "paused" ? next : "idle";
     if (mode !== "inspect") clearHighlight();
+    renderChrome();
     return mode;
   };
+
+  // REC-01: the strip is mounted on an approved page and taken down with the
+  // session. Capture hides it so no Atomy pixel can reach a piece of evidence.
+  window.__atomyMountChrome = (visible) => {
+    if (visible === false) {
+      unmountChrome();
+      return false;
+    }
+    mountChrome();
+    return true;
+  };
+
+  window.__atomyChromeVisible = (visible) => {
+    if (!chromeHost) return false;
+    chromeHost.style.display = visible === false ? "none" : "";
+    return visible !== false;
+  };
+
+  window.__atomyChromeState = () => ({
+    mounted: !!(chromeHost && chromeHost.isConnected),
+    hosts: document.querySelectorAll("[data-atomy-ui]").length,
+    dock: dock,
+    expanded: expanded,
+    mode: mode,
+    reachable: !!(chromeHost && chromeHost.shadowRoot),
+  });
 
   window.__atomyTeardown = () => {
     document.removeEventListener("pointermove", onPointerMove, true);
@@ -311,11 +563,13 @@ const SOURCE = String.raw`
     document.removeEventListener("input", onInput, true);
     document.removeEventListener("change", onChange, true);
     document.removeEventListener("focusout", onFocusOut, true);
+    document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("keydown", onKeyDown, true);
     document.removeEventListener("paste", onPaste, true);
     clearHighlight();
     if (highlight && highlight.isConnected) highlight.remove();
     highlight = null;
+    unmountChrome();
     mode = "idle";
     delete window[MARKER];
   };

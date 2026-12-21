@@ -1,7 +1,13 @@
 import { instructionFor, type Step } from "./case-draft.js";
+import {
+  replaceOperations,
+  resolveInstructions,
+  validateInstructionBoundaries,
+  type Instruction,
+} from "./instructions.js";
 import type { CaseDefinition, SectionDefinition, ValidationError } from "./definition.js";
 import { CREDENTIAL_ALIASES } from "./definition.js";
-import { SCHEMA_VERSION } from "./definition.js";
+import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
 export const BLOCK_INPUT_TYPES = ["text", "number", "choice", "credential"] as const;
 export type BlockInputType = (typeof BLOCK_INPUT_TYPES)[number];
@@ -30,6 +36,7 @@ export interface BlockDefinition {
   readonly tags?: readonly string[];
   readonly inputs: readonly BlockInput[];
   readonly steps: readonly Step[];
+  readonly instructions?: readonly Instruction[];
 }
 
 /** BLK-02: how one case insertion points at one exact block revision. */
@@ -69,7 +76,7 @@ export function validateBlock(block: BlockDefinition): readonly ValidationError[
   const entity = `block ${block.id}`;
   const names = new Set<string>();
 
-  if (block.schemaVersion !== SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(block.schemaVersion)) {
     errors.push({
       entity,
       path: "schemaVersion",
@@ -117,6 +124,10 @@ export function validateBlock(block: BlockDefinition): readonly ValidationError[
 
   const stepIds = new Set<string>();
   const occurrenceIds = new Set<string>();
+
+  errors.push(
+    ...validateInstructionBoundaries(entity, `block ${block.id}`, "", block, new Set<string>()),
+  );
 
   for (const [index, step] of block.steps.entries()) {
     const path = `steps[${index}]`;
@@ -242,6 +253,7 @@ function boundValues(block: BlockDefinition, step: Step): ReadonlyMap<string, st
 export interface ExpandedStep {
   readonly step: Step;
   readonly sectionId: string;
+  readonly instructionId: string | null;
   /** DATA-04: case UUID, section, the chain of occurrence IDs, then the leaf step. */
   readonly occurrence: string;
   /** The occurrence this step came from, or null for a step written in the case. */
@@ -269,6 +281,8 @@ interface ExpansionContext {
   readonly definition: CaseDefinition;
   readonly resolve: BlockResolver;
   readonly sectionId: string;
+  readonly owners: ReadonlyMap<string, string>;
+  readonly instructionId: string | null;
   /** DATA-04: the chain of occurrence IDs this step sits under. */
   readonly chain: readonly string[];
   /** The block UUIDs already open above this point, for cycle detection. */
@@ -298,11 +312,17 @@ export function expandCase(definition: CaseDefinition, resolve: BlockResolver): 
   const counter = { total: 0 };
 
   for (const section of definition.sections) {
+    const owners = new Map<string, string>();
+    for (const instruction of resolveInstructions(section)) {
+      for (const operationId of instruction.operationIds) owners.set(operationId, instruction.id);
+    }
     out.push(
       ...expandSteps(section.steps, {
         definition,
         resolve,
         sectionId: section.id,
+        owners,
+        instructionId: null,
         chain: [],
         ancestors: [],
         trail: [],
@@ -318,6 +338,10 @@ export function expandCase(definition: CaseDefinition, resolve: BlockResolver): 
   return out;
 }
 
+function instructionUnder(step: Step, context: ExpansionContext): string | null {
+  return context.insideBlock ? context.instructionId : (context.owners.get(step.id) ?? null);
+}
+
 function expandSteps(steps: readonly Step[], context: ExpansionContext): ExpandedStep[] {
   const out: ExpandedStep[] = [];
 
@@ -325,7 +349,7 @@ function expandSteps(steps: readonly Step[], context: ExpansionContext): Expande
     if (step.kind === "block") {
       // DATA-04: a disabled link takes its whole subtree with it.
       if (step.enabled === false) continue;
-      out.push(...expandReference(step, context));
+      out.push(...expandReference(step, { ...context, instructionId: instructionUnder(step, context) }));
       continue;
     }
     // A step the case itself disabled is dropped by the plan, not here; a step the
@@ -343,6 +367,7 @@ function expandSteps(steps: readonly Step[], context: ExpansionContext): Expande
     out.push({
       step: context.insideBlock ? applyValues(step, context.values) : step,
       sectionId: context.sectionId,
+      instructionId: instructionUnder(step, context),
       occurrence: [
         context.definition.uuid,
         context.sectionId,
@@ -425,14 +450,18 @@ export function detachOccurrence(
 ): CaseDefinition {
   return {
     ...definition,
-    sections: definition.sections.map((section) => ({
-      ...section,
-      steps: section.steps.flatMap((step) => {
+    sections: definition.sections.map((section) => {
+      const detached: string[] = [];
+      let replaced: string | null = null;
+
+      const steps = section.steps.flatMap((step) => {
         if (step.kind !== "block" || (step.occurrenceId ?? step.id) !== occurrenceId) return [step];
         const expanded = expandSteps([step], {
           definition,
           resolve,
           sectionId: section.id,
+          owners: new Map(),
+          instructionId: null,
           chain: [],
           ancestors: [],
           trail: [],
@@ -442,18 +471,27 @@ export function detachOccurrence(
           blockRevisionId: null,
           counter: { total: 0 },
         });
-        return expanded.map((entry, index) => ({
-          ...entry.step,
-          id: `${occurrenceId}-${index + 1}`,
-          enabled: entry.step.enabled !== false,
-          detachedFrom: {
-            uuid: entry.blockUuid!,
-            revisionId: entry.blockRevisionId!,
-            ...(step.blockRef?.id === undefined ? {} : { id: step.blockRef.id }),
-          },
-        }));
-      }),
-    })),
+        replaced = step.id;
+        return expanded.map((entry, index) => {
+          const id = `${occurrenceId}-${index + 1}`;
+          detached.push(id);
+          return {
+            ...entry.step,
+            id,
+            enabled: entry.step.enabled !== false,
+            detachedFrom: {
+              uuid: entry.blockUuid!,
+              revisionId: entry.blockRevisionId!,
+              ...(step.blockRef?.id === undefined ? {} : { id: step.blockRef.id }),
+            },
+          };
+        });
+      });
+
+      if (replaced === null) return { ...section, steps };
+      const instructions = replaceOperations(section.instructions, [replaced], detached);
+      return { ...section, steps, ...(instructions === undefined ? {} : { instructions }) };
+    }),
   };
 }
 
@@ -743,6 +781,17 @@ export function extractBlock(
     return { ...step, value: `{input: ${name}}` };
   });
 
+  const chosenIds = section.steps.filter((step) => chosen.has(step.id)).map((step) => step.id);
+  const blockInstructions =
+    section.instructions === undefined
+      ? undefined
+      : resolveInstructions(section)
+          .map((instruction) => ({
+            ...instruction,
+            operationIds: instruction.operationIds.filter((id) => chosen.has(id)),
+          }))
+          .filter((instruction) => instruction.operationIds.length > 0);
+
   const occurrenceId = `${identity.id}-1`;
   const reference: Step = {
     id: occurrenceId,
@@ -768,21 +817,23 @@ export function extractBlock(
       revisionId: identity.revisionId,
       inputs,
       steps,
+      ...(blockInstructions === undefined ? {} : { instructions: blockInstructions }),
     },
     definition: {
       ...definition,
-      sections: definition.sections.map((entry) =>
-        entry.id !== section.id
-          ? entry
-          : {
-              ...entry,
-              steps: [
-                ...entry.steps.slice(0, first).filter((step) => !chosen.has(step.id)),
-                reference,
-                ...entry.steps.slice(first).filter((step) => !chosen.has(step.id)),
-              ],
-            },
-      ),
+      sections: definition.sections.map((entry) => {
+        if (entry.id !== section.id) return entry;
+        const instructions = replaceOperations(entry.instructions, chosenIds, [occurrenceId]);
+        return {
+          ...entry,
+          steps: [
+            ...entry.steps.slice(0, first).filter((step) => !chosen.has(step.id)),
+            reference,
+            ...entry.steps.slice(first).filter((step) => !chosen.has(step.id)),
+          ],
+          ...(instructions === undefined ? {} : { instructions }),
+        };
+      }),
     },
   };
 }
