@@ -1,0 +1,323 @@
+# Atomy user story — From a new project to a shared test
+
+**Review draft · 21 December 2026** · [Current MVP spec](Atomy-MVP-Spec-v0.1.md) · Original story in local notes at `notes/feedback/user-story.md`
+
+As a QA analyst, I want to record reusable tests in the browser, edit and run them from my project, and share them with teammates who use their own accounts.
+
+## 1. I open a browser and explore
+
+I click **New project**, type *Customer Portal* and press Enter. The project opens. I click **Open browser** straight away.
+
+I haven't set a project URL, so I see an Atomy start page where I can enter any address. If I set a default URL later, the browser opens there. I can still navigate elsewhere before recording. Some tests start at login, some start on a public page, and some blocks start halfway through a workflow.
+
+I browse to the login page. My first case will check which account types a user can choose. I can start recording straight away.
+
+```text
+[Case ▾]   [Record]
+```
+
+I choose **Case** and click **Record**. The selector stays visible but is disabled until I save or discard the recording. **Record** becomes **Stop**, and two more controls appear.
+
+```text
+[Case]   [Stop]   [Take Screenshot]   [Save Step]
+```
+
+Atomy captures actions, checks and screenshots in order. I decide which ones belong together as a numbered test step. **Save Step** becomes available once I have something to include.
+
+I can expand the strip from its edge or with the keyboard to see the timeline, **Insert**, **Pause** and **Cancel**. While paused, **Take Screenshot** and **Save Step** disappear and I can resume or stop.
+
+## 2. I save credentials as I encounter them
+
+I Ctrl+click **Email**. Atomy recognizes a likely username field and offers **Use saved value** or **Create saved value**. This is my first time here, so I choose Create.
+
+```text
+Save a value in Customer Portal
+
+Site          https://portal.example.test
+Field         Email
+Use as        [Username ▾]
+Local name    [Admin email              ]
+Value         [                         ]
+
+[Cancel]                    [Save and fill]
+```
+
+I enter my test account email in Atomy's protected prompt. If secure storage needs setup, Atomy walks me through it here. I confirm the site and field and click **Save and fill**. The email appears on the page. If I expand the timeline, I see one entry for the fill, *Fill Email using Admin email*.
+
+I repeat this for **Password**, name it *Admin password* and enter the masked value. Atomy fills it. I click **Sign in** myself.
+
+I can save each value independently. I can also mark another field as sensitive, such as a customer PIN. For ordinary test data, I type into the application as usual. Atomy groups any values needing review in the **Save Step** dialog so I can see what will travel with the test.
+
+When I run the test tomorrow, Atomy uses my saved values for the approved site without asking for a master password on every run. When I want to reveal or edit a stored value, Atomy asks me to authenticate. I can rename *Admin email* locally and every step that uses it still works.
+
+## 3. I save the first step and make it a reusable block
+
+I hold Ctrl and move the pointer over **Dashboard**. Atomy outlines the element under the pointer and shows its type and name. I can tell when I've reached the heading instead of the surrounding panel.
+
+I Ctrl+click the heading. I choose **Text → Equals**, review the suggested text *Dashboard* and click **Add check**. I click **Take Screenshot** on the strip. The thumbnail shows the dashboard with Atomy's controls and highlight hidden.
+
+I click **Save Step**. Capture pauses while a dialog shows everything I've recorded so far. I can expand the summary to review the individual operations.
+
+```text
+Save Step 1
+› 4 actions · 1 check · 1 screenshot
+
+Instruction       [Sign in with an administrator account.  ]
+Expected result   [The heading reads “Dashboard”.          ]
+Evidence caption  [Dashboard after sign-in                 ]
+
+☑ Save as Block
+Block name        [Login                                   ]
+Start             [Open the recorded login page ▾          ]
+
+[Cancel]                                       [Save Step]
+```
+
+Atomy suggests wording I can edit for the person who will read the test. The executable check still compares the heading text with *Dashboard*. If I want to change what Atomy tests, I edit the check itself.
+
+I check **Save as Block** because I'll reuse this step. That reveals the block name and starting page options. I enter *Login*, confirm the start and click **Save Step**. If the name is taken, I can fix it here. If I cancel the dialog, all six operations stay in the current step and I can keep recording.
+
+The dialog closes and I'm still signed in on the dashboard. Recording resumes immediately. The timeline shows **Step 1 · Sign in with an administrator account · Pending**, linked to the pending *Login* block. Saving the step never runs the login again.
+
+## 4. I finish the case in the same recording
+
+I open the account settings page and Ctrl+hover over **Account type** until Atomy identifies the dropdown. I Ctrl+click it and choose **Check available options**.
+
+```text
+Account type · Dropdown
+
+Comparison    [Contains exactly ▾]
+              ☑ Administrator
+              ☑ Standard user
+              ☐ Require matching order
+
+[Cancel]                    [Add check]
+```
+
+I want exactly those two labels, in either order. If a third option appears or one goes missing, I want the result to tell me which label changed. Checking the options leaves the current selection alone.
+
+I take a screenshot and click **Save Step**. This time the dialog contains only what I recorded since Step 1. I enter *Open account settings and check the available account types*. I leave **Save as Block** unchecked and save the step.
+
+I click **Stop**. The review shows how the steps will read in the workbook.
+
+| Step | Instruction | Expected result | Evidence |
+|---|---|---|---|
+| 1 | Sign in with an administrator account. | The heading reads “Dashboard”. | Dashboard after sign-in |
+| 2 | Open account settings and check the available account types. | The only options are Administrator and Standard user. | Account type options |
+
+I can expand either step to inspect its actions, checks and screenshots. If the login check fails later, Atomy can show me the exact failed check within Step 1.
+
+I name the case *Check account types*. Atomy suggests a case ID I can edit. In **Group**, I choose **New group** and type *Accounts*. I can also leave it in *Ungrouped*.
+
+The review says **Ready to save 1 case and 1 new block**. Until I confirm, I can edit the pending steps, resume recording or discard the whole draft. I click **Save** once. The case appears in Cases and *Login* appears in Blocks, ready to reuse across the project. Step 1 references Login, so replay executes the sequence once. If saving fails, I can correct the problem and retry with the draft intact.
+
+## 5. I reuse Login in a second case and recover when it fails
+
+I keep **Case** selected, click **Record**, expand the strip and choose **Insert**. I search for *Login* in the side panel and press Enter. Atomy runs the block and adds it to my recording only if it succeeds.
+
+I'm already signed in. This site redirects signed-in users from the login page to the dashboard, so Atomy can't find Email. The recorder pauses and shows me what happened.
+
+```text
+Login stopped at action 2 · Fill Email
+Couldn’t find Email. The browser is on /dashboard.
+```
+
+My recording is unchanged. Even the actions that ran before the block failed stay out of the timeline. The browser stays on the dashboard. While capture is paused, I can fix the page myself without recording those clicks.
+
+I sign out, then click **Resume** when I'm ready. I can continue recording any actions I want. In this case, I choose **Insert** and select *Login* again.
+
+This time Login succeeds. I'm back on the dashboard and the timeline contains one reference to *Login*. I click **Save Step** to use it as the first step of my second case. The dialog offers the wording I saved with the block. I accept it and continue.
+
+I check that I can open my profile, save that step and stop recording. I save the case as *View profile* in *Accounts*.
+
+## 6. I record a standalone block
+
+My next few cases all need the same complicated form filled in. This time I only want to build a reusable block. I get to the form, choose **Block** on the idle strip and click **Record**. I use **Save Step** after entering the contact details and again after entering the billing details. In Block mode the dialog asks for the step wording only. Both pending steps belong to the block I'm recording.
+
+I click **Stop**, name the block *Fill customer details*, choose **Start on current page** and save. Atomy creates one block containing two steps.
+
+When I insert this block, it fills the form my case has already opened. I can reuse it for different customers without sending everyone to the customer I happened to have open during recording. Each case decides how to reach that form and what to do after it's filled.
+
+## 7. I find and edit a saved case in the project manager
+
+Back in Atomy, I open **Cases**. By now I've also recorded a customer search test. I can see my cases by category, which Atomy calls a **Group**.
+
+```text
+Customer Portal                         [Open browser]
+[Cases]  |  [Blocks]  |  [Suites]
+
+[Search cases…        ]   [New group] [New case] [Run all]
+
+▾ Accounts · 2                                [Run group]
+  ☐ Check account types                       [Edit] [Run]
+  ☐ View profile                              [Edit] [Run]
+▾ Customers · 1                               [Run group]
+  ☐ Find a customer                           [Edit] [Run]
+```
+
+I can rename a case, move it to another group or open its run history. In **Blocks**, I can open *Login* in the same step editor and see which cases use it. **Suites** holds the custom sets of cases I want to run together.
+
+I click **Edit** beside *Check account types*. I see the steps on the left and **Properties** for the selected item on the right.
+
+```text
+Check account types · Accounts                  [Undo] [Redo] [Save]
+
+Steps                                      Properties
+▸ 1  Login  [Block · 1 step]               Instruction
+▾ 2  Check account types                   [Open account settings and…]
+     Click Account settings                Expected result
+     Check available options               [The only options are…     ]
+     Screenshot                            Evidence caption
+                                           [Account type options      ]
+
+[Insert step ▾] [Move up] [Move down] [Duplicate step] [Delete step]
+```
+
+I can tell at a glance that Step 1 uses the shared *Login* block. I expand it to read *Sign in with an administrator account* and inspect the actions, check and screenshot. I can collapse it again to see the rest of the case.
+
+Step 2 belongs to this case. I select it and clarify the instruction. I select **Check available options** inside the step to inspect the dropdown and the two labels Atomy actually checks. I can change either the wording or the check here and save without opening the test site.
+
+## 8. I insert a step by recording in the browser
+
+I want to verify the administrator badge on the dashboard before opening account settings. I select Step 2 and open **Insert step**.
+
+```text
+Insert step           Before Step 2      After Step 2
+In browser            [Record before]    [Record after]
+In editor             [Add before]       [Add after]
+```
+
+I choose **Record before**. I could reach the same spot by selecting Step 1 and choosing **Record after**.
+
+Atomy shows me the preceding steps and asks me to confirm any submissions I would repeat. It opens the browser and replays those steps in order with capture off. Here, only Step 1 runs. Once *Login* succeeds, recording starts on the dashboard, right before the click that opens account settings.
+
+I Ctrl+click the badge, check that its text equals *Administrator* and take a screenshot. I click **Save Step**, enter *Verify the administrator badge* and leave **Save as Block** unchecked. If I check it, I can name a reusable block here just as I did for *Login*.
+
+I click **Stop** and return to the editor. Atomy selects one new, standalone step containing the badge check and its screenshot. *Login* still appears once and the original settings step is now Step 3. The insertion stays pending until I click **Save**. If I chose to create a block, that same save publishes it and links the new step to it.
+
+If setup fails, Atomy shows the error and leaves my draft intact. I can correct the page myself with capture paused and resume when ready. If I cancel the insertion, I return to my draft without adding a step or block.
+
+## 9. I insert and reorder steps entirely in the editor
+
+I also want to check that the *Account settings* link is visible on the dashboard. I select Step 3, open **Insert step** and choose **Add before** in the editor.
+
+I choose **Add check**, set the target role to *Link*, the name to *Account settings* and the check to *Visible*. I can also use **Add action**, **Add screenshot** or **Insert block** to build a step here. I enter the instruction and expected result, then click **Save Step**. The same **Save as Block** option is available. Nothing runs while I edit.
+
+I want to check the link before the badge, so I select the new step and click **Move up** once. I can also use **Move down** or Alt+↑ and Alt+↓. Each move carries the whole step, including its checks, screenshots and any block reference. Atomy renumbers the list immediately.
+
+| Step | What will run |
+|---|---|
+| 1 | Sign in using *Login*. |
+| 2 | Check that the Account settings link is visible. |
+| 3 | Verify the administrator badge and take a screenshot. |
+| 4 | Open account settings, check the available account types and take a screenshot. |
+
+If I move a step too far, I can **Undo** or **Redo** the change. I click **Save**, then **Run** beside the case to check the new order.
+
+### I edit a block from inside a case
+
+Later, I open *Register a customer* and expand *Fill customer details*, the two-step block I recorded earlier.
+
+```text
+  1   Open customer registration
+▾ 2   Fill customer details    [Block · 2 steps]
+  │   2.1  Enter contact details
+  └   2.2  Enter billing address
+  3   Submit registration
+  4   Verify confirmation
+```
+
+I can move, duplicate or delete the entire block by selecting its heading. These actions change only this case. A duplicate stays linked to the same block. Deleting the row leaves the block available in **Blocks**.
+
+I select **2.2 Enter billing address**. I can inspect its properties, but before I change anything inside the block I need to choose who the edit is for.
+
+```text
+Enter billing address
+
+Part of Fill customer details · Used by 14 cases
+This case follows the latest version
+
+[Edit shared block]    [Detach from block]
+```
+
+If the billing form changes for everyone, I choose **Edit shared block**. I stay in the case editor, where the heading now reads **Editing shared block · Fill customer details**. I can edit the billing step or record over it. Before I save the block, Atomy shows which cases will receive the update and which are pinned to an earlier version. Saving the case alone never publishes a shared edit.
+
+This time I want to use a different billing address for just this registration. I choose **Detach from block**. Atomy replaces this use of *Fill customer details* with two independent steps in my draft. I now see **2 Enter contact details**, **3 Enter billing address** and **4 Submit registration**. I change the address in Step 3 and save the case.
+
+Both detached steps now belong to this case and receive no future block updates. The shared block and every other use of it stay unchanged, even if I use the same block again later in this case.
+
+## 10. I run cases and save a custom suite
+
+In **Cases**, I click **Run group** beside *Accounts* to run both account tests. For a full project run, I click **Run all**. Atomy shows me the scope and case count before the run starts.
+
+For a quick release check I tick *Check account types* and *Find a customer*. I can search across groups without losing my selection.
+
+```text
+2 selected   [Review selection]   [Run selected]   [Save as suite]   [Clear]
+```
+
+I click **Run selected**. Only those two cases run. I can open either result to see which step failed and inspect its screenshots. I can find the run again in the project's run history.
+
+With the same two cases checked, I click **Save as suite**, name it *Release smoke tests*, review the members and click **Save**. Both cases stay in their original groups. Next time I open **Suites**.
+
+```text
+[Cases]  |  [Blocks]  |  [Suites]
+
+Release smoke tests · 2 cases                 [Edit] [Run]
+```
+
+I can run the suite again or edit its membership. If I add another case to *Accounts*, **Run group** includes it automatically. *Release smoke tests* still runs just the two cases I picked.
+
+## 11. I fix a shared block once
+
+By the time the site changes **Sign in** to **Continue**, dozens of cases use *Login*. Several fail at the same step. I open the failed step in the case editor, choose **Edit shared block** and select **Record over** on the click. Atomy replays the preceding actions and hands me the login page with both fields filled. I click **Continue**, then **Save Step** to review the updated step in place. I keep its check and screenshot and click **Stop**.
+
+Before I save, Atomy shows the impact.
+
+```text
+Save changes to Login?
+
+34 cases follow the latest version and will use this change.
+ 3 cases are pinned to an earlier version.
+
+[View affected cases]   [Cancel]   [Save]
+```
+
+**Follow latest** is the default. I save once and the 34 affected cases are marked for another run. I can deliberately pin a case to an earlier version when I need to. When I open yesterday's failed run, I can still see the exact Login steps it ran.
+
+## 12. I share my tests and receive a teammate's changes
+
+I created and ran everything above before opening a workbook. Now I export the Accounts group and send it to a teammate. The workbook includes readable instructions, executable definitions and the blocks the cases use.
+
+My teammate imports the workbook into their project. The references for Email and Password travel with the steps. My values and the personal names I gave them stay on my machine. Atomy handles identity and naming collisions internally.
+
+The first time my teammate clicks **Run**, Atomy lists the missing values together, with the site, field labels and where they're used. My teammate can pick existing local values or create their own, confirm the destination and continue the run. A shared Login block used by ten cases needs only one set of bindings. Two values with the same display name never get linked by name alone.
+
+While my teammate adds a check to *Check account types*, I add a screenshot to the same case. When their workbook comes back, Atomy flags **Both edited**. I compare our changes, keep both, choose their order and save. We can each trace the combined case back to the version we worked on.
+
+## Decisions to review before updating the MVP spec
+
+These are proposed defaults for details the walkthrough depends on.
+
+| Decision | Proposed behavior |
+|---|---|
+| Unfinished step at Stop | If operations are still waiting for a step, offer **Save Step**, **Continue recording** or **Discard these operations**. Saving opens the same dialog and then returns to final review. Discarding just those operations keeps earlier pending steps. |
+| Final save and discard | Publish the recording and any new blocks together in one operation. Discard removes the pending steps and pending blocks together. Values explicitly saved to the credential vault are managed separately. |
+| Recovery after a crash | After each **Save Step**, keep a temporary draft on local disk with confirmed test data, credential references and pending block definitions. On restart offer **Recover draft** or **Discard**. Recovery returns to review. Operations since the last saved step may be lost. Clear the temporary draft after successful publication or discard. |
+| Replay breakpoints | If I want execution to pause for inspection, I can mark **Pause before** on a recorded action in the expanded timeline. This applies only to my interactive diagnostic replay. It adds no instruction to the workbook and never interrupts a suite run. |
+| Starting page | The project URL is a launch convenience. A new recording suggests the page where I pressed Record. If my first action inserts a block with its own opening navigation, that block supplies the start. A block can instead require the caller's current page. |
+| Vault access | Use platform-protected storage for approved runs. Require separate authentication to reveal or edit a value. The exact prompt, such as an operating-system prompt or an Atomy master password, is still open. |
+| Saved suites | A named selection follows the current saved versions of its cases. Each run freezes the exact case and block versions it uses. |
+| Shared block updates | New references follow the latest published block by default. Keep existing POC pins during migration. Show the impact before activating an incoming block update in another project. |
+
+### Where this affects the current spec
+
+| Story | MVP sections to revisit |
+|---|---|
+| 1–3 · Record a case and save Login as a block within it | §1.2 acceptance journey, §2 project navigation, §3 destinations, §4 recorder and §5 credentials |
+| 4–6 · Finish the case, reuse Login and record a standalone block | §4 step boundaries and recovery, §5 assertions, §7 workbook numbering, §8 persistence and §9 usability checks |
+| 7–9 · Edit cases, insert and reorder steps, and edit or detach shared blocks | §2 project navigation and block references, §4 setup replay and step boundaries, §7 workbook numbering |
+| 10–11 · Run cases, groups and custom suites and update shared blocks | §2 groups, suites and block references, §6 frozen runs, §8 migration |
+| 12 · Exchange files and bind local values | §5 credential references, §7 import review and portable definitions |
+
+Use the full walkthrough to review the acceptance scenarios in §9 and milestone demonstrations in §10.
