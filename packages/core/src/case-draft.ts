@@ -89,6 +89,12 @@ export interface Step {
   /** ASSERT-03: a checkpoint linked to the check it follows. */
   readonly after?: string;
   /**
+   * MVP-32: stop in front of this operation during interactive diagnostic replay.
+   * It is a breakpoint, not content: it adds no step, no instruction text and no
+   * workbook row, and an ordinary run or a suite never stops for it.
+   */
+  readonly pauseBefore?: boolean;
+  /**
    * EDIT-03: the generated wording at the moment the override was written. When the
    * step's properties move on, the override is flagged stale for review.
    */
@@ -971,9 +977,18 @@ export function validateStep(step: Step): readonly FieldError[] {
 
 export function draftErrors(draft: CaseDraft): ReadonlyMap<string, readonly FieldError[]> {
   const map = new Map<string, readonly FieldError[]>();
+  const known = new Set(allSteps(draft).map((step) => step.id));
   for (const step of allSteps(draft)) {
     if (!step.enabled) continue;
-    const errors = validateStep(step);
+    const errors = [...validateStep(step)];
+    // ASSERT-03 / EDIT-02: a link into something a replacement removed has to be
+    // repaired explicitly. It is an issue of this step, reachable like any other.
+    if (step.after !== undefined && !known.has(step.after)) {
+      errors.push({
+        field: "after",
+        message: "The check this evidence follows is gone. Link it to a check that is still here.",
+      });
+    }
     if (errors.length > 0) map.set(step.id, errors);
   }
   return map;

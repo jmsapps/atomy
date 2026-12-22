@@ -75,6 +75,11 @@ export interface RunOptions {
   /** Where run evidence is written. */
   readonly artifactsRoot?: string;
   onProgress?(step: RunStepRecord, index: number, total: number): void;
+  /**
+   * MVP-32: called before an operation marked Pause before, and only while a
+   * diagnostic range is being replayed interactively. The run waits for it.
+   */
+  onPause?(step: PlannedStep, index: number): Promise<void>;
 }
 
 /**
@@ -340,6 +345,12 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         stopped = "the run was cancelled";
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
+      }
+
+      // MVP-32: a breakpoint belongs to diagnostic replay alone. A full run and a
+      // suite pass straight through it.
+      if (planned.step.pauseBefore === true && plan.diagnostic && options.onPause !== undefined) {
+        await options.onPause(planned, index);
       }
 
       const stepBegan = Date.now();

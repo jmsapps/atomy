@@ -1,6 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
-import { freezePlan, type CaseDefinition } from "@atomy/core";
-import { runCase, WorkspaceStore } from "@atomy/backend";
+import {
+  freezePlan,
+  resolveSetup,
+  type CaseDefinition,
+  type EditPosition,
+  type SetupPlan,
+} from "@atomy/core";
+import {
+  credentialValues,
+  executeAction,
+  executeAssertion,
+  runCase,
+  WorkspaceStore,
+} from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +171,182 @@ for (const target of TARGETS) {
       await expect(page.locator("#run-diagnostic")).toBeVisible();
       expect(store.listRuns(caseUuid)).toHaveLength(1);
       expect(store.listRuns(caseUuid)[0]?.outcome).toBe("incomplete");
+    });
+  });
+}
+
+for (const target of TARGETS) {
+  test.describe(`${target.name} setup boundaries for an edit (ST-11.1, EDIT-02)`, () => {
+    const credentials = credentialValues({
+      username: PRACTICE_ACCOUNT.email,
+      password: PRACTICE_ACCOUNT.password,
+    });
+
+    /** Run exactly what the boundary resolved, at the live page, and nothing else. */
+    async function replay(page: Page, setup: SetupPlan): Promise<void> {
+      const execution = { page, baseUrl: target.url, credentials, timeoutMs: 10_000 };
+      for (const planned of setup.setup) {
+        if (planned.step.kind === "assert") await executeAssertion(execution, planned.step);
+        else await executeAction(execution, planned.step);
+      }
+    }
+
+    function at(position: EditPosition): SetupPlan {
+      return resolveSetup(multiSectionCase(), {
+        position,
+        baseUrl: target.url,
+        available: { credentials: ["qa.username", "qa.password"] },
+      });
+    }
+
+    test("before the selected step leaves the page in front of it", async ({ page }) => {
+      const setup = at({ boundary: "before", stepId: "sign-in" });
+      expect(setup.blockers).toEqual([]);
+      expect(setup.setup.map((planned) => planned.stepId)).toEqual(["open", "email", "password"]);
+
+      await replay(page, setup);
+
+      // The credentials are in, the submission has not happened: the edit lands here.
+      await expect(page.getByLabel("Email", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.email);
+      await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Dashboard" })).toHaveCount(0);
+    });
+
+    test("after the selected step includes it, so the page has moved on", async ({ page }) => {
+      const setup = at({ boundary: "after", stepId: "sign-in" });
+      expect(setup.setup.map((planned) => planned.stepId)).toEqual([
+        "open",
+        "email",
+        "password",
+        "sign-in",
+      ]);
+
+      await replay(page, setup);
+      await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    });
+
+    test("an invalid position executes nothing at all", async ({ page }) => {
+      const setup = at({ boundary: "before", stepId: "no-such-step" });
+      expect(setup.blockers.map((blocker) => blocker.kind)).toEqual(["invalid-position"]);
+      expect(setup.setup).toEqual([]);
+
+      await replay(page, setup);
+      // Nothing ran, so nothing was opened.
+      expect(page.url()).toBe("about:blank");
+    });
+
+    test("the setup warns that it repeats the submission it replays", () => {
+      const setup = at({ boundary: "after", stepId: "sign-in" });
+      expect(setup.repeatedSubmissions.map((entry) => entry.stepId)).toEqual(["sign-in"]);
+    });
+  });
+}
+
+for (const target of TARGETS) {
+  test.describe(`${target.name} a breakpoint in diagnostic replay (ST-11.3, MVP-32)`, () => {
+    /** The login case with Pause before marked on the sign-in click. */
+    function withBreakpoint(uuid?: string): CaseDefinition {
+      const base = uuid === undefined ? multiSectionCase() : multiSectionCase(uuid);
+      return {
+        ...base,
+        sections: base.sections.map((section) => ({
+          ...section,
+          steps: section.steps.map((step) =>
+            step.id === "sign-in" ? { ...step, pauseBefore: true } : step,
+          ),
+        })),
+      };
+    }
+
+    test("a marked operation adds no step and no instruction of its own", () => {
+      const plan = freezePlan(withBreakpoint(), { baseUrl: target.url });
+      const marked = plan.steps.find((planned) => planned.stepId === "sign-in")!;
+
+      expect(marked.step.pauseBefore).toBe(true);
+      // MVP-32: the marker is not content. It leaves the instruction untouched and
+      // creates nothing of its own in the plan.
+      expect(marked.instruction).not.toContain("Pause");
+      expect(plan.steps.map((planned) => planned.stepId)).toEqual([
+        "open",
+        "email",
+        "password",
+        "sign-in",
+        "heading",
+        "account-menu",
+      ]);
+    });
+
+    test("an ordinary run passes straight through it and can still pass", async () => {
+      const plan = freezePlan(withBreakpoint(), { baseUrl: target.url });
+      let paused = 0;
+
+      const record = await runCase(plan, {
+        credentials: CREDENTIALS,
+        headless: true,
+        onPause: async () => {
+          paused += 1;
+        },
+      });
+
+      expect(paused).toBe(0);
+      expect(record.outcome, record.reason ?? "").toBe("passed");
+    });
+
+    test("the editor waits at the breakpoint until the analyst continues", async ({ page }) => {
+      const workspace = store.listWorkspaces()[0]!;
+      const caseUuid = store.createCase(workspace.id, "PAUSE-001", "Stops at the sign-in");
+      store.saveSnapshot(caseUuid, withBreakpoint(caseUuid), { expectedActiveRevisionId: null });
+
+      await page.goto(editor.url);
+      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
+      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
+      await page.getByRole("button", { name: "Use these credentials" }).click();
+      await page.getByLabel("Target URL").fill(`${target.url}/login`);
+      await page.getByRole("button", { name: "Open browser" }).click();
+      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+
+      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await page.getByRole("button", { name: "Open PAUSE-001" }).click();
+
+      const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+      await steps.filter({ hasText: "Check that the heading “Dashboard”" }).click();
+      await page.getByRole("button", { name: "Run to here" }).click();
+      await page.getByRole("button", { name: "Run this range" }).click();
+
+      // MVP-32: the replay stops in front of the marked operation and waits.
+      await expect(page.locator("#run-paused-step")).toContainText("Sign in", { timeout: 60_000 });
+      // It is genuinely waiting: the run has not finished while the notice is up.
+      await expect(page.locator("#cancel-run")).toBeEnabled();
+      await expect(page.locator("#run-outcome")).not.toContainText("Incomplete");
+
+      await page.locator("#resume-run").click();
+      await expect(page.locator("#run-outcome")).toContainText("Incomplete", { timeout: 60_000 });
+      await expect(page.locator("#run-paused")).toHaveCount(0);
+      expect(store.listRuns(caseUuid)[0]?.outcome).toBe("incomplete");
+    });
+
+    test("a diagnostic replay stops in front of it and stays Incomplete", async () => {
+      const plan = freezePlan(withBreakpoint(), {
+        baseUrl: target.url,
+        range: { throughStepId: "heading" },
+      });
+      const stops: string[] = [];
+
+      const record = await runCase(plan, {
+        credentials: CREDENTIALS,
+        headless: true,
+        onPause: async (planned) => {
+          stops.push(planned.stepId);
+        },
+      });
+
+      // It stopped once, in front of the operation that carries the marker, and the
+      // operation itself still ran once the replay continued.
+      expect(stops).toEqual(["sign-in"]);
+      expect(record.steps.find((step) => step.stepId === "sign-in")?.status).toBe("passed");
+      // EDIT-04: a partial range can never be a full pass, breakpoint or not.
+      expect(record.outcome).toBe("incomplete");
+      expect(record.steps.some((step) => step.instruction.includes("Pause"))).toBe(false);
     });
   });
 }

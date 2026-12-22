@@ -421,7 +421,7 @@ export function StepList({
         </div>
       )}
 
-      <div className="actions">
+      <div className="actions" id="step-actions">
         <button type="button" className="secondary" onClick={() => workspace.addSection("New section")}>
           Add section
         </button>

@@ -99,7 +99,7 @@ export interface Workspace {
   markSaved(): void;
   replace(draft: CaseDraft): void;
   /** REC-03: lay a finished recording out as numbered steps, with its staged blocks. */
-  applyRecording(recorded: RecordedDraft, keepTitle: boolean): void;
+  applyRecording(recorded: RecordedDraft, keepTitle: boolean, options?: { dirty?: boolean }): void;
   /** BLK-02: insert a reference pinned to the block's active revision. */
   insertBlock(block: BlockSummary, bindings: Readonly<Record<string, string>>): void;
   /** BLK-04: run this case over the chosen rows of one table revision. */
@@ -372,9 +372,11 @@ export function useWorkspace(): Workspace {
       setFuture([]);
       setDraft(next);
     },
-    applyRecording: (recorded, keepTitle) =>
+    applyRecording: (recorded, keepTitle, options) =>
       change((current) => ({
         ...recorded.draft,
+        // REC-04: a recording merged into an open case is unsaved work until Save.
+        ...(options?.dirty === true ? { dirty: true } : {}),
         uuid: current.uuid,
         title: keepTitle ? current.title : recorded.draft.title,
         reqId: current.reqId,

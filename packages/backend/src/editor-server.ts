@@ -67,7 +67,13 @@ import {
   settle,
   type ExecutionContext,
 } from "./step-execution.js";
-import { freezePlan, type RunRange } from "@atomy/core";
+import {
+  freezePlan,
+  resolveSetup,
+  type EditPosition,
+  type RunRange,
+  type SetupBoundary,
+} from "@atomy/core";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { commitImport, planImport, type ImportPreview } from "./workbook-import.js";
@@ -1048,6 +1054,11 @@ export class EditorServer {
           return ok();
         }
 
+        case "prepare-position": {
+          await this.#preparePosition(command.body, socket);
+          return ok();
+        }
+
         case "block-usage":
           this.#send(socket, this.#usageEvent(command.body.blockUuid));
           return ok();
@@ -1411,6 +1422,13 @@ export class EditorServer {
 
         case "cancel-run":
           this.#cancelRun?.abort();
+          // MVP-32: a run waiting at a breakpoint has to be let go before it can
+          // notice it was cancelled.
+          this.#releaseRun?.();
+          return ok();
+
+        case "resume-run":
+          this.#releaseRun?.();
           return ok();
 
         case "open-run": {
@@ -1434,6 +1452,9 @@ export class EditorServer {
       this.#send(socket, { type: "ack", id: command.id, ok: false, error: message });
     }
   }
+
+  /** MVP-32: resolves the diagnostic replay that is waiting at a breakpoint. */
+  #releaseRun: (() => void) | null = null;
 
   /** EDIT-04 / RUN-04: run the active revision against the open target, headed. */
   async #run(caseUuid: string, socket: WebSocket, range: RunRange = {}): Promise<void> {
@@ -1512,6 +1533,21 @@ export class EditorServer {
         onProgress: (step, index, total) => {
           this.#send(socket, { type: "run-progress", caseUuid, index, total, step: stepMessage(step) });
         },
+        // MVP-32: only a diagnostic range stops here, and only until the analyst
+        // says to continue. The breakpoint itself is never recorded as a step.
+        onPause: async (planned, index) => {
+          this.#send(socket, {
+            type: "run-paused",
+            caseUuid,
+            stepId: planned.stepId,
+            instruction: planned.instruction,
+            index,
+          });
+          await new Promise<void>((resolve) => {
+            this.#releaseRun = resolve;
+          });
+          this.#releaseRun = null;
+        },
       });
 
       store.recordRun(record);
@@ -1526,6 +1562,7 @@ export class EditorServer {
       this.#publishLibrary({});
     } finally {
       this.#cancelRun = null;
+      this.#releaseRun = null;
     }
   }
 
@@ -1654,6 +1691,144 @@ export class EditorServer {
       // However this ends, capture never stays suspended behind it.
       if (!decided) await recorder.abandonInsertion(page);
     }
+  }
+
+  /**
+   * REC-04: put the live page where an edit will be made. Without a confirmation
+   * this only previews what would be replayed; with one it replays exactly that
+   * setup with capture suspended and hands the same page to the recorder.
+   */
+  async #preparePosition(
+    body: {
+      caseUuid: string;
+      boundary: SetupBoundary;
+      stepId?: string;
+      occurrence?: string;
+      confirm?: boolean;
+    },
+    socket: WebSocket,
+  ): Promise<void> {
+    const store = this.#store();
+    // PROJ-04: the setup is the one the case would actually run, so it is resolved
+    // from the saved revision and never from an unsaved draft.
+    const definition = store.readActive(body.caseUuid);
+    if (definition === null) throw new Error("Save the case before preparing the page for an edit.");
+
+    const profile = this.#options.controller.profile;
+    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? null;
+    if (baseUrl === null) {
+      throw new Error("Needs destination: give this case a start page, or open a browser to prepare it.");
+    }
+
+    const dataset = store.datasetFor(definition);
+    const rows = selectedRows(definition.dataset, dataset);
+    const position: EditPosition = {
+      boundary: body.boundary,
+      ...(body.stepId === undefined ? {} : { stepId: body.stepId }),
+      ...(body.occurrence === undefined ? {} : { occurrence: body.occurrence }),
+    };
+
+    const setup = resolveSetup(definition, {
+      position,
+      baseUrl,
+      environmentLabel: profile?.environmentLabel ?? "Local",
+      approvedOrigins: profile?.approvedOrigins ?? [],
+      resolveBlock: store.blockResolver(),
+      ...(rows[0] === undefined ? {} : { row: rows[0] }),
+      available: { credentials: await this.#boundReferences(definition, baseUrl) },
+    });
+
+    if (body.confirm !== true) {
+      this.#send(socket, {
+        type: "setup-preview",
+        caseUuid: body.caseUuid,
+        boundary: body.boundary,
+        stepId: body.stepId ?? null,
+        setup: setup.setup.map((planned) => planned.instruction),
+        repeats: setup.repeatedSubmissions.map((entry) => entry.instruction),
+        blockers: setup.blockers.map((blocker) => ({ kind: blocker.kind, detail: blocker.detail })),
+      });
+      return;
+    }
+
+    if (setup.blockers.length > 0) {
+      throw new Error(setup.blockers.map((blocker) => blocker.detail).join("; "));
+    }
+
+    const recorder = this.#recorderOrThrow();
+    const page = this.#options.controller.page;
+    if (page === null) throw new Error("No target is open.");
+    if (recorder.mode === "recording" || recorder.mode === "paused") {
+      throw new Error("Finish or cancel the recording in progress first.");
+    }
+
+    const references = new Set<string>();
+    for (const planned of setup.setup) {
+      for (const id of credentialIdsIn(planned.step.value)) references.add(id);
+    }
+    const values = await this.#credentialsForReferences([...references], baseUrl, definition.name);
+
+    // REC-04: when setup replayed, the page is already where the edit belongs and
+    // the case already carries its own start, so the recording suggests none. A
+    // position with nothing before it still owns the opening navigation.
+    await recorder.start(page, { seedStart: setup.setup.length === 0 });
+    // MVP-14: both sides of the edit, so an interruption can be recovered exactly.
+    recorder.setEdit({
+      caseUuid: body.caseUuid,
+      boundary: body.boundary,
+      stepId: body.stepId ?? null,
+      replacing: setup.replaced.map((planned) => planned.stepId),
+    });
+    await recorder.beginInsertion(page);
+    const execution: ExecutionContext = {
+      page,
+      baseUrl,
+      ...(values.size === 0 ? {} : { credentials: values }),
+      timeoutMs: 10_000,
+    };
+
+    let decided = false;
+    try {
+      for (const [index, planned] of setup.setup.entries()) {
+        try {
+          if (planned.step.kind === "assert") await executeAssertion(execution, planned.step);
+          else await executeAction(execution, planned.step);
+        } catch (cause) {
+          const reason =
+            cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+          // REC-04: the draft is untouched and capture waits, paused, for the
+          // analyst to put the page right by hand.
+          decided = true;
+          await recorder.failInsertion(page, {
+            blockName: "Setup",
+            operationNumber: index + 1,
+            instruction: planned.instruction,
+            reason,
+            url: page.url(),
+          });
+          return;
+        }
+      }
+
+      await settle(page, 2000).catch(() => undefined);
+      decided = true;
+      await recorder.abandonInsertion(page);
+      this.#send(socket, {
+        type: "position-prepared",
+        caseUuid: body.caseUuid,
+        boundary: body.boundary,
+        stepId: body.stepId ?? null,
+      });
+    } finally {
+      if (!decided) await recorder.abandonInsertion(page);
+    }
+  }
+
+  /** CRED-01: the references this project can already bind, without revealing any. */
+  async #boundReferences(definition: CaseDefinition, baseUrl: string): Promise<readonly string[]> {
+    const plan = freezePlan(definition, { baseUrl });
+    const { values } = await this.#bindCredentials(plan.requiredCredentials);
+    return [...values.keys()];
   }
 
   #recorderOrThrow(): RecorderSession {
@@ -1814,7 +1989,8 @@ export class EditorServer {
         this.#workspaceId(),
         checkpoint.sessionId,
         JSON.stringify(checkpoint),
-        null,
+        // REC-04: a recording prepared at a position belongs to the case it edits.
+        checkpoint.edit?.caseUuid ?? null,
       );
       this.#publishRecordings();
     } catch (cause) {
@@ -2080,6 +2256,7 @@ export class EditorServer {
       })),
       gapFlagged: snapshot.gapFlagged,
       pauseReason: snapshot.pauseReason,
+      preparing: snapshot.preparing,
       credentialsSet: recorder.hasCredentials,
       insertion: recorder.insertion,
       insertRequests: recorder.insertRequests,

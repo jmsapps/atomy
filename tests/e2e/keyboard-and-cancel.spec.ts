@@ -161,3 +161,93 @@ test("cancelling a run keeps the results that already completed (OPS-02)", async
   expect(stored.steps.filter((step) => step.status === "passed").length).toBeGreaterThan(1);
   expect(stored.steps.some((step) => step.errorCategory === "cancelled")).toBe(true);
 });
+
+test("walks to every issue and repairs a broken evidence link by keyboard (ST-11.2, OPS-02)", async ({
+  page,
+}) => {
+  editor = await startEditor();
+  const uuid = editor.store.createCase(editor.workspaceId, "KEY-005", "Needs repair");
+  editor.store.saveSnapshot(
+    uuid,
+    {
+      schemaVersion: 1,
+      kind: "case",
+      uuid,
+      id: "KEY-005",
+      name: "Needs repair",
+      revisionId: crypto.randomUUID(),
+      sections: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            { id: "open", kind: "action", action: "goto", value: "/login", enabled: true },
+            {
+              id: "heading",
+              kind: "assert",
+              enabled: true,
+              target: { role: "heading", name: "Sign in" },
+              property: "visibility",
+              operator: "visible",
+            },
+            {
+              id: "shot",
+              kind: "screenshot",
+              enabled: true,
+              caption: "the sign-in page",
+              // EDIT-02: the check this evidence followed was replaced away.
+              after: "gone",
+            },
+          ],
+        },
+      ],
+    },
+    { expectedActiveRevisionId: null },
+  );
+
+  await page.goto(editor.url);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", { name: "Open KEY-005" }).click();
+
+  // The broken link is counted where the analyst is working, before any save attempt.
+  await expect(page.locator("#issue-count")).toHaveText("1 issue to fix");
+
+  // A second problem: the check loses the element it acts on.
+  const rows = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+  await rows.nth(1).click();
+  await page.locator("#step-target").fill("");
+  await expect(page.locator("#issue-count")).toHaveText("2 issues to fix");
+
+  const next = page.locator("#next-issue");
+  await expect(next).toHaveText("Go to first issue");
+  await next.focus();
+  await page.keyboard.press("Enter");
+
+  // The first problem is the check with nothing to act on, focused in place.
+  const target = page.locator("#step-target");
+  await expect(target).toHaveAttribute("aria-invalid", "true");
+  await expect(target).toBeFocused();
+  await page.keyboard.type("Sign in");
+  await expect(target).toHaveAttribute("aria-invalid", "false");
+
+  await next.focus();
+  await expect(next).toHaveText("Next issue");
+  await page.keyboard.press("Enter");
+
+  // The second is the broken evidence link, reachable directly and repairable here.
+  const link = page.locator("#step-after");
+  await expect(link).toHaveAttribute("aria-invalid", "true");
+  await expect(link).toBeFocused();
+  await expect(page.locator("#step-after-error")).toContainText("Link it to a check");
+  await link.selectOption("heading");
+  await expect(link).toHaveAttribute("aria-invalid", "false");
+
+  // Nothing left to fix, and Save goes through from where the repair happened.
+  await expect(page.locator("#issue-bar")).toHaveCount(0);
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await save.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Unsaved changes")).toBeHidden();
+  expect(editor.store.readActive(uuid)!.sections[0]!.steps.find((step) => step.id === "shot")?.after)
+    .toBe("heading");
+});

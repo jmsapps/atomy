@@ -1375,6 +1375,75 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
     expect(store.readRecording("session-missing")).toBeNull();
   });
 
+  it("keeps both sides of an interrupted edit, and whose case it belongs to", () => {
+    // REC-04 / MVP-14: the position and the operations the edit would replace are
+    // checkpointed with the recording, so the original is recoverable.
+    const edit = JSON.stringify({
+      sessionId: "session-2",
+      kind: "case",
+      startPath: null,
+      boundaries: [{ from: 1, to: 1, text: "Replace the customer click" }],
+      steps: [],
+      edit: {
+        caseUuid: "case-7",
+        boundary: "replace",
+        stepId: "open-customer",
+        replacing: ["open-customer"],
+      },
+    });
+    store.checkpointRecording(workspace, "session-2", edit, "case-7");
+
+    const recovered = store.readRecording("session-2")!;
+    expect(recovered.caseUuid).toBe("case-7");
+    const payload = JSON.parse(recovered.payload) as { edit: Record<string, unknown> };
+    expect(payload.edit).toEqual({
+      caseUuid: "case-7",
+      boundary: "replace",
+      stepId: "open-customer",
+      replacing: ["open-customer"],
+    });
+    expect(store.listRecordings(workspace)[0]?.caseUuid).toBe("case-7");
+  });
+
+  it("saves and reads back a breakpoint without turning it into content", () => {
+    // MVP-32: Pause before is a saved property of an operation, not a step.
+    const uuid = store.createCase(workspace, "PAUSE-001", "Has a breakpoint");
+    store.saveSnapshot(
+      uuid,
+      {
+        schemaVersion: 1,
+        kind: "case",
+        uuid,
+        id: "PAUSE-001",
+        name: "Has a breakpoint",
+        revisionId: "33333333-3333-4333-8333-333333333333",
+        sections: [
+          {
+            id: "main",
+            name: "Main",
+            steps: [
+              { id: "open", kind: "action", enabled: true, action: "goto", value: "http://127.0.0.1:5174/login" },
+              {
+                id: "sign-in",
+                kind: "action",
+                enabled: true,
+                action: "click",
+                target: { role: "button", name: "Sign in" },
+                pauseBefore: true,
+              },
+            ],
+          },
+        ],
+      },
+      { expectedActiveRevisionId: null },
+    );
+
+    const saved = store.readActive(uuid)!;
+    expect(saved.sections[0]!.steps).toHaveLength(2);
+    expect(saved.sections[0]!.steps[1]!.pauseBefore).toBe(true);
+    expect(saved.sections[0]!.steps[0]!.pauseBefore).toBeUndefined();
+  });
+
   it("clears the temporary state on discard", () => {
     store.checkpointRecording(workspace, "session-1", payload(1), null);
     store.discardRecording("session-1");

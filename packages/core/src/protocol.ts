@@ -10,6 +10,7 @@ import {
   type BrowserSettings,
   type Viewport,
 } from "./browsers.js";
+import type { SetupBoundary } from "./run-plan.js";
 
 /** GUI-07: typed commands, acknowledgements and status events over one authenticated channel. */
 
@@ -163,6 +164,25 @@ export interface ExtractBlockCommand {
   readonly stepIds: readonly string[];
   /** The draft as it stands, so unsaved edits are not lost by the swap. */
   readonly definition: unknown;
+}
+
+/** MVP-32: let a diagnostic replay continue from the breakpoint it stopped at. */
+export interface ResumeRunCommand {
+  readonly type: "resume-run";
+}
+
+/**
+ * REC-04: put the live page where an edit will be made. Sent without `confirm` it
+ * previews the setup; with `confirm` it replays that setup with capture off and
+ * hands the same page to the recorder.
+ */
+export interface PreparePositionCommand {
+  readonly type: "prepare-position";
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId?: string;
+  readonly occurrence?: string;
+  readonly confirm?: boolean;
 }
 
 /** PROJ-05: run this block at the live page and record one reference for it. */
@@ -351,6 +371,8 @@ export type CommandBody =
   | UpgradeBlockCommand
   | BlockUsageCommand
   | InsertBlockCommand
+  | PreparePositionCommand
+  | ResumeRunCommand
   | CreateCaseCommand
   | CaseRefCommand
   | SaveCaseCommand
@@ -469,6 +491,8 @@ export interface RecorderEventMessage {
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
+  /** REC-04: setup is running at the live page and nothing is being captured yet. */
+  readonly preparing: boolean;
   readonly credentialsSet: boolean;
   /** MVP-26: the insertion that stopped, naming its action and the page it is on. */
   readonly insertion: {
@@ -633,6 +657,35 @@ export interface RecordingRecoveredEvent {
 export interface RecordingsEvent {
   readonly type: "recordings";
   readonly recordings: readonly RecoverableRecording[];
+}
+
+/** MVP-32: diagnostic replay stopped in front of an operation marked Pause before. */
+export interface RunPausedEvent {
+  readonly type: "run-paused";
+  readonly caseUuid: string;
+  readonly stepId: string;
+  readonly instruction: string;
+  readonly index: number;
+}
+
+/** REC-04: what preparing this position would replay, before anything is opened. */
+export interface SetupPreviewEvent {
+  readonly type: "setup-preview";
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId: string | null;
+  readonly setup: readonly string[];
+  /** EDIT-04: setup actions whose replay repeats something the application did. */
+  readonly repeats: readonly string[];
+  readonly blockers: readonly { kind: string; detail: string }[];
+}
+
+/** REC-04: the setup ran and the recorder now owns the page at this position. */
+export interface PositionPreparedEvent {
+  readonly type: "position-prepared";
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId: string | null;
 }
 
 /** REC-05: the checkpoint could not be written; the live draft is kept for retry. */
@@ -917,6 +970,9 @@ export type ServerEvent =
   | RecordingsEvent
   | RecordingRecoveredEvent
   | RecordingPublishedEvent
+  | SetupPreviewEvent
+  | RunPausedEvent
+  | PositionPreparedEvent
   | CheckpointFailedEvent;
 
 const SIMPLE_TYPES = new Set([
@@ -1225,6 +1281,33 @@ export function parseCommand(raw: unknown): Command | null {
       ...(typeof record["tag"] === "string" ? { tag: record["tag"] } : {}),
     };
     return { id, body };
+  }
+
+  if (type === "resume-run") return { id, body: { type: "resume-run" } };
+
+  if (type === "prepare-position") {
+    const caseUuid = record["caseUuid"];
+    const boundary = record["boundary"];
+    if (typeof caseUuid !== "string" || caseUuid === "") return null;
+    if (boundary !== "before" && boundary !== "after" && boundary !== "replace" && boundary !== "append") {
+      return null;
+    }
+    const stepId = record["stepId"];
+    const occurrence = record["occurrence"];
+    if (stepId !== undefined && (typeof stepId !== "string" || stepId === "")) return null;
+    if (occurrence !== undefined && typeof occurrence !== "string") return null;
+    if (boundary !== "append" && typeof stepId !== "string") return null;
+    return {
+      id,
+      body: {
+        type: "prepare-position",
+        caseUuid,
+        boundary,
+        ...(typeof stepId === "string" ? { stepId } : {}),
+        ...(typeof occurrence === "string" && occurrence !== "" ? { occurrence } : {}),
+        ...(record["confirm"] === true ? { confirm: true } : {}),
+      },
+    };
   }
 
   if (type === "insert-block") {

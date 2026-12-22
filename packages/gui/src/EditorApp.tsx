@@ -22,6 +22,7 @@ import type {
   RunStepMessage,
   RunSummaryMessage,
   ServerEvent,
+  SetupBoundary,
   TargetState,
 } from "@atomy/core";
 import {
@@ -125,6 +126,21 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [pendingOperations, setPendingOperations] = useState(0);
   // MVP-26: the insertion that stopped, until it is retried or capture resumes.
   const [insertion, setInsertion] = useState<RecorderEventMessage["insertion"]>(null);
+  // REC-04: setup is running at the live page; nothing is captured yet.
+  const [preparing, setPreparing] = useState(false);
+  // OPS-02: which problem the issue cursor is on, so Next issue walks them all.
+  const [issueCursor, setIssueCursor] = useState(0);
+  // MVP-32: the breakpoint a diagnostic replay is waiting at, if any.
+  const [runPaused, setRunPaused] = useState<{ stepId: string; instruction: string } | null>(null);
+  // MVP-14: an interrupted edit recovered from a checkpoint, awaiting a decision.
+  const [recoveredEdit, setRecoveredEdit] = useState<{
+    sessionId: string;
+    boundary: SetupBoundary;
+    stepId: string | null;
+    caseUuid: string;
+    replacing: readonly string[];
+    instructions: readonly string[];
+  } | null>(null);
   const insertRequests = useRef<number | null>(null);
   const [stopChoice, setStopChoice] = useState(false);
   // REC-03: Save Step from the Stop prompt opens the same dialog, then proceeds
@@ -184,6 +200,19 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     setup: readonly string[];
     warnings: readonly string[];
   } | null>(null);
+  // REC-04: what preparing the live page would replay, before anything is opened.
+  const [setupPreview, setSetupPreview] = useState<{
+    boundary: SetupBoundary;
+    stepId: string | null;
+    setup: readonly string[];
+    repeats: readonly string[];
+    blockers: readonly { kind: string; detail: string }[];
+  } | null>(null);
+  // REC-04: where a prepared recording will land once it is finished.
+  const [insertAt, setInsertAt] = useState<{
+    boundary: SetupBoundary;
+    instructionId: string | null;
+  } | null>(null);
   const [tab, setTab] = useState<Tab>("instructions");
   const channel = useRef<Connection | null>(null);
   const prefilled = useRef(false);
@@ -239,20 +268,62 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setCheckpointError(event.reason);
         return;
       }
+      if (event.type === "run-paused") {
+        setRunPaused({ stepId: event.stepId, instruction: event.instruction });
+        return;
+      }
+      if (event.type === "setup-preview") {
+        setSetupPreview({
+          boundary: event.boundary,
+          stepId: event.stepId,
+          setup: event.setup,
+          repeats: event.repeats,
+          blockers: event.blockers,
+        });
+        return;
+      }
+      if (event.type === "position-prepared") {
+        // REC-04: the page is ready and capture is on. What is recorded from here
+        // lands at this position when the recording is finished.
+        setSetupPreview(null);
+        return;
+      }
       if (event.type === "recording-recovered") {
         // REC-05: recovery opens the review. Nothing is executed and no target opens.
         const checkpoint = JSON.parse(event.payload) as {
           boundaries: readonly { text?: string; expectedResult?: string }[];
           steps: readonly { step: unknown; sequences: readonly number[] }[];
+          edit?: {
+            caseUuid: string;
+            boundary: SetupBoundary;
+            stepId: string | null;
+            replacing: readonly string[];
+          } | null;
         };
         const recovered = draftFromRecording(
           checkpoint.steps as never,
           checkpoint.boundaries.map((boundary, index) => ({ from: index, to: index, ...boundary })),
           workspace.draft.title,
         );
+        setCheckpointError("");
+        // MVP-14 / REC-04: an interrupted edit is reviewed where it belongs rather
+        // than becoming a case of its own. The open draft is left exactly as it is
+        // until the analyst chooses what to do with the recovered position.
+        if (checkpoint.edit != null) {
+          setRecoveredEdit({
+            sessionId: event.sessionId,
+            boundary: checkpoint.edit.boundary,
+            stepId: checkpoint.edit.stepId,
+            caseUuid: checkpoint.edit.caseUuid,
+            replacing: checkpoint.edit.replacing,
+            instructions: recovered.draft.sections
+              .flatMap((section) => section.instructions ?? [])
+              .map((instruction) => instruction.text ?? instruction.id),
+          });
+          return;
+        }
         workspace.applyRecording(recovered, false);
         setStagedBlocks(recovered.blocks);
-        setCheckpointError("");
         return;
       }
       if (event.type === "credentials") {
@@ -386,6 +457,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       if (event.type === "run-finished") {
         setDiagnostic(event.diagnostic);
         setRunning(false);
+        setRunPaused(null);
         setRunProgress(null);
         setRunSummary(event.summary);
         setRunSteps(event.steps);
@@ -413,6 +485,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setRecorderBoundaries([...event.boundaries]);
         setPendingOperations(event.pending);
         setInsertion(event.insertion);
+        setPreparing(event.preparing);
         // PROJ-05: Insert on the strip opens the block list in the manager. The
         // first snapshot only establishes where the count already was.
         const asked = insertRequests.current;
@@ -475,24 +548,42 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   );
 
   /**
+   * OPS-02: every problem that stops this case being saved, in the order it sits in
+   * the list — an unreviewed value, an unusable property or a link to evidence that
+   * is no longer there.
+   */
+  const issues = workspace.draft.sections
+    .flatMap((section) => section.steps)
+    .flatMap((step) =>
+      (workspace.errors.get(step.id) ?? []).map((problem) => ({ stepId: step.id, problem })),
+    );
+
+  const goToIssue = useCallback(
+    (at: number): void => {
+      const issue = issues[at];
+      if (issue === undefined) return;
+      workspace.select(issue.stepId);
+      setError(`${issue.stepId}: ${issue.problem.message}`);
+      window.requestAnimationFrame(() => {
+        const field =
+          document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
+          document.querySelector<HTMLElement>(`#step-${issue.problem.field}`);
+        field?.focus();
+      });
+    },
+    [issues, workspace],
+  );
+
+  /**
    * OPS-02: a save that cannot succeed says why in words and puts the caret in the
    * first field that has to change, so the keyboard alone is enough to recover.
    */
   const focusFirstInvalid = useCallback((): boolean => {
-    const steps = workspace.draft.sections.flatMap((section) => section.steps);
-    const firstInvalid = steps.find((step) => (workspace.errors.get(step.id)?.length ?? 0) > 0);
-    if (firstInvalid === undefined) return false;
-    const problem = workspace.errors.get(firstInvalid.id)![0]!;
-    workspace.select(firstInvalid.id);
-    setError(`${firstInvalid.id}: ${problem.message}`);
-    window.requestAnimationFrame(() => {
-      const field =
-        document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
-        document.querySelector<HTMLElement>(`#step-${problem.field}`);
-      field?.focus();
-    });
+    if (issues.length === 0) return false;
+    setIssueCursor(1);
+    goToIssue(0);
     return true;
-  }, [workspace]);
+  }, [goToIssue, issues]);
 
   const send = useCallback(async (body: Parameters<NonNullable<typeof channel.current>["send"]>[0]) => {
     setBusy(true);
@@ -560,8 +651,13 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         <p className="muted" id="connection-state">
           {connected ? "Connected" : connection === "connecting" ? "Connecting" : "Disconnected"}
         </p>
-        <p id="recording-mode" className={mode === "recording" && !inspecting ? "status-recording" : "muted"}>
-          {inspecting ? "Inspecting" : MODE_WORDING[mode]}
+        <p
+          id="recording-mode"
+          className={mode === "recording" && !inspecting && !preparing ? "status-recording" : "muted"}
+        >
+          {/* REC-04: capture is suspended while setup or a block runs, so the
+              session says what it is doing rather than claiming to be recording. */}
+          {preparing ? "Setting up" : inspecting ? "Inspecting" : MODE_WORDING[mode]}
         </p>
         {workspace.draft.dirty && (
           <p className="muted" id="unsaved-state">
@@ -944,7 +1040,28 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     The workbook requirement this case proves. A report row needs it.
                   </p>
                 </div>
-                <div className="actions">
+                {issues.length > 0 && (
+                  <div className="actions" id="issue-bar">
+                    <span className="error" id="issue-count">
+                      {issues.length === 1 ? "1 issue to fix" : `${issues.length} issues to fix`}
+                    </span>
+                    <button
+                      id="next-issue"
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        // The first activation goes to the first problem; each one
+                        // after that moves on, wrapping when the last is reached.
+                        const at = issueCursor % issues.length;
+                        setIssueCursor(at + 1);
+                        goToIssue(at);
+                      }}
+                    >
+                      {issueCursor === 0 ? "Go to first issue" : "Next issue"}
+                    </button>
+                  </div>
+                )}
+                <div className="actions" id="case-actions">
                   <button
                     id="save-case"
                     type="button"
@@ -1036,7 +1153,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   <button
                     id="record"
                     type="button"
-                    disabled={busy || !recordable || (mode === "recording" && !inspecting)}
+                    disabled={busy || preparing || !recordable || (mode === "recording" && !inspecting)}
                     onClick={() => {
                       setInspecting(false);
                       void send({ type: mode === "paused" ? "resume-recording" : "start-recording" });
@@ -1048,7 +1165,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     id="pause"
                     type="button"
                     className="secondary"
-                    disabled={busy || mode !== "recording"}
+                    disabled={busy || preparing || mode !== "recording"}
                     onClick={() => void send({ type: "pause-recording" })}
                   >
                     Pause
@@ -1057,7 +1174,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     id="save-step"
                     type="button"
                     className="secondary"
-                    disabled={busy || mode !== "recording"}
+                    disabled={busy || preparing || mode !== "recording"}
                     onClick={() => void send({ type: "save-step" })}
                   >
                     Save Step
@@ -1066,7 +1183,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     id="finish"
                     type="button"
                     className="secondary"
-                    disabled={busy || (mode !== "recording" && mode !== "paused")}
+                    disabled={busy || preparing || (mode !== "recording" && mode !== "paused")}
                     onClick={() => {
                       // REC-03: operations left over at Stop are never silently
                       // turned into a final step. REC-04: a replacement is already
@@ -1096,7 +1213,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     id="screenshot"
                     type="button"
                     className="secondary"
-                    disabled={busy || targetState !== "open"}
+                    disabled={busy || preparing || targetState !== "open"}
                     onClick={() => void send({ type: "capture-checkpoint" })}
                   >
                     Screenshot
@@ -1105,7 +1222,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     id="inspect"
                     type="button"
                     className="secondary"
-                    disabled={busy || targetState !== "open" || inspecting}
+                    disabled={busy || preparing || targetState !== "open" || inspecting}
                     onClick={() => {
                       setInspecting(true);
                       void send({ type: "inspect" });
@@ -1488,6 +1605,28 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     };
                   });
 
+                  // REC-04: a prepared recording lands at the position it was
+                  // prepared for; an ordinary one follows what is already there.
+                  const anchor =
+                    insertAt === null
+                      ? undefined
+                      : workspace.steps.find(
+                          (entry) => entry.instruction.id === insertAt.instructionId,
+                        );
+                  let placement: { sectionId: string; index: number } | undefined;
+                  if (anchor !== undefined && insertAt !== null) {
+                    const section = base.sections.find((entry) => entry.id === anchor.sectionId);
+                    const index =
+                      insertAt.boundary === "before"
+                        ? (section?.steps.findIndex(
+                            (step) => step.id === anchor.operations[0]!.id,
+                          ) ?? -1)
+                        : (section?.steps.findIndex(
+                            (step) => step.id === anchor.operations.at(-1)!.id,
+                          ) ?? -1) + 1;
+                    if (index >= 0) placement = { sectionId: anchor.sectionId, index };
+                  }
+
                   const recorded = draftFromRecording(
                     reduced as never,
                     recorderBoundaries.map((boundary, index) => ({
@@ -1497,8 +1636,15 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     })),
                     base.title,
                     base,
+                    placement,
                   );
-                  workspace.applyRecording(recorded, true);
+                  workspace.applyRecording(recorded, true, {
+                    dirty: openCaseUuid !== null,
+                  });
+                  // REC-04: the new step is selected, so the analyst sees where it landed.
+                  const landed = recorded.instructionIds[0];
+                  if (insertAt !== null && landed !== undefined) workspace.selectInstruction(landed);
+                  setInsertAt(null);
                   setStagedBlocks((current) => [...current, ...recorded.blocks]);
                   setRecorderSteps([]);
                   // REC-01: the recording is now the draft's, so the kind is free again.
@@ -1526,12 +1672,35 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   })
                 }
                   workspace={workspace}
-                  canRecordOver={recordable && !busy && replacingStepId === null && mode !== "recording" && mode !== "paused"}
+                  canRecordOver={
+                    recordable &&
+                    !busy &&
+                    replacingStepId === null &&
+                    mode !== "recording" &&
+                    mode !== "paused" &&
+                    !(openCaseUuid !== null && workspace.draft.dirty)
+                  }
                   onRecordOver={(stepId) => {
                     setReplacingStepId(stepId);
                     setBrokenLinks([]);
                     setInspecting(false);
-                    void send({ type: "start-recording" }).then((result) => {
+                    setError("");
+                    if (openCaseUuid === null) {
+                      // An unsaved draft has no revision to replay, so the old
+                      // behaviour stands: record from the page as it is.
+                      void send({ type: "start-recording" }).then((result) => {
+                        if (result?.ok !== true) setReplacingStepId(null);
+                      });
+                      return;
+                    }
+                    // REC-04: the page is put in front of the step being replaced
+                    // before any of it is recorded over.
+                    void send({
+                      type: "prepare-position",
+                      caseUuid: openCaseUuid,
+                      boundary: "replace",
+                      stepId,
+                    }).then((result) => {
                       if (result?.ok !== true) setReplacingStepId(null);
                     });
                   }}
@@ -1564,6 +1733,24 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       kind={recordingKind}
                       busy={busy}
                       stageBlocks={openCaseUuid === null}
+                      canRecord={
+                        openCaseUuid !== null && targetState === "open" && !workspace.draft.dirty
+                      }
+                      onRecordAt={(placement) => {
+                        const anchor = workspace.selectedStep;
+                        if (openCaseUuid === null || anchor === undefined) return;
+                        // REC-04: the position is named, nothing is replayed yet.
+                        setInsertAt({ boundary: placement, instructionId: anchor.instruction.id });
+                        setError("");
+                        void send({
+                          type: "prepare-position",
+                          caseUuid: openCaseUuid,
+                          boundary: placement,
+                          stepId: anchor.operations[placement === "before" ? 0 : anchor.operations.length - 1]!.id,
+                        }).then((result) => {
+                          if (result?.ok !== true) setInsertAt(null);
+                        });
+                      }}
                       newBlockIdentity={(name) => ({
                         uuid: newUuid(),
                         id: slugify(name),
@@ -1631,6 +1818,181 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   />
                 </div>
               </div>
+
+              {recoveredEdit !== null && (
+                <section className="panel" aria-labelledby="recovered-edit-heading">
+                  <div className="panel-head">
+                    <h2 id="recovered-edit-heading">
+                      {`Interrupted edit · ${recoveredEdit.boundary} ${recoveredEdit.stepId ?? "the case"}`}
+                    </h2>
+                  </div>
+                  <p className="muted" id="recovered-edit-note">
+                    This edit stopped before it was finished. Nothing has been changed and
+                    nothing has been run.
+                  </p>
+                  <ol className="recorded-list" aria-label="Confirmed steps of the interrupted edit">
+                    {recoveredEdit.instructions.map((text, index) => (
+                      <li key={`${text}-${index}`}>{text}</li>
+                    ))}
+                  </ol>
+                  {recoveredEdit.instructions.length === 0 && (
+                    <p className="muted" id="recovered-edit-empty">
+                      No step was confirmed before it stopped.
+                    </p>
+                  )}
+                  <div className="actions">
+                    <button
+                      id="prepare-recovered"
+                      type="button"
+                      disabled={busy || targetState !== "open"}
+                      onClick={() => {
+                        // REC-04: preparing again is a deliberate choice, and it starts
+                        // a clean recording — the interrupted one is dropped with its
+                        // checkpoint, so none of its operations can come back.
+                        const edit = recoveredEdit;
+                        setRecoveredEdit(null);
+                        void send({ type: "discard-recording", sessionId: edit.sessionId });
+                        void send({
+                          type: "prepare-position",
+                          caseUuid: edit.caseUuid,
+                          boundary: edit.boundary,
+                          ...(edit.stepId === null ? {} : { stepId: edit.stepId }),
+                        });
+                        if (edit.boundary === "replace") {
+                          setReplacingStepId(edit.stepId);
+                        } else {
+                          const anchor = workspace.steps.find((entry) =>
+                            entry.operations.some((operation) => operation.id === edit.stepId),
+                          );
+                          setInsertAt(
+                            anchor === undefined
+                              ? null
+                              : { boundary: edit.boundary, instructionId: anchor.instruction.id },
+                          );
+                        }
+                      }}
+                    >
+                      Prepare the page again
+                    </button>
+                    <button
+                      id="discard-recovered"
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        const edit = recoveredEdit;
+                        setRecoveredEdit(null);
+                        void send({ type: "discard-recording", sessionId: edit.sessionId });
+                      }}
+                    >
+                      Discard this edit
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {runPaused !== null && (
+                <div className="panel-notice" role="alert" id="run-paused">
+                  <p id="run-paused-step">
+                    {`Paused before ${runPaused.instruction}`}
+                  </p>
+                  <p className="muted">
+                    This diagnostic replay is waiting. Inspect the page, then continue.
+                  </p>
+                  <div className="actions">
+                    <button
+                      id="resume-run"
+                      type="button"
+                      onClick={() => {
+                        setRunPaused(null);
+                        void send({ type: "resume-run" });
+                      }}
+                    >
+                      Continue
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {setupPreview !== null && (
+                <section className="panel" aria-labelledby="setup-heading">
+                  <div className="panel-head">
+                    <h2 id="setup-heading">
+                      {setupPreview.boundary === "replace"
+                        ? `Record over ${setupPreview.stepId ?? "this step"}`
+                        : `Record ${setupPreview.boundary} ${setupPreview.stepId ?? "this step"}`}
+                    </h2>
+                  </div>
+                  <p className="muted" id="setup-note">
+                    These steps run first, with capture off, to put the page where your edit
+                    belongs. Recording starts when they finish.
+                  </p>
+                  {setupPreview.repeats.length > 0 && (
+                    <p className="error" role="alert" id="setup-warning">
+                      {`This setup repeats ${setupPreview.repeats.length} submission${
+                        setupPreview.repeats.length === 1 ? "" : "s"
+                      }: ${setupPreview.repeats.join("; ")}`}
+                    </p>
+                  )}
+                  {setupPreview.blockers.length > 0 && (
+                    <p className="error" role="alert" id="setup-blocked">
+                      {setupPreview.blockers.map((blocker) => blocker.detail).join("; ")}
+                    </p>
+                  )}
+                  <ol className="recorded-list" aria-label="Setup that will run first">
+                    {setupPreview.setup.map((instruction, index) => (
+                      <li key={`${instruction}-${index}`}>{instruction}</li>
+                    ))}
+                  </ol>
+                  {setupPreview.setup.length === 0 && setupPreview.blockers.length === 0 && (
+                    <p className="muted" id="setup-empty">
+                      Nothing has to run first. Recording starts on the page as it is.
+                    </p>
+                  )}
+                  <div className="actions">
+                    <button
+                      id="start-prepared-recording"
+                      type="button"
+                      disabled={busy || setupPreview.blockers.length > 0}
+                      onClick={() => {
+                        const preview = setupPreview;
+                        setSetupPreview(null);
+                        setInspecting(false);
+                        if (openCaseUuid === null) return;
+                        void send({
+                          type: "prepare-position",
+                          caseUuid: openCaseUuid,
+                          boundary: preview.boundary,
+                          ...(preview.stepId === null ? {} : { stepId: preview.stepId }),
+                          confirm: true,
+                        }).then((result) => {
+                          if (result?.ok !== true) {
+                            setInsertAt(null);
+                            setReplacingStepId(null);
+                            setError(result?.error ?? "The page could not be prepared.");
+                          }
+                        });
+                      }}
+                    >
+                      Start recording
+                    </button>
+                    <button
+                      id="cancel-setup"
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        // REC-04: cancelling before anything runs leaves the draft
+                        // exactly as it was and opens no browser work at all.
+                        setSetupPreview(null);
+                        setInsertAt(null);
+                        setReplacingStepId(null);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {rangePreview !== null && (
                 <section className="panel" aria-labelledby="range-heading">
@@ -1734,6 +2096,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   )}
                 </div>
               </section>
+
             </>
           )}
         </main>

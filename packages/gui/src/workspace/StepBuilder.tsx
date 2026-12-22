@@ -22,7 +22,10 @@ export interface StepBuilderProps {
    * An open case publishes the block as the step is made.
    */
   readonly stageBlocks: boolean;
+  /** REC-04: recording at a position needs a saved case and an open target. */
+  readonly canRecord: boolean;
   newBlockIdentity(name: string): { uuid: string; id: string; name: string };
+  onRecordAt(placement: InsertPlacement): void;
   onStaged(block: BlockDefinition, draft: CaseDraft): void;
   onExtract(name: string, operationIds: readonly string[], draft: CaseDraft): void;
 }
@@ -58,26 +61,57 @@ export function StepBuilder(props: StepBuilderProps): ReactNode {
 
   if (!open) {
     return (
-      <div className="actions" id="insert-step">
+      <div id="insert-step">
         <span className="muted">Insert step</span>
-        <button
-          id="add-before"
-          type="button"
-          className="secondary"
-          disabled={props.busy || anchor === undefined}
-          onClick={() => setPlacement("before")}
-        >
-          {anchor === undefined ? "Add before" : `Add before step ${anchor.number}`}
-        </button>
-        <button
-          id="add-after"
-          type="button"
-          className="secondary"
-          disabled={props.busy || (anchor === undefined && !empty)}
-          onClick={() => setPlacement("after")}
-        >
-          {anchor === undefined ? "Add step" : `Add after step ${anchor.number}`}
-        </button>
+        {/* REC-04 / PROJ-02: the same two positions, reached either in the browser
+            or in the editor. */}
+        <div className="actions" id="insert-in-browser">
+          <span className="muted">In browser</span>
+          <button
+            id="record-before"
+            type="button"
+            className="secondary"
+            disabled={props.busy || !props.canRecord || anchor === undefined}
+            onClick={() => props.onRecordAt("before")}
+          >
+            {anchor === undefined ? "Record before" : `Record before step ${anchor.number}`}
+          </button>
+          <button
+            id="record-after"
+            type="button"
+            className="secondary"
+            disabled={props.busy || !props.canRecord || anchor === undefined}
+            onClick={() => props.onRecordAt("after")}
+          >
+            {anchor === undefined ? "Record after" : `Record after step ${anchor.number}`}
+          </button>
+        </div>
+        <div className="actions" id="insert-in-editor">
+          <span className="muted">In editor</span>
+          <button
+            id="add-before"
+            type="button"
+            className="secondary"
+            disabled={props.busy || anchor === undefined}
+            onClick={() => setPlacement("before")}
+          >
+            {anchor === undefined ? "Add before" : `Add before step ${anchor.number}`}
+          </button>
+          <button
+            id="add-after"
+            type="button"
+            className="secondary"
+            disabled={props.busy || (anchor === undefined && !empty)}
+            onClick={() => setPlacement("after")}
+          >
+            {anchor === undefined ? "Add step" : `Add after step ${anchor.number}`}
+          </button>
+        </div>
+        {!props.canRecord && (
+          <p className="muted" id="record-unavailable">
+            Recording at a position needs the case saved and a target open.
+          </p>
+        )}
       </div>
     );
   }

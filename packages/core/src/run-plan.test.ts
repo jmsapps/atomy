@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { freezePlan, preflight, type RunPlan } from "./run-plan.js";
+import {
+  freezePlan,
+  preflight,
+  resolveSetup,
+  type EditPosition,
+  type RunPlan,
+  type SetupPlan,
+} from "./run-plan.js";
 import type { CaseDefinition } from "./definition.js";
 
 function definition(overrides: Partial<CaseDefinition> = {}): CaseDefinition {
@@ -354,5 +361,286 @@ describe("the origins a run may reach (NAV-01, ST-5.2)", () => {
   it("lists each origin once however many steps reach it", () => {
     const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:5174/login" });
     expect(plan.approvedOrigins).toEqual(["http://127.0.0.1:5174"]);
+  });
+});
+
+describe("resolving the setup an edit position needs (ST-11.1, EDIT-02)", () => {
+  const SIGN_IN: CaseDefinition = {
+    ...definition(),
+    sections: [
+      {
+        ...definition().sections[0]!,
+        steps: [
+          ...definition().sections[0]!.steps,
+          {
+            id: "sign-in",
+            kind: "action",
+            enabled: true,
+            action: "click",
+            target: { role: "button", name: "Sign in" },
+          },
+        ],
+      },
+      definition().sections[1]!,
+    ],
+  };
+
+  const LOGIN_BLOCK = {
+    schemaVersion: 1,
+    kind: "block" as const,
+    uuid: "block-login",
+    id: "BLK-LOGIN",
+    name: "Sign in",
+    revisionId: "block-rev-1",
+    inputs: [{ name: "landing", type: "text" as const, required: false, default: "Dashboard" }],
+    steps: [
+      { id: "open", kind: "action" as const, enabled: true, action: "goto" as const, value: "http://127.0.0.1:5174/login" },
+      {
+        id: "submit",
+        kind: "action" as const,
+        enabled: true,
+        action: "click" as const,
+        target: { role: "button", name: "Sign in" },
+      },
+    ],
+  };
+
+  const resolveBlock = (binding: { uuid: string }) =>
+    binding.uuid === LOGIN_BLOCK.uuid ? LOGIN_BLOCK : null;
+
+  function withBlocks(...occurrences: readonly string[]): CaseDefinition {
+    return {
+      ...definition(),
+      sections: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            ...occurrences.map((occurrenceId) => ({
+              id: occurrenceId,
+              kind: "block" as const,
+              enabled: true,
+              occurrenceId,
+              blockRef: {
+                uuid: LOGIN_BLOCK.uuid,
+                revisionId: LOGIN_BLOCK.revisionId,
+                id: LOGIN_BLOCK.id,
+                name: LOGIN_BLOCK.name,
+              },
+              bindings: {},
+            })),
+            {
+              id: "heading",
+              kind: "assert" as const,
+              enabled: true,
+              operator: "visible" as const,
+              target: { role: "heading", name: "Dashboard" },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  const at = (
+    source: CaseDefinition,
+    position: EditPosition,
+    extra: Parameters<typeof resolveSetup>[1] | Record<string, never> = {},
+  ): SetupPlan =>
+    resolveSetup(source, {
+      baseUrl: "http://127.0.0.1:5174",
+      available: BOTH,
+      position,
+      ...extra,
+    } as never);
+
+  it("stops before the selected step and never includes it", () => {
+    const plan = at(SIGN_IN, { boundary: "before", stepId: "sign-in" });
+    expect(plan.setup.map((planned) => planned.stepId)).toEqual(["open", "email", "password"]);
+    expect(plan.blockers).toEqual([]);
+  });
+
+  it("includes the selected step when the edit lands after it", () => {
+    const plan = at(SIGN_IN, { boundary: "after", stepId: "sign-in" });
+    expect(plan.setup.map((planned) => planned.stepId)).toEqual([
+      "open",
+      "email",
+      "password",
+      "sign-in",
+    ]);
+  });
+
+  it("runs the whole case when the edit is appended", () => {
+    const plan = at(SIGN_IN, { boundary: "append" });
+    expect(plan.setup.map((planned) => planned.stepId)).toEqual([
+      "open",
+      "email",
+      "password",
+      "sign-in",
+      "heading",
+    ]);
+  });
+
+  it("leaves the first navigation to the setup when the edit lands after it", () => {
+    const plan = at(SIGN_IN, { boundary: "after", stepId: "open" });
+    expect(plan.setup.map((planned) => planned.stepId)).toEqual(["open"]);
+    expect(plan.blockers).toEqual([]);
+  });
+
+  it("runs nothing at all when the edit lands before the first navigation", () => {
+    const plan = at(SIGN_IN, { boundary: "before", stepId: "open" });
+    expect(plan.setup).toEqual([]);
+    // An empty setup is a position, not a fault: there is simply nothing to replay.
+    expect(plan.blockers).toEqual([]);
+  });
+
+  it("clears a reference's whole expansion, or none of it", () => {
+    const source = withBlocks("login-1");
+    const before = at(source, { boundary: "before", stepId: "login-1" }, { resolveBlock } as never);
+    const after = at(source, { boundary: "after", stepId: "login-1" }, { resolveBlock } as never);
+
+    expect(before.setup).toEqual([]);
+    expect(after.setup.map((planned) => planned.stepId)).toEqual([
+      "login-1/open",
+      "login-1/submit",
+    ]);
+  });
+
+  it("keeps two uses of the same block apart", () => {
+    const source = withBlocks("login-1", "login-2");
+    const plan = at(source, { boundary: "after", stepId: "login-2" }, { resolveBlock } as never);
+    expect(plan.setup.map((planned) => planned.stepId)).toEqual([
+      "login-1/open",
+      "login-1/submit",
+      "login-2/open",
+      "login-2/submit",
+    ]);
+  });
+
+  it("refuses a nested step named without its occurrence and executes nothing", () => {
+    const source = withBlocks("login-1", "login-2");
+    const plan = at(source, { boundary: "before", stepId: "submit" }, { resolveBlock } as never);
+
+    expect(plan.setup).toEqual([]);
+    expect(plan.blockers.map((blocker) => blocker.kind)).toEqual(["invalid-position"]);
+    expect(plan.blockers[0]?.detail).toContain("used 2 times");
+  });
+
+  it("resolves the same nested step once its occurrence names it", () => {
+    const source = withBlocks("login-1", "login-2");
+    const plan = at(
+      source,
+      { boundary: "before", stepId: "submit", occurrence: "9a7b3c21-3a65-4e51-8c82-16307b60b721/main/login-2/submit" },
+      { resolveBlock } as never,
+    );
+    expect(plan.setup.map((planned) => planned.stepId)).toEqual([
+      "login-1/open",
+      "login-1/submit",
+      "login-2/open",
+    ]);
+  });
+
+  it("refuses a position the case does not run and executes nothing", () => {
+    const plan = at(SIGN_IN, { boundary: "before", stepId: "no-such-step" });
+    expect(plan.setup).toEqual([]);
+    expect(plan.blockers.map((blocker) => blocker.kind)).toEqual(["invalid-position"]);
+  });
+
+  it("treats a disabled step as absent, both as setup and as a position", () => {
+    const source: CaseDefinition = {
+      ...SIGN_IN,
+      sections: SIGN_IN.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) => (step.id === "email" ? { ...step, enabled: false } : step)),
+      })),
+    };
+
+    expect(at(source, { boundary: "before", stepId: "sign-in" }).setup.map((planned) => planned.stepId))
+      .toEqual(["open", "password"]);
+    const onDisabled = at(source, { boundary: "after", stepId: "email" });
+    expect(onDisabled.setup).toEqual([]);
+    expect(onDisabled.blockers.map((blocker) => blocker.kind)).toEqual(["invalid-position"]);
+  });
+
+  it("names the replaced operations without running them", () => {
+    const source = withBlocks("login-1");
+    const plan = at(source, { boundary: "replace", stepId: "login-1" }, { resolveBlock } as never);
+
+    expect(plan.setup).toEqual([]);
+    expect(plan.replaced.map((planned) => planned.stepId)).toEqual([
+      "login-1/open",
+      "login-1/submit",
+    ]);
+  });
+
+  it("warns that the setup repeats a submission", () => {
+    const plan = at(SIGN_IN, { boundary: "after", stepId: "sign-in" });
+    expect(plan.repeatedSubmissions.map((entry) => entry.stepId)).toEqual(["sign-in"]);
+    expect(plan.repeatedSubmissions[0]?.instruction).toContain("Sign in");
+  });
+
+  it("requires only the saved values the setup itself fills", () => {
+    const upTo = at(SIGN_IN, { boundary: "before", stepId: "password" }, {
+      available: { credentials: [] },
+    } as never);
+    // The case needs both; the setup that stops short of the password field needs one.
+    expect(upTo.requiredCredentials).toEqual(["qa.username"]);
+    expect(upTo.blockers.map((blocker) => blocker.kind)).toEqual(["missing-credential"]);
+
+    const bound = at(SIGN_IN, { boundary: "before", stepId: "password" }, {
+      available: { credentials: ["qa.username"] },
+    } as never);
+    expect(bound.blockers).toEqual([]);
+  });
+
+  it("reports a setup that cannot reach a destination", () => {
+    const source: CaseDefinition = {
+      ...SIGN_IN,
+      sections: SIGN_IN.sections.map((section) => ({
+        ...section,
+        steps: section.steps.filter((step) => step.id !== "open"),
+      })),
+    };
+    const plan = at(source, { boundary: "before", stepId: "sign-in" });
+    expect(plan.blockers.map((blocker) => blocker.kind)).toEqual(["needs-destination"]);
+  });
+
+  it("folds the chosen row into the setup, one row at a time", () => {
+    const source: CaseDefinition = {
+      ...SIGN_IN,
+      sections: SIGN_IN.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) =>
+          step.id === "email" ? { ...step, value: "{dataset: email}" } : step,
+        ),
+      })),
+    };
+    const row = (id: string, email: string) => ({ id, values: { email } });
+
+    const first = at(source, { boundary: "before", stepId: "sign-in" }, {
+      row: row("row-1", "ada@example.test"),
+      available: BOTH,
+    } as never);
+    const second = at(source, { boundary: "before", stepId: "sign-in" }, {
+      row: row("row-2", "grace@example.test"),
+      available: BOTH,
+    } as never);
+
+    expect(first.datasetRowId).toBe("row-1");
+    expect(first.setup[1]?.step.value).toBe("ada@example.test");
+    expect(second.setup[1]?.step.value).toBe("grace@example.test");
+    expect(first.setup[1]?.occurrence).not.toBe(second.setup[1]?.occurrence);
+  });
+
+  it("leaves the diagnostic range semantics alone", () => {
+    const range = freezePlan(SIGN_IN, {
+      baseUrl: "http://127.0.0.1:5174",
+      range: { throughStepId: "sign-in" },
+    });
+    // EDIT-04: a run range includes the step it names; an edit boundary does not.
+    expect(range.steps.map((planned) => planned.stepId)).toContain("sign-in");
+    expect(range.diagnostic).toBe(true);
+    expect(at(SIGN_IN, { boundary: "before", stepId: "sign-in" }).setup.map((planned) => planned.stepId))
+      .not.toContain("sign-in");
   });
 });

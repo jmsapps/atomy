@@ -15,6 +15,7 @@ import {
   type BlockBinding,
   type RecorderEvent,
   type RecordingKind,
+  type SetupBoundary,
   type ReducedStep,
   type RejectionReason,
 } from "@atomy/core";
@@ -40,6 +41,11 @@ export interface RecorderSnapshot {
   /** GUI-06: set when events were produced while capture was paused. */
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
+  /**
+   * REC-04 / PROJ-05: capture is suspended while a block or a position's setup runs
+   * at the live page. The session is in a recording, but nothing is being captured.
+   */
+  readonly preparing: boolean;
 }
 
 /** FORM-02: the kinds of ordinary control the editor can offer to edit. */
@@ -95,6 +101,18 @@ export interface PendingCredential {
   readonly inputType: string;
 }
 
+/**
+ * REC-04 / MVP-14: the edit a recording belongs to. Checkpointing it keeps both
+ * sides — the position and the operations it would replace — so an interrupted
+ * replacement can be reviewed, dropped or prepared again.
+ */
+export interface RecordingEdit {
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId: string | null;
+  readonly replacing: readonly string[];
+}
+
 /** REC-05: the confirmed shape of a recording, written at each boundary. */
 export interface RecordingCheckpoint {
   readonly sessionId: string;
@@ -102,6 +120,7 @@ export interface RecordingCheckpoint {
   readonly startPath: string | null;
   readonly boundaries: readonly RecordedBoundary[];
   readonly steps: readonly ReducedStep[];
+  readonly edit: RecordingEdit | null;
 }
 
 /** MVP-26: an insertion that stopped, named by its action and the page it is on. */
@@ -224,6 +243,7 @@ export class RecorderSession {
   #correcting = false;
   #insertion: InsertionFailure | null = null;
   #insertRequests = 0;
+  #edit: RecordingEdit | null = null;
   #valueGroups: ReturnType<typeof groupValues> = new Map();
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
   /** SHOT-01: previews stay local and never enter a definition. */
@@ -251,11 +271,27 @@ export class RecorderSession {
       rejected: [...this.#rejected],
       gapFlagged: this.#gapFlagged,
       pauseReason: this.#pauseReason,
+      preparing: this.#executing,
     };
   }
 
   get mode(): RecorderMode {
     return this.#mode;
+  }
+
+  /** REC-04: true while setup or a block runs with capture suspended. */
+  get preparing(): boolean {
+    return this.#executing;
+  }
+
+  /** REC-04: the edit this recording belongs to, if it was prepared at a position. */
+  get edit(): RecordingEdit | null {
+    return this.#edit;
+  }
+
+  setEdit(edit: RecordingEdit | null): void {
+    this.#edit = edit;
+    this.#publish();
   }
 
   /** MVP-26: the insertion that stopped, until it is retried or capture resumes. */
@@ -439,7 +475,7 @@ export class RecorderSession {
    * events are dropped, and only the first recording opens the case by navigating to
    * the start path.
    */
-  async start(page: Page): Promise<void> {
+  async start(page: Page, options: { seedStart?: boolean } = {}): Promise<void> {
     // Recording resumes from inspection or a pause; it begins afresh only after a
     // recording was finished.
     if (this.#mode === "stopped" || this.#mode === "idle") {
@@ -450,8 +486,13 @@ export class RecorderSession {
       this.#ordinal = 0;
       if (this.#recorded) this.#startPath = undefined;
       this.#recorded = true;
+      // REC-04: a new recording belongs to no edit until one is prepared for it.
+      this.#edit = null;
     }
     this.#mode = "recording";
+    // REC-04: a recording prepared at a position inside a case opens nothing of its
+    // own; the case already carries the start the setup replayed.
+    if (options.seedStart === false) this.#startPath = undefined;
     this.#pauseReason = null;
     this.#gapFlagged = false;
     this.#correcting = false;
@@ -597,6 +638,7 @@ export class RecorderSession {
   async cancel(page: Page | null): Promise<void> {
     this.#mode = "idle";
     this.#pendingCredential = null;
+    this.#edit = null;
     this.#correcting = false;
     this.#executing = false;
     this.#insertion = null;
@@ -852,6 +894,7 @@ export class RecorderSession {
       startPath: this.#startPath ?? null,
       boundaries: this.#boundaries.map((boundary) => ({ ...boundary })),
       steps: reduceEvents(confirmed),
+      edit: this.#edit === null ? null : { ...this.#edit },
     };
   }
 

@@ -477,12 +477,32 @@ export function PropertiesPanel({
         </section>
       )}
 
+      {(step.kind === "action" || step.kind === "assert") && (
+        <div className="field">
+          <label htmlFor="step-pause-before">Pause before</label>
+          <input
+            id="step-pause-before"
+            type="checkbox"
+            checked={step.pauseBefore === true}
+            onChange={(event) => set({ pauseBefore: event.target.checked })}
+          />
+          {/* MVP-32: a breakpoint for interactive diagnostic replay. It adds no step
+              and no workbook text, and an ordinary run passes straight through it. */}
+          <p className="muted" id="pause-before-note">
+            Stops a diagnostic replay in front of this operation. Ordinary runs and suites
+            are unaffected.
+          </p>
+        </div>
+      )}
+
       {step.kind === "screenshot" && (
-        <Field id="step-after" label="Linked to check" error={undefined}>
-          {() => (
+        <Field id="step-after" label="Linked to check" error={errorFor(workspace, step, "after")}>
+          {(describedBy, invalid) => (
             <select
               id="step-after"
               value={step.after ?? ""}
+              aria-invalid={invalid}
+              aria-describedby={describedBy}
               onChange={(event) => set({ after: event.target.value })}
             >
               <option value="">Not linked</option>

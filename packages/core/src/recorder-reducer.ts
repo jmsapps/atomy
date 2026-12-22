@@ -129,6 +129,14 @@ export interface RecordedDraft {
   readonly draft: CaseDraft;
   /** PROJ-05: definitions Save as Block staged, in boundary order. */
   readonly blocks: readonly BlockDefinition[];
+  /** REC-04: the numbered steps this recording became, in order. */
+  readonly instructionIds: readonly string[];
+}
+
+/** REC-04: the exact place in an open draft a prepared recording lands. */
+export interface RecordingPlacement {
+  readonly sectionId: string;
+  readonly index: number;
 }
 
 /**
@@ -142,15 +150,25 @@ export function draftFromRecording(
   boundaries: readonly RecordedBoundary[],
   title?: string,
   into?: CaseDraft,
+  placement?: RecordingPlacement,
 ): RecordedDraft {
   // REC-03: a recording inserted into an open draft joins what is already there,
   // keeping every identity unique; on its own it becomes the draft.
   let draft = into ?? createDraft(title);
-  const sectionId = draft.sections.at(-1)?.id ?? "steps";
+  // REC-04: a prepared recording lands where the analyst asked for it; an ordinary
+  // one follows whatever is already in the draft.
+  const sectionId = placement?.sectionId ?? draft.sections.at(-1)?.id ?? "steps";
   const owners = new Map<number, string[]>();
+  let landed = 0;
 
   for (const entry of recorded) {
-    const inserted = insertStep(draft, sectionId, entry.step);
+    const inserted = insertStep(
+      draft,
+      sectionId,
+      entry.step,
+      placement === undefined ? undefined : placement.index + landed,
+    );
+    landed += 1;
     draft = inserted.draft;
 
     const at = entry.sequences.length === 0 ? 0 : Math.min(...entry.sequences);
@@ -162,6 +180,7 @@ export function draftFromRecording(
   }
 
   const blocks: BlockDefinition[] = [];
+  const instructionIds: string[] = [];
 
   for (const [index, operationIds] of [...owners.entries()].sort((a, b) => a[0] - b[0])) {
     const boundary = boundaries[index]!;
@@ -202,11 +221,13 @@ export function draftFromRecording(
       members = [staged.reference.id];
     }
 
-    draft = groupIntoInstruction(draft, sectionId, members, {
+    const grouped = groupIntoInstruction(draft, sectionId, members, {
       ...(boundary.text === undefined ? {} : { text: boundary.text }),
       ...(boundary.expectedResult === undefined ? {} : { expectedResult: boundary.expectedResult }),
-    }).draft;
+    });
+    draft = grouped.draft;
+    if (grouped.instructionId !== null) instructionIds.push(grouped.instructionId);
   }
 
-  return { draft: { ...draft, selectedStepId: null, dirty: false }, blocks };
+  return { draft: { ...draft, selectedStepId: null, dirty: false }, blocks, instructionIds };
 }

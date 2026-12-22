@@ -1,81 +1,141 @@
-# Quickstart: record and run LOGIN-001
+# Record and run LOGIN-001
 
-Fifteen minutes, from a blank case to a passing run with a saved result. Uses the Vite React practice app.
+Use the Vite React practice app to record a login, check the Dashboard heading,
+save one numbered step and replay it. These instructions follow the current build.
+The saved-value prompts, Save Step dialog and final review appear in the Atomy
+window, so switch back there when prompted.
 
 ## Before you start
 
-Two terminals:
+From the repository root, install dependencies if needed with `npm install`.
+Use Node 22 or later. Build the current backend and GUI before launching.
 
-```bash
-npm run fixtures:vite    # http://127.0.0.1:5174   (client-rendered)
-npm start                # prints the editor URL, including this session's token
+```sh
+npm run typecheck
+npm run build:gui
 ```
 
-Open the editor URL it prints. The practice account is `qa@example.test` /
-`practice-password`.
+Start the practice app in one terminal.
 
-## 1. Create the case
+```sh
+npm run fixtures:vite
+```
 
-**Library** → **New case**. Case ID `LOGIN-001`, title `Successful login` →
-**Create case** → **Open LOGIN-001**.
+Start Atomy in a second terminal. The optional workspace argument gives this
+walkthrough its own local library and keeps it available after restarting.
 
-## 2. Set the session credentials
+```sh
+npm start -- --workspace ./artifacts/login-quickstart.sqlite
+```
 
-In **Session credentials**, enter the practice account and choose
-**Use these credentials**. They stay in memory for this builder session: they are
-never written to the library, a run record or a report.
+Open the editor URL printed by Atomy, including its session token. The practice
+account is `qa@example.test` with password `practice-password`.
 
-## 3. Open the target
+## 1. Open a project and the browser
 
-Put `http://127.0.0.1:5174/login` in **Target URL** and choose **Open target**. A
-separate browser window opens. Opening it does not start recording.
+In **Library**, enter `Login practice` in **New project** and click **Create project**.
+Select **Case** in the workspace navigation. In **Target URL**, enter
+`http://127.0.0.1:5174/login` and click **Open browser**.
 
-## 4. Record the login
+A separate browser opens on the login page. You can explore before recording.
+If already signed in, use **Account menu → Sign out** first. Leave case creation
+until the final review.
 
-1. **Record**.
-2. **Find form fields**. Atomy proposes *Email → qa.username* and
-   *Password → qa.password*.
-3. Tick both and choose **Fill selected fields**. The fields fill. Nothing is
-   submitted — that is deliberate.
-4. Click **Sign in** *in the target window*. That records the submission.
-5. **Finish**, then **Insert recorded steps**.
+## 2. Record and save the credentials
 
-The case now holds the start navigation, two fills bound to aliases, and the click.
+On the browser strip, choose **Case** and click **Record**.
 
-## 5. Add a check
+```text
+[Case]   [Stop]   [Take Screenshot]   [Save Step]
+```
 
-A run of actions alone cannot pass — it needs a behavioural check.
+1. Ctrl+click **Email** and choose **Create saved value**.
+2. Switch to Atomy. In **Saved values**, confirm the site and field. Choose
+   **Username**, enter local name `Practice email` and value `qa@example.test`.
+   Click **Save and fill**.
+3. Return to the target browser. Ctrl+click **Password** and choose
+   **Create saved value**.
+4. In Atomy, choose **Password**, enter local name `Practice password` and value
+   `practice-password`. Click **Save and fill**.
+5. Return to the browser and click **Sign in** yourself.
 
-Click **Add check** and set **Target element** to `Dashboard`. In **Property**,
-choose `visibility`. In **Check**, choose `visible`. If you see `equals`,
-**Property** is set to `text`.
+Each saved value fills its field once. The login submission is a separate action.
+If **Saved values** reports that protected storage is unavailable, address the
+reported problem before continuing. On a repeat walkthrough, **Use saved value**
+lets you select a compatible value already saved for this project and site.
 
-## 6. Preview
+## 3. Check the heading and take a screenshot
 
-Open the **Instructions** tab. The fills read *Enter the session username in
-“Email”.* — a friendly alias, never the value.
+On the dashboard, hold Ctrl and hover over the **Dashboard** heading. Check that
+Atomy identifies the heading, then Ctrl+click it. In the element menu choose
+**text**, **equals**, and enter `Dashboard`. Click **Add check**.
 
-## 7. Save and run
+For keyboard picking, focus the element and press Alt+Shift+P. On macOS,
+Ctrl+click is also handled through the modified context-menu gesture.
 
-**Save**, then **Run**. The run opens its own fresh browser window with no recorder
-in it, executes the frozen revision step by step, and reports the outcome.
+Click **Take Screenshot** on the strip. Its preview should contain the dashboard
+with Atomy's controls and highlighting hidden.
 
-A pass needs every step to succeed **and** at least one check to pass. If you skip
-step 5, the run reads *Incomplete — no behavioural check was executed*.
+## 4. Save the step, then the case
 
-## 8. Make it fail, then fix it
+Click **Save Step**. In the Atomy window, review the operations and enter the
+human-readable details.
 
-Set **Property** to `text`, **Check** to `equals`, and **Expected value** to
-`Dashboards`. Save and run again.
+| Field | Value |
+|---|---|
+| Instruction | Sign in with the practice account. |
+| Expected result | The heading reads “Dashboard”. |
+| Evidence caption | Dashboard after sign-in |
 
-- the run stops at that step — later steps are left unexecuted
-- the result shows `expected Dashboards, observed Dashboard`
-- **Go to failing step** selects the step and focuses the field that is wrong
+Leave **Save as Block** unchecked for this walkthrough. Click **Save Step** to
+confirm. The step remains pending and recording resumes on the dashboard.
 
-Fix the expectation back to `Dashboard`, save, and run again.
+Return to the browser and click **Stop** without recording more actions.
+If an unfinished-step prompt appears, inspect what remains. Use **Save Step** to
+keep it, **Continue recording** to return, or **Discard these operations** to
+remove just that unfinished part.
 
-## 9. Look at the history
+In Atomy's **Review and save**, expect one instruction containing the opening
+navigation, two credential fills, Sign in, the heading check and screenshot.
+Enter title `Successful login`, test case ID `LOGIN-001`, and optionally new group
+`Login`. Click **Save**. If that ID already exists, open the existing case or
+choose another ID.
 
-**Library** → **Run history**. Both runs are listed, newest first, each against the
-revision it actually ran. Open the older one: it still reports its own failure,
-marked **stale** because the case has moved on since.
+Saving the step and publishing the case are separate actions. Review stays
+available if publication fails. Credentials explicitly saved earlier stay in
+protected local storage independently of whether you save or discard the case.
+
+## 5. Run the saved case
+
+With the saved case open in **Case**, click **Run**. Atomy runs its saved definition
+in a fresh browser context using the credential references. Inspect the result
+and screenshot. The heading check should pass.
+
+Every required action and check must succeed. At least one behavioral check or
+approved visual comparison must pass for the case to pass. Actions and a
+screenshot alone produce an incomplete result.
+
+## 6. Make it fail, then fix it
+
+Expand the saved instruction in the case editor and select the Dashboard check.
+In **Properties**, keep **Property** as `text` and **Check** as `equals`. Change
+**Expected value** to `Dashboards`, then save the case and run it again.
+
+The check should fail with expected `Dashboards` and observed `Dashboard`.
+The later screenshot is left unexecuted. Use **Go to failing step** in the result
+to select the operation. Change its expected value back to `Dashboard`, save and
+run again. It should pass.
+
+Changing the instruction's human-readable expected result alone does not change
+the executable check. Edit the check's **Expected value** for this exercise.
+
+## 7. Inspect history and repeat
+
+Open **Library** and find **Run history**. Open the failed run and the later passing
+run. Each retains the revision it actually executed. Earlier results remain
+historical when you edit the case.
+
+To repeat the recording, sign out in the target browser and start a new Case
+recording. Reuse the saved values and choose an unused test case ID. To restart
+Atomy, stop it with Ctrl+C, rerun the same start command and open the newly printed
+editor URL. Reopen `Login practice` and the saved case to test persistence.
