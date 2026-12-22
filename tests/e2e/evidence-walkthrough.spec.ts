@@ -3,7 +3,7 @@ import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL, resetPractice } from "../support/practice.js";
 
 const TARGETS = [
@@ -88,7 +88,7 @@ for (const target of TARGETS) {
       await expect(page.locator("#landmark-review")).toBeVisible();
       await expect(page.locator("#checkpoint-preview")).toBeVisible();
 
-      await page.getByRole("button", { name: "Finish" }).click();
+      await stopRecording(page, "Record the customer journey.");
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
       await page.getByRole("button", { name: "Add check" }).click();

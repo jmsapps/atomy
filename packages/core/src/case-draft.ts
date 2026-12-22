@@ -1,6 +1,7 @@
 import { validateAssertion, type AssertProperty } from "./assertions.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 import { newUuid, uniqueId } from "./ids.js";
+import { credentialReferenceId } from "./credentials.js";
 import { SCHEMA_VERSION } from "./definition.js";
 import {
   groupOperations,
@@ -273,13 +274,46 @@ export function updateStep(
   stepId: string,
   changes: Partial<Omit<Step, "id">>,
 ): CaseDraft {
-  return {
+  const next: CaseDraft = {
     ...draft,
     dirty: true,
     sections: draft.sections.map((section) => ({
       ...section,
       steps: section.steps.map((step) => (step.id === stepId ? { ...step, ...changes, id: step.id } : step)),
     })),
+  };
+
+  // CRED-02 / REC-02: a value that is bound or discarded must not survive in the
+  // wording the instruction recorded as its baseline. A value changed to another
+  // literal still flags the instruction as stale, which is a different thing.
+  const removed = changes.value === "";
+  const bound = typeof changes.value === "string" && credentialReferenceId(changes.value) !== null;
+  return removed || bound ? refreshInstructionBasis(next, stepId) : next;
+}
+
+function refreshInstructionBasis(draft: CaseDraft, stepId: string): CaseDraft {
+  return {
+    ...draft,
+    sections: draft.sections.map((section) => {
+      if (section.instructions === undefined) return section;
+      const byId = new Map(section.steps.map((step) => [step.id, step]));
+      return {
+        ...section,
+        instructions: section.instructions.map((instruction) =>
+          !instruction.operationIds.includes(stepId) || instruction.textBasis === undefined
+            ? instruction
+            : {
+                ...instruction,
+                textBasis: generatedInstructionText(
+                  instruction.operationIds.flatMap((id) => {
+                    const step = byId.get(id);
+                    return step === undefined ? [] : [step];
+                  }),
+                ),
+              },
+        ),
+      };
+    }),
   };
 }
 

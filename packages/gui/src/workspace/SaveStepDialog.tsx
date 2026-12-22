@@ -9,6 +9,8 @@ export interface PendingStepReview {
 
 export interface SaveStepDialogProps {
   readonly review: PendingStepReview | null;
+  /** REC-03: a Block records one standalone definition, so it offers no checkbox. */
+  readonly kind: "case" | "block";
   readonly busy: boolean;
   onCancel(): void;
   onConfirm(details: {
@@ -16,6 +18,7 @@ export interface SaveStepDialogProps {
     expectedResult: string;
     captions: Record<string, string>;
     confirmedValues: readonly number[];
+    block?: { name: string; start: "recorded" | "current" };
   }): void;
 }
 
@@ -37,6 +40,9 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
   const [captions, setCaptions] = useState<Record<string, string>>({});
   const [confirmed, setConfirmed] = useState<Record<number, boolean>>({});
   const [expanded, setExpanded] = useState(false);
+  const [asBlock, setAsBlock] = useState(false);
+  const [blockName, setBlockName] = useState("");
+  const [blockStart, setBlockStart] = useState<"recorded" | "current">("recorded");
 
   useEffect(() => {
     if (review === null) return;
@@ -44,6 +50,9 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
     setExpected("");
     setConfirmed({});
     setExpanded(false);
+    setAsBlock(false);
+    setBlockName("");
+    setBlockStart("recorded");
     setCaptions(Object.fromEntries(review.checkpoints.map((entry) => [entry.id, entry.caption])));
   }, [review]);
 
@@ -149,6 +158,47 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
         </>
       )}
 
+      {props.kind === "case" && (
+        <>
+          <div className="field">
+            <label htmlFor="save-as-block">Save as Block</label>
+            <input
+              id="save-as-block"
+              type="checkbox"
+              checked={asBlock}
+              onChange={(event) => setAsBlock(event.target.checked)}
+            />
+          </div>
+          {asBlock && (
+            <>
+              <div className="field">
+                <label htmlFor="block-name">Block name</label>
+                <input
+                  id="block-name"
+                  type="text"
+                  autoComplete="off"
+                  value={blockName}
+                  onChange={(event) => setBlockName(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="block-start">Start</label>
+                <select
+                  id="block-start"
+                  value={blockStart}
+                  onChange={(event) =>
+                    setBlockStart(event.target.value as "recorded" | "current")
+                  }
+                >
+                  <option value="recorded">Open the recorded page</option>
+                  <option value="current">Start on current page</option>
+                </select>
+              </div>
+            </>
+          )}
+        </>
+      )}
+
       <div className="actions">
         <button type="button" className="secondary" id="cancel-save-step" onClick={props.onCancel}>
           Cancel
@@ -156,7 +206,7 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
         <button
           type="button"
           id="confirm-save-step"
-          disabled={props.busy || text.trim() === ""}
+          disabled={props.busy || text.trim() === "" || (asBlock && blockName.trim() === "")}
           onClick={() =>
             props.onConfirm({
               text: text.trim(),
@@ -165,6 +215,7 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
               confirmedValues: review.values
                 .filter((proposal) => confirmed[proposal.sequence] === true)
                 .map((proposal) => proposal.sequence),
+              ...(asBlock ? { block: { name: blockName.trim(), start: blockStart } } : {}),
             })
           }
         >

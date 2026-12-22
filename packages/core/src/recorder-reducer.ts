@@ -6,6 +6,7 @@ import {
   type NewStep,
 } from "./case-draft.js";
 import { stepForEvent, type RecorderEvent } from "./recorder.js";
+import { stageBlock, type BlockDefinition } from "./blocks.js";
 
 export interface ReduceOptions {
   /**
@@ -115,6 +116,19 @@ export interface RecordedBoundary {
   readonly to: number;
   readonly text?: string;
   readonly expectedResult?: string;
+  /** REC-03: this step is staged as a reusable block, pending publication. */
+  readonly block?: {
+    readonly uuid: string;
+    readonly id: string;
+    readonly name: string;
+    readonly start: "recorded" | "current";
+  };
+}
+
+export interface RecordedDraft {
+  readonly draft: CaseDraft;
+  /** PROJ-05: definitions Save as Block staged, in boundary order. */
+  readonly blocks: readonly BlockDefinition[];
 }
 
 /**
@@ -127,9 +141,12 @@ export function draftFromRecording(
   recorded: readonly ReducedStep[],
   boundaries: readonly RecordedBoundary[],
   title?: string,
-): CaseDraft {
-  let draft = createDraft(title);
-  const sectionId = draft.sections[0]?.id ?? "steps";
+  into?: CaseDraft,
+): RecordedDraft {
+  // REC-03: a recording inserted into an open draft joins what is already there,
+  // keeping every identity unique; on its own it becomes the draft.
+  let draft = into ?? createDraft(title);
+  const sectionId = draft.sections.at(-1)?.id ?? "steps";
   const owners = new Map<number, string[]>();
 
   for (const entry of recorded) {
@@ -144,13 +161,49 @@ export function draftFromRecording(
     owners.set(index, members);
   }
 
+  const blocks: BlockDefinition[] = [];
+
   for (const [index, operationIds] of [...owners.entries()].sort((a, b) => a[0] - b[0])) {
     const boundary = boundaries[index]!;
-    draft = groupIntoInstruction(draft, sectionId, operationIds, {
+    let members = operationIds;
+
+    if (boundary.block !== undefined) {
+      // PROJ-05: the operations become the block, and one reference stands where
+      // they were. The definition is staged, not published.
+      const section = draft.sections.find((entry) => entry.id === sectionId);
+      const staged = stageBlock(section?.steps ?? [], operationIds, {
+        uuid: boundary.block.uuid,
+        id: boundary.block.id,
+        name: boundary.block.name,
+        revisionId: "staged",
+      }, { start: boundary.block.start });
+      blocks.push(staged.block);
+
+      const chosen = new Set(operationIds);
+      const at = (section?.steps ?? []).findIndex((step) => chosen.has(step.id));
+      draft = {
+        ...draft,
+        sections: draft.sections.map((entry) =>
+          entry.id !== sectionId
+            ? entry
+            : {
+                ...entry,
+                steps: [
+                  ...entry.steps.slice(0, at).filter((step) => !chosen.has(step.id)),
+                  staged.reference,
+                  ...entry.steps.slice(at).filter((step) => !chosen.has(step.id)),
+                ],
+              },
+        ),
+      };
+      members = [staged.reference.id];
+    }
+
+    draft = groupIntoInstruction(draft, sectionId, members, {
       ...(boundary.text === undefined ? {} : { text: boundary.text }),
       ...(boundary.expectedResult === undefined ? {} : { expectedResult: boundary.expectedResult }),
     }).draft;
   }
 
-  return { ...draft, selectedStepId: null, dirty: false };
+  return { draft: { ...draft, selectedStepId: null, dirty: false }, blocks };
 }

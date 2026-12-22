@@ -45,6 +45,17 @@ export interface BlockBinding {
   readonly revisionId: string;
   readonly id?: string;
   readonly name?: string;
+  /**
+   * PROJ-05: Follow latest is the default for a new reference, so it resolves the
+   * project's active revision. §8.2 keeps an existing POC reference pinned, which
+   * is what the absence of this field means.
+   */
+  readonly follow?: "latest" | "pinned";
+}
+
+/** PROJ-05: whether this reference takes the block's newest published revision. */
+export function followsLatest(binding: BlockBinding): boolean {
+  return binding.follow === "latest";
 }
 
 export type BlockResolver = (binding: BlockBinding) => BlockDefinition | null;
@@ -758,6 +769,78 @@ export interface ExtractionResult {
  * their place. A credential a step already bound becomes a credential input, so the
  * block carries the shape of the secret and never the secret.
  */
+export interface StagedBlock {
+  readonly block: BlockDefinition;
+  readonly reference: Step;
+  readonly occurrenceId: string;
+}
+
+/**
+ * PROJ-05 / REC-03: turn a run of operations into a reusable definition and the
+ * single reference that stands in its place. Nothing is published here: the
+ * definition is staged until the case it belongs to is saved.
+ */
+export function stageBlock(
+  steps: readonly Step[],
+  selection: readonly string[],
+  identity: { uuid: string; id: string; name: string; revisionId: string },
+  options: { start?: "recorded" | "current" } = {},
+): StagedBlock {
+  const chosen = new Set(selection);
+  const taken = steps.filter((step) => chosen.has(step.id));
+  if (taken.length === 0) throw new Error("a block needs at least one operation");
+
+  const inputs: BlockInput[] = [];
+  const body = taken.map((step) => {
+    const alias = /^\{credential:\s*([^}]+)\}$/.exec(step.value ?? "");
+    if (alias === null) return step;
+    const name = (alias[1] ?? "").trim().replace(/[^a-z0-9]+/gi, "-");
+    if (!inputs.some((input) => input.name === name)) {
+      inputs.push({ name, label: name, type: "credential", required: true });
+    }
+    return { ...step, value: `{input: ${name}}` };
+  });
+
+  // NAV-01: Start on current page omits the incidental opening navigation and
+  // relies on the caller's live state.
+  const opens = (step: Step): boolean =>
+    step.kind === "action" && step.action === "goto" && /^https?:\/\//i.test(step.value ?? "");
+  const kept = options.start === "current" ? body.filter((step) => !opens(step)) : body;
+  if (kept.length === 0) throw new Error("a block needs at least one operation");
+
+  const occurrenceId = `${identity.id}-1`;
+  return {
+    occurrenceId,
+    reference: {
+      id: occurrenceId,
+      kind: "block",
+      enabled: true,
+      occurrenceId,
+      blockRef: {
+        uuid: identity.uuid,
+        revisionId: identity.revisionId,
+        id: identity.id,
+        name: identity.name,
+        // PROJ-05: a new reference follows the block's latest published revision.
+        follow: "latest",
+      },
+      bindings: Object.fromEntries(
+        inputs.map((input) => [input.name, `{credential: ${input.name.replace(/-/g, ".")}}`]),
+      ),
+    },
+    block: {
+      schemaVersion: SCHEMA_VERSION,
+      kind: "block",
+      uuid: identity.uuid,
+      id: identity.id,
+      name: identity.name,
+      revisionId: identity.revisionId,
+      inputs,
+      steps: kept,
+    },
+  };
+}
+
 export function extractBlock(
   definition: CaseDefinition,
   selection: readonly string[],

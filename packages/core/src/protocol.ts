@@ -104,6 +104,8 @@ export interface ConfirmSaveStepCommand {
   readonly expectedResult?: string;
   readonly captions?: Readonly<Record<string, string>>;
   readonly confirmedValues?: readonly number[];
+  /** REC-03: Save as Block stages this step as a reusable definition. */
+  readonly block?: { readonly name: string; readonly start: "recorded" | "current" };
 }
 
 export interface SetProjectUrlCommand {
@@ -321,6 +323,10 @@ export type CommandBody =
   | SaveStepCommand
   | CancelSaveStepCommand
   | ConfirmSaveStepCommand
+  | RecoverRecordingCommand
+  | DiscardRecordingCommand
+  | DiscardPendingCommand
+  | PublishRecordingCommand
   | PingCommand
   | SetCredentialsCommand
   | ClearCredentialsCommand
@@ -397,16 +403,35 @@ export interface RecorderStep {
   readonly unresolved?: boolean;
   /** NAV-01: the opening navigation suggested by where recording began. */
   readonly provisional?: boolean;
+  /** REC-03: which confirmed step this operation belongs to, if any. */
+  readonly boundary?: number;
   /** SHOT-01: which checkpoint this screenshot step carries, in stream order. */
   readonly checkpointId?: string;
   readonly caption?: string;
 }
 
+export interface RecorderBoundaryMessage {
+  readonly text?: string;
+  readonly expectedResult?: string;
+  readonly block?: {
+    readonly uuid: string;
+    readonly id: string;
+    readonly name: string;
+    readonly start: "recorded" | "current";
+  };
+}
+
 export interface RecorderEventMessage {
   readonly type: "recorder";
+  /** REC-05: the session any checkpoint of this recording belongs to. */
+  readonly sessionId: string;
   readonly mode: "idle" | "recording" | "paused" | "stopped";
   readonly kind: RecordingKind;
   readonly kindLocked: boolean;
+  /** REC-03: operations captured since the last confirmed step. */
+  readonly pending: number;
+  /** REC-03: the steps confirmed so far, in order, with anything staged as a block. */
+  readonly boundaries: readonly RecorderBoundaryMessage[];
   /** REC-03: the step waiting to be confirmed in Save Step, if any. */
   readonly review: {
     readonly number: number;
@@ -555,6 +580,71 @@ export interface ProjectRow {
   readonly name: string;
   readonly current: boolean;
   readonly startUrl: string | null;
+}
+
+/** REC-05: a checkpointed recording this project can recover or discard. */
+export interface RecoverableRecording {
+  readonly sessionId: string;
+  readonly updatedAt: string;
+  readonly kind: RecordingKind;
+  readonly steps: number;
+  readonly instructions: number;
+  readonly caseUuid: string | null;
+}
+
+/** REC-05: the checkpoint the analyst chose to recover, for review only. */
+export interface RecordingRecoveredEvent {
+  readonly type: "recording-recovered";
+  readonly sessionId: string;
+  readonly payload: string;
+  readonly caseUuid: string | null;
+}
+
+export interface RecordingsEvent {
+  readonly type: "recordings";
+  readonly recordings: readonly RecoverableRecording[];
+}
+
+/** REC-05: the checkpoint could not be written; the live draft is kept for retry. */
+export interface CheckpointFailedEvent {
+  readonly type: "checkpoint-failed";
+  readonly reason: string;
+}
+
+/** REC-03: discard the operations captured since the last confirmed step. */
+export interface DiscardPendingCommand {
+  readonly type: "discard-pending";
+}
+
+/** REC-03: publish the reviewed recording — case, group, blocks and links at once. */
+export interface PublishRecordingCommand {
+  readonly type: "publish-recording";
+  /** REC-03: a Block recording publishes one definition and no case. */
+  readonly kind?: RecordingKind;
+  readonly tcid: string;
+  readonly name: string;
+  readonly groupId: string | null;
+  readonly newGroupName?: string;
+  readonly definition: unknown;
+  readonly blocks: readonly unknown[];
+  readonly sessionId?: string;
+}
+
+export interface RecordingPublishedEvent {
+  readonly type: "recording-published";
+  readonly caseUuid: string;
+  readonly revisionId: string;
+  readonly blocks: number;
+}
+
+export interface RecoverRecordingCommand {
+  readonly type: "recover-recording";
+  readonly sessionId: string;
+}
+
+export interface DiscardRecordingCommand {
+  readonly type: "discard-recording";
+  readonly sessionId: string;
 }
 
 /** CRED-01: what this project has bound, and what the protected store can do. */
@@ -793,7 +883,11 @@ export type ServerEvent =
   | BrowsersEvent
   | CredentialsEvent
   | CredentialRevealedEvent
-  | CredentialsMissingEvent;
+  | CredentialsMissingEvent
+  | RecordingsEvent
+  | RecordingRecoveredEvent
+  | RecordingPublishedEvent
+  | CheckpointFailedEvent;
 
 const SIMPLE_TYPES = new Set([
   "list-projects",
@@ -804,6 +898,7 @@ const SIMPLE_TYPES = new Set([
   "cancel-credential-request",
   "save-step",
   "cancel-save-step",
+  "discard-pending",
   "ping",
   "clear-credentials",
   "start-recording",
@@ -872,6 +967,41 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type } as RecorderCommand };
   }
 
+  if (type === "publish-recording") {
+    for (const field of ["tcid", "name"]) {
+      if (typeof record[field] !== "string" || (record[field] as string).trim() === "") return null;
+    }
+    const group = record["groupId"];
+    if (group !== null && typeof group !== "string") return null;
+    if (record["definition"] === undefined) return null;
+    if (!Array.isArray(record["blocks"])) return null;
+    const newGroupName = record["newGroupName"];
+    if (newGroupName !== undefined && typeof newGroupName !== "string") return null;
+    const sessionId = record["sessionId"];
+    if (sessionId !== undefined && typeof sessionId !== "string") return null;
+    const kind = record["kind"];
+    if (kind !== undefined && kind !== "case" && kind !== "block") return null;
+    return {
+      id,
+      body: {
+        type: "publish-recording",
+        ...(kind === undefined ? {} : { kind }),
+        tcid: record["tcid"] as string,
+        name: record["name"] as string,
+        groupId: group,
+        definition: record["definition"],
+        blocks: record["blocks"] as readonly unknown[],
+        ...(newGroupName === undefined ? {} : { newGroupName }),
+        ...(sessionId === undefined ? {} : { sessionId }),
+      },
+    };
+  }
+
+  if (type === "recover-recording" || type === "discard-recording") {
+    if (typeof record["sessionId"] !== "string") return null;
+    return { id, body: { type, sessionId: record["sessionId"] } };
+  }
+
   if (type === "confirm-save-step") {
     if (typeof record["text"] !== "string") return null;
     const expected = record["expectedResult"];
@@ -881,6 +1011,13 @@ export function parseCommand(raw: unknown): Command | null {
     if (captions !== undefined && (typeof captions !== "object" || captions === null)) return null;
     if (confirmed !== undefined && !Array.isArray(confirmed)) return null;
     if (confirmed !== undefined && confirmed.some((entry) => typeof entry !== "number")) return null;
+
+    const block = record["block"] as Record<string, unknown> | undefined;
+    if (block !== undefined) {
+      if (typeof block["name"] !== "string" || block["name"].trim() === "") return null;
+      if (block["start"] !== "recorded" && block["start"] !== "current") return null;
+    }
+
     return {
       id,
       body: {
@@ -889,6 +1026,14 @@ export function parseCommand(raw: unknown): Command | null {
         ...(expected === undefined ? {} : { expectedResult: expected }),
         ...(captions === undefined ? {} : { captions: captions as Record<string, string> }),
         ...(confirmed === undefined ? {} : { confirmedValues: confirmed as number[] }),
+        ...(block === undefined
+          ? {}
+          : {
+              block: {
+                name: block["name"] as string,
+                start: block["start"] as "recorded" | "current",
+              },
+            }),
       },
     };
   }

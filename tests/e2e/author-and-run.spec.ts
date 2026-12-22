@@ -82,7 +82,13 @@ for (const target of TARGETS) {
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
 
+      // REC-03: operations left over at Stop are never silently made into a step,
+      // so the analyst says what this one is.
       await page.getByRole("button", { name: "Finish" }).click();
+      await page.locator("#stop-save-step").click();
+      await expect(page.getByRole("dialog", { name: "Save Step" })).toBeVisible();
+      await page.locator("#step-instruction").fill("Sign in with the practice account.");
+      await page.locator("#confirm-save-step").click();
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
       // --- author a check, deliberately wrong ---------------------------------
@@ -157,7 +163,7 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
 
   async function recordOneInstruction(): Promise<{
     harness: RecorderHarness;
-    draft: ReturnType<typeof draftFromRecording>;
+    draft: ReturnType<typeof draftFromRecording>["draft"];
   }> {
     const harness = await openRecorderTarget(RESET);
     const page = harness.page;
@@ -183,12 +189,13 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
 
     await harness.session.finish(page);
 
-    const draft = draftFromRecording(
+    const recorded = draftFromRecording(
       harness.session.steps(),
       harness.session.boundaries,
       "First check",
     );
-    return { harness, draft };
+    expect(recorded.blocks).toEqual([]);
+    return { harness, draft: recorded.draft };
   }
 
   test("publishes one numbered instruction holding navigation, check and evidence", async () => {

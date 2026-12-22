@@ -3,7 +3,7 @@ import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL, resetPractice, signIn } from "../support/practice.js";
 
 const TARGETS = [
@@ -65,7 +65,8 @@ for (const target of TARGETS) {
         .poll(() => editor.recorder.steps().some((entry) => entry.step.unresolved === true))
         .toBe(true);
 
-      await page.getByRole("button", { name: "Finish" }).click();
+      // REC-02: the typed value is left undecided, which is what this reviews.
+      await stopRecording(page, "Enter the customer details.", { keepValues: false });
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
       return targetPage;
     }

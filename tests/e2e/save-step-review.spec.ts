@@ -106,11 +106,17 @@ test.describe("reviewing a step before it is saved (ST-7.1, REC-03)", () => {
     await confirmButton(page).click();
     await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
 
-    const recorded = JSON.stringify(editor.recorder.steps());
-    // REC-02: confirmed test data travels; an unconfirmed value keeps only its marker.
-    expect(recorded).toContain("confirmed@example.test");
-    expect(recorded).not.toContain("unconfirmed@example.test");
-    expect(recorded).toContain("unresolved");
+    // REC-02: a confirmed value is the case's test data; an unconfirmed one stays
+    // in the draft for review, marked unresolved, and never reaches storage.
+    const steps = editor.recorder.steps();
+    const confirmed = steps.find((entry) => entry.step.value === "confirmed@example.test");
+    const pending = steps.find((entry) => entry.step.value === "unconfirmed@example.test");
+    expect(confirmed?.step.unresolved).not.toBe(true);
+    expect(pending?.step.unresolved).toBe(true);
+
+    const checkpoint = JSON.stringify(editor.recorder.confirmedCheckpoint());
+    expect(checkpoint).toContain("confirmed@example.test");
+    expect(checkpoint).not.toContain("unconfirmed@example.test");
 
     await editor.recorder.cancel(target);
   });

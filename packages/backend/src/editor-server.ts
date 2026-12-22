@@ -33,11 +33,13 @@ import {
   missingBindings,
   newCredentialId,
   remapPins,
+  slugify,
   startingOrigin,
   swapOccurrence,
   upgradeOccurrences,
   type CredentialReference,
   type MissingBinding,
+  type RecordingKind,
   type RunPlan,
   type ServerEvent,
 } from "@atomy/core";
@@ -546,7 +548,17 @@ export class EditorServer {
 
   #connect(socket: WebSocket): void {
     this.#sockets.add(socket);
-    socket.on("close", () => this.#sockets.delete(socket));
+    socket.on("close", () => {
+      this.#sockets.delete(socket);
+      // REC-05: with no manager attached, capture pauses and waits for an explicit
+      // resume rather than recording what nobody is watching.
+      if (this.#sockets.size === 0 && this.#options.recorder?.mode === "recording") {
+        void this.#options.recorder.pause(
+          this.#options.controller.page,
+          "The editor disconnected. Resume when you are ready.",
+        );
+      }
+    });
 
     this.#send(socket, {
       type: "hello",
@@ -561,7 +573,10 @@ export class EditorServer {
       environmentLabel: snapshot.environmentLabel,
       ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
     });
-    if (this.#options.store !== undefined) this.#publishCredentials();
+    if (this.#options.store !== undefined) {
+      this.#publishCredentials();
+      this.#publishRecordings();
+    }
     const resolution = this.#browsers.resolve("recording");
     this.#send(socket, {
       type: "browsers",
@@ -722,6 +737,20 @@ export class EditorServer {
 
         case "confirm-save-step": {
           if (recorder === undefined) throw new Error("Recording is not available.");
+          // PROJ-05: a block name is unique inside its project, counting the ones
+          // this recording has already staged but not yet published.
+          const staging = command.body.block;
+          const unique =
+            staging === undefined ? "" : this.#uniqueBlockName(staging.name, recorder);
+          const block =
+            staging === undefined
+              ? undefined
+              : {
+                  uuid: randomUUID(),
+                  id: slugify(unique),
+                  name: unique,
+                  start: staging.start,
+                };
           const saved = await recorder.confirmSaveStep(controller.page, {
             text: command.body.text,
             ...(command.body.expectedResult === undefined
@@ -731,10 +760,92 @@ export class EditorServer {
             ...(command.body.confirmedValues === undefined
               ? {}
               : { confirmedValues: command.body.confirmedValues }),
+            ...(block === undefined ? {} : { block }),
           });
           if (saved === null) throw new Error("No step is waiting to be saved.");
+          // REC-05: checkpoint what is now confirmed. A failure is reported and the
+          // live recording is kept, so the analyst can retry rather than lose it.
+          this.#checkpointRecording(recorder);
           return ok();
         }
+
+        case "discard-pending":
+          // REC-03: discarding just these operations keeps every confirmed step.
+          recorder?.discardPending();
+          return ok();
+
+        case "publish-recording": {
+          const store = this.#store();
+          const definition = command.body.definition as CaseDefinition;
+
+          if ((command.body.kind ?? recorder?.kind) === "block") {
+            // REC-03: a standalone block publishes its steps together, and the
+            // project gains no case.
+            const block = store.publishBlockRecording(this.#workspaceId(), {
+              block: {
+                schemaVersion: definition.schemaVersion,
+                kind: "block",
+                uuid: definition.uuid,
+                id: command.body.tcid.trim(),
+                name: command.body.name.trim(),
+                revisionId: definition.revisionId,
+                inputs: [],
+                steps: definition.sections.flatMap((section) => section.steps),
+              },
+              sessionId: command.body.sessionId ?? recorder?.sessionId ?? "",
+            });
+            this.#send(socket, {
+              type: "recording-published",
+              caseUuid: block.blockUuid,
+              revisionId: block.revisionId,
+              blocks: 1,
+            });
+            this.#publishBlocks(socket, {});
+            this.#publishRecordings();
+            return ok();
+          }
+          const published = store.publishRecording(this.#workspaceId(), {
+            tcid: command.body.tcid.trim(),
+            name: command.body.name.trim(),
+            groupId: command.body.groupId,
+            ...(command.body.newGroupName === undefined
+              ? {}
+              : { newGroupName: command.body.newGroupName }),
+            blocks: command.body.blocks as readonly BlockDefinition[],
+            definition,
+            // REC-05: publishing clears the temporary state it came from, whether
+            // that is the live recording or one the analyst recovered.
+            sessionId: command.body.sessionId ?? recorder?.sessionId ?? "",
+          });
+          this.#send(socket, {
+            type: "recording-published",
+            caseUuid: published.caseUuid,
+            revisionId: published.revisionId,
+            blocks: published.blockUuids.length,
+          });
+          this.#publishLibrary({});
+          this.#publishBlocks(socket, {});
+          this.#publishRecordings();
+          return ok();
+        }
+
+        case "recover-recording": {
+          const stored = this.#store().readRecording(command.body.sessionId);
+          if (stored === null) throw new Error("That recording is no longer stored.");
+          // REC-05: recovery opens the review. Nothing is executed and no target opens.
+          this.#send(socket, {
+            type: "recording-recovered",
+            sessionId: stored.sessionId,
+            payload: stored.payload,
+            caseUuid: stored.caseUuid,
+          });
+          return ok();
+        }
+
+        case "discard-recording":
+          this.#store().discardRecording(command.body.sessionId);
+          this.#publishRecordings();
+          return ok();
 
         case "cancel-credential-request":
           recorder?.cancelCredentialRequest();
@@ -825,6 +936,12 @@ export class EditorServer {
           return ok();
 
         case "cancel-recording":
+          // REC-05: the recording is over — its operations are either in the draft
+          // or deliberately dropped — so its temporary state goes with it.
+          if (recorder !== undefined && this.#options.store !== undefined) {
+            this.#store().discardRecording(recorder.sessionId);
+            this.#publishRecordings();
+          }
           await recorder?.cancel(page());
           return ok();
 
@@ -1488,6 +1605,75 @@ export class EditorServer {
     };
   }
 
+  /**
+   * PROJ-05: resolve a block name collision in place, against both the project's
+   * published blocks and the ones this recording has already staged.
+   */
+  #uniqueBlockName(name: string, recorder: RecorderSession): string {
+    const trimmed = name.trim();
+    if (trimmed === "") throw new Error("A block needs a name.");
+    const taken = new Set<string>();
+    if (this.#options.store !== undefined) {
+      for (const row of this.#store().listCases(this.#workspaceId(), { kind: "block" })) {
+        taken.add(row.name);
+      }
+    }
+    for (const boundary of recorder.boundaries) {
+      if (boundary.block !== undefined) taken.add(boundary.block.name);
+    }
+    if (!taken.has(trimmed)) return trimmed;
+
+    for (let suffix = 2; suffix < 100; suffix += 1) {
+      const candidate = `${trimmed} ${suffix}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    throw new Error(`Too many blocks are already called ${trimmed}.`);
+  }
+
+  /** REC-05: write the confirmed recording, and say so plainly if it cannot be written. */
+  #checkpointRecording(recorder: RecorderSession): void {
+    if (this.#options.store === undefined) return;
+    const checkpoint = recorder.confirmedCheckpoint();
+    try {
+      this.#store().checkpointRecording(
+        this.#workspaceId(),
+        checkpoint.sessionId,
+        JSON.stringify(checkpoint),
+        null,
+      );
+      this.#publishRecordings();
+    } catch (cause) {
+      this.#broadcast({
+        type: "checkpoint-failed",
+        reason: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }
+
+  #publishRecordings(): void {
+    if (this.#options.store === undefined) return;
+    this.#broadcast({
+      type: "recordings",
+      recordings: this.#store()
+        .listRecordings(this.#workspaceId())
+        .map((row) => {
+          const payload = JSON.parse(row.payload) as {
+            kind: RecordingKind;
+            boundaries: readonly unknown[];
+            steps: readonly unknown[];
+          };
+          return {
+            sessionId: row.sessionId,
+            updatedAt: row.updatedAt,
+            kind: payload.kind,
+            steps: payload.steps.length,
+            instructions: payload.boundaries.length,
+            caseUuid: row.caseUuid,
+          };
+        }),
+    });
+  }
+
   /** CRED-02: keep the recorder's mask list level with what this project has bound. */
   async #refreshMasking(): Promise<void> {
     const recorder = this.#options.recorder;
@@ -1666,9 +1852,11 @@ export class EditorServer {
     const snapshot = recorder.snapshot();
     this.#broadcast({
       type: "recorder",
+      sessionId: recorder.sessionId,
       kind: recorder.kind,
       kindLocked: recorder.kindLocked,
       review: recorder.review,
+      pending: recorder.pendingOperations,
       // CRED-01: the manager hosts the prompt; the page only said where.
       pendingCredential:
         recorder.pendingCredential === null
@@ -1680,10 +1868,23 @@ export class EditorServer {
               role: recorder.pendingCredential.role,
             },
       mode: snapshot.mode,
+      boundaries: recorder.boundaries.map((boundary) => ({
+        ...(boundary.text === undefined ? {} : { text: boundary.text }),
+        ...(boundary.expectedResult === undefined
+          ? {}
+          : { expectedResult: boundary.expectedResult }),
+        ...(boundary.block === undefined ? {} : { block: boundary.block }),
+      })),
       steps: snapshot.steps.map((entry) => ({
         kind: entry.step.kind,
         // NAV-01: the seeded start carries no captured operation behind it.
         ...(entry.sequences.length === 0 ? { provisional: true } : {}),
+        // REC-03: which confirmed step this operation belongs to.
+        ...(() => {
+          const at = entry.sequences.length === 0 ? 0 : Math.min(...entry.sequences);
+          const index = recorder.boundaries.findIndex((boundary) => at <= boundary.to);
+          return index === -1 ? {} : { boundary: index };
+        })(),
         ...(entry.step.action === undefined ? {} : { action: entry.step.action }),
         ...(entry.step.target?.role === undefined ? {} : { targetRole: entry.step.target.role }),
         ...(entry.step.target?.name === undefined ? {} : { targetName: entry.step.target.name }),

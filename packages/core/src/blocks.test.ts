@@ -14,6 +14,8 @@ import {
   MAX_EXPANDED_STEPS,
   type BlockDefinition,
   type BlockResolver,
+  followsLatest,
+  stageBlock,
 } from "./blocks.js";
 import { freezePlan } from "./run-plan.js";
 import { validateDefinition, type CaseDefinition } from "./definition.js";
@@ -821,5 +823,74 @@ describe("resolving a pinned graph (ST-14.1, DATA-04, AT-06)", () => {
       "menu/seen",
     ]);
     expect(plan.requiredCredentials).toEqual(["qa.username"]);
+  });
+});
+
+describe("staging a block from a recorded step (PROJ-05, ST-8.1)", () => {
+  const steps: readonly Step[] = [
+    { id: "open", kind: "action", enabled: true, action: "goto", value: "https://app.test/login" },
+    {
+      id: "email",
+      kind: "action",
+      enabled: true,
+      action: "fill",
+      target: { label: "Email" },
+      value: "{credential: qa.username}",
+    },
+    {
+      id: "sign-in",
+      kind: "action",
+      enabled: true,
+      action: "click",
+      target: { role: "button", name: "Sign in" },
+    },
+  ];
+
+  const identity = {
+    uuid: "11111111-2222-3333-4444-555555555555",
+    id: "login",
+    name: "Login",
+    revisionId: "staged",
+  };
+
+  it("keeps the recorded page when the block opens it itself", () => {
+    const staged = stageBlock(steps, ["open", "email", "sign-in"], identity);
+
+    expect(staged.block.steps.map((step) => step.id)).toEqual(["open", "email", "sign-in"]);
+    expect(staged.block.inputs).toEqual([
+      { name: "qa-username", label: "qa-username", type: "credential", required: true },
+    ]);
+    // CRED-01: the credential becomes an input the caller binds, not a value.
+    expect(staged.block.steps[1]?.value).toBe("{input: qa-username}");
+  });
+
+  it("omits the incidental opening navigation for Start on current page", () => {
+    const staged = stageBlock(steps, ["open", "email", "sign-in"], identity, { start: "current" });
+
+    expect(staged.block.steps.map((step) => step.id)).toEqual(["email", "sign-in"]);
+  });
+
+  it("stands one reference in place of the operations, following latest", () => {
+    const staged = stageBlock(steps, ["open", "email"], identity);
+
+    expect(staged.reference).toMatchObject({
+      kind: "block",
+      occurrenceId: "login-1",
+      blockRef: { uuid: identity.uuid, id: "login", name: "Login", follow: "latest" },
+    });
+    expect(followsLatest(staged.reference.blockRef!)).toBe(true);
+    expect(staged.reference.bindings).toEqual({ "qa-username": "{credential: qa.username}" });
+  });
+
+  it("treats a reference with no policy as pinned, as a POC one is (§8.2)", () => {
+    expect(followsLatest({ uuid: "a", revisionId: "b" })).toBe(false);
+    expect(followsLatest({ uuid: "a", revisionId: "b", follow: "pinned" })).toBe(false);
+  });
+
+  it("refuses to stage nothing", () => {
+    expect(() => stageBlock(steps, [], identity)).toThrow("at least one operation");
+    expect(() => stageBlock(steps, ["open"], identity, { start: "current" })).toThrow(
+      "at least one operation",
+    );
   });
 });

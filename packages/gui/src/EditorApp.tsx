@@ -1,6 +1,7 @@
 import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
+  BlockDefinition,
   BrowserInstallation,
   BrowserSettings,
   LibraryGroupRow,
@@ -13,14 +14,24 @@ import type {
   CaseDefinition,
   FieldCandidateMessage,
   LibraryCaseRow,
+  RecorderBoundaryMessage,
   RecorderStep,
+  RecoverableRecording,
   RevisionSummary,
   RunStepMessage,
   RunSummaryMessage,
   ServerEvent,
   TargetState,
 } from "@atomy/core";
-import { createDraft, definitionToDraft, draftToDefinition, freezePlan, newUuid } from "@atomy/core";
+import {
+  createDraft,
+  definitionToDraft,
+  draftFromRecording,
+  draftToDefinition,
+  freezePlan,
+  newUuid,
+  removeStep,
+} from "@atomy/core";
 import { connect, type Connection, type ConnectionState } from "./connection.js";
 import { useWorkspace, type RecordingMode } from "./workspace/useWorkspace.js";
 import { StepList } from "./workspace/StepList.js";
@@ -33,6 +44,8 @@ import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
 import { BrowserPanel } from "./workspace/BrowserPanel.js";
 import { SaveStepDialog, type PendingStepReview } from "./workspace/SaveStepDialog.js";
+import { RecoveryPanel } from "./workspace/RecoveryPanel.js";
+import { PublishPanel } from "./workspace/PublishPanel.js";
 import {
   SavedValuePanel,
   type PendingCredentialRequest,
@@ -101,6 +114,19 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   });
   const [pendingCredential, setPendingCredential] = useState<PendingCredentialRequest | null>(null);
   const [stepReview, setStepReview] = useState<PendingStepReview | null>(null);
+  const [recorderBoundaries, setRecorderBoundaries] = useState<RecorderBoundaryMessage[]>([]);
+  const [recordings, setRecordings] = useState<readonly RecoverableRecording[]>([]);
+  const [checkpointError, setCheckpointError] = useState("");
+  const [pendingOperations, setPendingOperations] = useState(0);
+  const [stopChoice, setStopChoice] = useState(false);
+  // REC-03: Save Step from the Stop prompt opens the same dialog, then proceeds
+  // to review rather than carrying on recording.
+  const [stoppingAfterSave, setStoppingAfterSave] = useState(false);
+  const [publishError, setPublishError] = useState("");
+  const [recorderSession, setRecorderSession] = useState("");
+  const [publishing, setPublishing] = useState(false);
+  // PROJ-05: definitions Save as Block staged, published with the case (ST-8.3).
+  const [stagedBlocks, setStagedBlocks] = useState<readonly BlockDefinition[]>([]);
   const [revealed, setRevealed] = useState<{ referenceId: string; value: string } | null>(null);
   const [recordingKind, setRecordingKind] = useState<"case" | "block">("case");
   const [kindLocked, setKindLocked] = useState(false);
@@ -188,6 +214,37 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setLibrary(event.cases);
         setGroups(event.groups ?? []);
         setUngrouped(event.ungrouped ?? 0);
+        return;
+      }
+      if (event.type === "recording-published") {
+        setPublishing(false);
+        setPublishError("");
+        setStagedBlocks([]);
+        setOpenCaseUuid(event.caseUuid);
+        return;
+      }
+      if (event.type === "recordings") {
+        setRecordings(event.recordings);
+        return;
+      }
+      if (event.type === "checkpoint-failed") {
+        setCheckpointError(event.reason);
+        return;
+      }
+      if (event.type === "recording-recovered") {
+        // REC-05: recovery opens the review. Nothing is executed and no target opens.
+        const checkpoint = JSON.parse(event.payload) as {
+          boundaries: readonly { text?: string; expectedResult?: string }[];
+          steps: readonly { step: unknown; sequences: readonly number[] }[];
+        };
+        const recovered = draftFromRecording(
+          checkpoint.steps as never,
+          checkpoint.boundaries.map((boundary, index) => ({ from: index, to: index, ...boundary })),
+          workspace.draft.title,
+        );
+        workspace.applyRecording(recovered, false);
+        setStagedBlocks(recovered.blocks);
+        setCheckpointError("");
         return;
       }
       if (event.type === "credentials") {
@@ -345,6 +402,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setKindLocked(event.kindLocked);
         setPendingCredential(event.pendingCredential);
         setStepReview(event.review);
+        setRecorderBoundaries([...event.boundaries]);
+        setPendingOperations(event.pending);
+        setRecorderSession(event.sessionId);
         setCredentialsSet(event.credentialsSet);
         setMode(event.mode === "idle" ? "idle" : event.mode);
       }
@@ -968,7 +1028,16 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     type="button"
                     className="secondary"
                     disabled={busy || (mode !== "recording" && mode !== "paused")}
-                    onClick={() => void send({ type: "finish-recording" })}
+                    onClick={() => {
+                      // REC-03: operations left over at Stop are never silently
+                      // turned into a final step. REC-04: a replacement is already
+                      // one step, and Stop returns to its own review.
+                      if (pendingOperations > 0 && replacingStepId === null) {
+                        setStopChoice(true);
+                        return;
+                      }
+                      void send({ type: "finish-recording" });
+                    }}
                   >
                     Finish
                   </button>
@@ -1097,10 +1166,114 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 </section>
               )}
 
+              {stopChoice && (
+                <section className="panel" role="dialog" aria-label="Unfinished operations">
+                  <p id="unfinished-operations">
+                    {pendingOperations}{" "}
+                    {pendingOperations === 1 ? "operation has" : "operations have"} not been saved
+                    as a step yet.
+                  </p>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      id="stop-save-step"
+                      onClick={() => {
+                        setStopChoice(false);
+                        setStoppingAfterSave(true);
+                        void send({ type: "save-step" });
+                      }}
+                    >
+                      Save Step
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      id="stop-continue"
+                      onClick={() => setStopChoice(false)}
+                    >
+                      Continue recording
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      id="stop-discard-pending"
+                      onClick={() => {
+                        setStopChoice(false);
+                        void (async () => {
+                          await send({ type: "discard-pending" });
+                          await send({ type: "finish-recording" });
+                        })();
+                      }}
+                    >
+                      Discard these operations
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {/* REC-03: a recording that has no case yet is published from its own
+                  review. One already open is saved through the case editor. */}
+              {openCaseUuid === null && (
+              <PublishPanel
+                draft={workspace.draft}
+                blocks={stagedBlocks}
+                groups={groups}
+                kind={recordingKind}
+                busy={busy}
+                saving={publishing}
+                error={publishError}
+                onPublish={(details) => {
+                  setPublishing(true);
+                  setPublishError("");
+                  void (async () => {
+                    const published = await send({
+                      type: "publish-recording",
+                      kind: recordingKind,
+                      tcid: details.tcid,
+                      name: details.name,
+                      groupId: details.groupId,
+                      ...(details.newGroupName === "" ? {} : { newGroupName: details.newGroupName }),
+                      definition: draftToDefinition(
+                        { ...workspace.draft, title: details.name },
+                        { uuid: workspace.draft.uuid, id: details.tcid, revisionId: newUuid() },
+                      ),
+                      blocks: stagedBlocks,
+                    });
+                    if (published?.ok === false) {
+                      setPublishing(false);
+                      setPublishError(published.error ?? "That recording could not be saved.");
+                    }
+                  })();
+                }}
+                onDiscard={() => {
+                  // REC-03: a discard removes the recording and its staged blocks
+                  // together, including the checkpoint it was recovered from.
+                  setStagedBlocks([]);
+                  setPublishError("");
+                  workspace.replace(createDraft("Untitled case"));
+                  if (recorderSession !== "") {
+                    void send({ type: "discard-recording", sessionId: recorderSession });
+                  }
+                }}
+              />
+              )}
+
+              <RecoveryPanel
+                recordings={recordings}
+                checkpointError={checkpointError}
+                busy={busy}
+                onRecover={(sessionId) => void send({ type: "recover-recording", sessionId })}
+                onDiscard={(sessionId) => void send({ type: "discard-recording", sessionId })}
+              />
+
               <SaveStepDialog
                 review={stepReview}
+                kind={recordingKind}
                 busy={busy}
-                onCancel={() => void send({ type: "cancel-save-step" })}
+                onCancel={() => {
+                  setStoppingAfterSave(false);
+                  void send({ type: "cancel-save-step" });
+                }}
                 onConfirm={(details) => {
                   void (async () => {
                     const saved = await send({
@@ -1109,8 +1282,16 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       expectedResult: details.expectedResult,
                       captions: details.captions,
                       confirmedValues: details.confirmedValues,
+                      ...(details.block === undefined ? {} : { block: details.block }),
                     });
-                    if (saved?.ok === false) setError(saved.error ?? "That step could not be saved.");
+                    if (saved?.ok === false) {
+                      setError(saved.error ?? "That step could not be saved.");
+                      return;
+                    }
+                    if (stoppingAfterSave) {
+                      setStoppingAfterSave(false);
+                      await send({ type: "finish-recording" });
+                    }
                   })();
                 }}
               />
@@ -1192,56 +1373,79 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   });
                 }}
                 onInsert={() => {
-                  // SHOT-01 / REC-03: drop the captures already sitting in the draft
-                  // and lay the whole recording out in the order it happened.
+                  // SHOT-01: a capture already sitting in the draft for preview is
+                  // dropped, so the stream decides where it lands.
                   const streamed = new Set(
                     recorderSteps
                       .map((step) => step.checkpointId)
                       .filter((id): id is string => id !== undefined),
                   );
-                  for (const existing of workspace.draft.sections.flatMap(
-                    (section) => section.steps,
-                  )) {
+                  let base = workspace.draft;
+                  for (const existing of base.sections.flatMap((section) => section.steps)) {
                     const id = existing.checkpoint?.id;
-                    if (id !== undefined && streamed.has(id)) workspace.remove(existing.id);
+                    if (id !== undefined && streamed.has(id)) {
+                      base = removeStep(base, existing.id);
+                    }
                   }
 
-                  for (const step of recorderSteps) {
-                    // SHOT-01: a captured checkpoint lands where the stream put it,
-                    // so a screenshot can never precede the action that caused it.
+                  // REC-03: the recording becomes the draft's numbered steps, in the
+                  // order the stream reports, with each Save Step boundary as one
+                  // instruction and anything staged as a block standing as a reference.
+                  const reduced = recorderSteps.map((step) => {
+                    const sequences = step.boundary === undefined ? [] : [step.boundary];
                     if (step.kind === "screenshot") {
                       const held =
                         step.checkpointId === undefined
                           ? undefined
                           : capturedCheckpoints[step.checkpointId];
-                      workspace.add({
-                        kind: "screenshot",
-                        ...(step.caption === undefined ? {} : { caption: step.caption }),
-                        ...(held === undefined ? {} : { checkpoint: held as never }),
-                      });
-                      continue;
+                      return {
+                        sequences,
+                        step: {
+                          kind: "screenshot" as const,
+                          ...(step.caption === undefined ? {} : { caption: step.caption }),
+                          ...(held === undefined ? {} : { checkpoint: held as never }),
+                        },
+                      };
                     }
                     if (step.kind === "manual") {
-                      workspace.add({
-                        kind: "manual",
-                        ...(step.value === undefined ? {} : { description: step.value }),
-                      });
-                      continue;
+                      return {
+                        sequences,
+                        step: {
+                          kind: "manual" as const,
+                          ...(step.value === undefined ? {} : { description: step.value }),
+                        },
+                      };
                     }
                     const target = {
                       ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
                       ...(step.targetName === undefined ? {} : { name: step.targetName }),
                       ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
                     };
-                    workspace.add({
-                      kind: "action",
-                      ...(step.provisional === true ? { provisional: true } : {}),
-                      ...(step.action === undefined ? {} : { action: step.action as never }),
-                      ...(Object.keys(target).length === 0 ? {} : { target }),
-                      ...(step.value === undefined ? {} : { value: step.value }),
-                      ...(step.unresolved === true ? { unresolved: true } : {}),
-                    });
-                  }
+                    return {
+                      sequences,
+                      step: {
+                        kind: (step.kind === "assert" ? "assert" : "action") as never,
+                        ...(step.provisional === true ? { provisional: true } : {}),
+                        ...(step.action === undefined ? {} : { action: step.action as never }),
+                        ...(Object.keys(target).length === 0 ? {} : { target }),
+                        ...(step.value === undefined ? {} : { value: step.value }),
+                        ...(step.unresolved === true ? { unresolved: true } : {}),
+                      },
+                    };
+                  });
+
+                  const recorded = draftFromRecording(
+                    reduced as never,
+                    recorderBoundaries.map((boundary, index) => ({
+                      from: index,
+                      to: index,
+                      ...boundary,
+                    })),
+                    base.title,
+                    base,
+                  );
+                  workspace.applyRecording(recorded, true);
+                  setStagedBlocks((current) => [...current, ...recorded.blocks]);
                   setRecorderSteps([]);
                   // REC-01: the recording is now the draft's, so the kind is free again.
                   void send({ type: "cancel-recording" });

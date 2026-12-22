@@ -4,7 +4,7 @@ import { freezePlan } from "@atomy/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
@@ -46,7 +46,7 @@ async function recordLogin(page: Page, targetUrl: string): Promise<void> {
   await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.email);
   await targetPage.getByRole("button", { name: "Sign in" }).click();
   await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
-  await page.getByRole("button", { name: "Finish" }).click();
+  await stopRecording(page, "Sign in with the practice account.");
   await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
   await page.getByRole("button", { name: "Save", exact: true }).click();

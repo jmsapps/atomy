@@ -19,6 +19,7 @@ import {
   updateStep,
   type CaseDraft,
   type NewStep,
+  type RecordedDraft,
   type Step,
 } from "@atomy/core";
 import {
@@ -53,6 +54,8 @@ export interface Workspace {
   setStepOutcome(stepId: string, outcome: StepOutcome, observed: string): void;
   markSaved(): void;
   replace(draft: CaseDraft): void;
+  /** REC-03: lay a finished recording out as numbered steps, with its staged blocks. */
+  applyRecording(recorded: RecordedDraft, keepTitle: boolean): void;
   /** BLK-02: insert a reference pinned to the block's active revision. */
   insertBlock(block: BlockSummary, bindings: Readonly<Record<string, string>>): void;
   /** BLK-04: run this case over the chosen rows of one table revision. */
@@ -212,5 +215,15 @@ export function useWorkspace(): Workspace {
       setFuture([]);
       setDraft(next);
     },
+    applyRecording: (recorded, keepTitle) =>
+      change((current) => ({
+        ...recorded.draft,
+        uuid: current.uuid,
+        title: keepTitle ? current.title : recorded.draft.title,
+        reqId: current.reqId,
+        description: current.description,
+        preconditions: current.preconditions,
+        ...(current.dataset === undefined ? {} : { dataset: current.dataset }),
+      })),
   };
 }

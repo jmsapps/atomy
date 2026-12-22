@@ -7,6 +7,7 @@ import {
   WorkspaceStore,
 } from "@atomy/backend";
 import { resolve } from "node:path";
+import type { Page } from "@playwright/test";
 
 export interface RunningEditor {
   readonly url: string;
@@ -77,4 +78,31 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
 
 export function editorOrigin(editor: RunningEditor): string {
   return `http://127.0.0.1:${editor.port}`;
+}
+
+/**
+ * REC-03: Stop never silently turns leftover operations into a step. When any
+ * remain, the analyst says what they are; this answers with one saved step.
+ */
+export async function stopRecording(
+  page: Page,
+  instruction: string,
+  options: { keepValues?: boolean } = {},
+): Promise<void> {
+  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  const choices = page.getByRole("dialog", { name: "Unfinished operations" });
+  if (!(await choices.isVisible().catch(() => false))) return;
+
+  await page.locator("#stop-save-step").click();
+  await page.getByRole("dialog", { name: "Save Step" }).waitFor();
+  if (options.keepValues !== false) {
+    // REC-02: keep the values this recording captured, as the analyst would.
+    const data = page.getByRole("table", { name: "Test data in this step" });
+    const boxes = data.getByRole("checkbox");
+    for (let index = 0; index < (await boxes.count()); index += 1) {
+      await boxes.nth(index).check();
+    }
+  }
+  await page.locator("#step-instruction").fill(instruction);
+  await page.locator("#confirm-save-step").click();
 }

@@ -15,6 +15,8 @@ import {
   type GraphSources,
   type SuiteDefinition,
   type SuiteSources,
+  followsLatest,
+  remapPins,
   type CredentialBinding,
   type CredentialReference,
 } from "@atomy/core";
@@ -115,6 +117,14 @@ export interface RevisionRow {
   readonly parents: readonly string[] | null;
   readonly baseRevisionId: string | null;
   readonly restoredFrom: string | null;
+}
+
+/** REC-05: a recording checkpointed at a confirmed boundary, awaiting review. */
+export interface RecordingRow {
+  readonly sessionId: string;
+  readonly caseUuid: string | null;
+  readonly payload: string;
+  readonly updatedAt: string;
 }
 
 export interface DraftRow {
@@ -288,6 +298,14 @@ CREATE TABLE IF NOT EXISTS credential_bindings (
 
 CREATE TABLE IF NOT EXISTS imported_revisions (
   revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id)
+);
+
+CREATE TABLE IF NOT EXISTS recordings (
+  session_id   TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  case_uuid    TEXT,
+  payload      TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS drafts (
@@ -1274,6 +1292,12 @@ export class WorkspaceStore {
    */
   blockResolver(): (binding: BlockBinding) => BlockDefinition | null {
     return (binding) => {
+      // PROJ-05: a reference that follows latest resolves the project's active
+      // revision at preparation; a pinned one keeps the revision it chose.
+      if (followsLatest(binding)) {
+        const active = this.readActiveBlock(binding.uuid);
+        if (active !== null) return active;
+      }
       const pinned = this.readBlockRevision(binding.revisionId);
       if (pinned === null) return null;
       return pinned.uuid === binding.uuid ? pinned : null;
@@ -1557,6 +1581,136 @@ export class WorkspaceStore {
       ...this.#toRun(row, active),
       steps: JSON.parse(text(row, "steps")) as readonly StoredRunStep[],
     };
+  }
+
+  /**
+   * REC-03: publish a finished recording as one act — the group it joins, every
+   * staged block, the case and the references between them. A failure anywhere
+   * leaves the project exactly as it was, so there is no partial case to clean up.
+   */
+  publishRecording(
+    workspaceId: string,
+    recording: {
+      tcid: string;
+      name: string;
+      groupId?: string | null;
+      newGroupName?: string;
+      blocks: readonly BlockDefinition[];
+      definition: CaseDefinition;
+      sessionId?: string;
+    },
+  ): { caseUuid: string; revisionId: string; blockUuids: readonly string[] } {
+    return this.#transaction(() => {
+      const groupId =
+        recording.newGroupName === undefined || recording.newGroupName.trim() === ""
+          ? (recording.groupId ?? null)
+          : this.createGroup(workspaceId, recording.newGroupName);
+
+      let definition = recording.definition;
+      const blockUuids: string[] = [];
+
+      for (const staged of recording.blocks) {
+        const blockUuid = this.createBlock(workspaceId, staged.id, staged.name);
+        blockUuids.push(blockUuid);
+        const saved = this.saveBlock(blockUuid, { ...staged, uuid: blockUuid });
+        // PROJ-05: the references the case carries now name what was published.
+        definition = remapPins(
+          definition,
+          { uuid: staged.uuid, revisionId: staged.revisionId },
+          {
+            uuid: blockUuid,
+            revisionId: saved.revisionId,
+            id: staged.id,
+            name: staged.name,
+            follow: "latest",
+          },
+        );
+      }
+
+      const caseUuid = this.createCase(workspaceId, recording.tcid, recording.name);
+      if (groupId !== null) this.moveCase(workspaceId, caseUuid, groupId);
+      const saved = this.saveSnapshot(
+        caseUuid,
+        { ...definition, uuid: caseUuid },
+        { expectedActiveRevisionId: null },
+      );
+      if (recording.sessionId !== undefined) this.discardRecording(recording.sessionId);
+
+      return { caseUuid, revisionId: saved.revisionId, blockUuids };
+    });
+  }
+
+  /**
+   * REC-03: publish a standalone block recording. Its steps are published together,
+   * and no case is created.
+   */
+  publishBlockRecording(
+    workspaceId: string,
+    recording: { block: BlockDefinition; sessionId?: string },
+  ): { blockUuid: string; revisionId: string } {
+    return this.#transaction(() => {
+      const blockUuid = this.createBlock(workspaceId, recording.block.id, recording.block.name);
+      const saved = this.saveBlock(blockUuid, { ...recording.block, uuid: blockUuid });
+      if (recording.sessionId !== undefined) this.discardRecording(recording.sessionId);
+      return { blockUuid, revisionId: saved.revisionId };
+    });
+  }
+
+  // ------------------------------------------------------------- recordings
+
+  /**
+   * REC-05: checkpoint what the analyst has already confirmed. Only confirmed
+   * content reaches storage, so an unreviewed value is never written.
+   */
+  checkpointRecording(
+    workspaceId: string,
+    sessionId: string,
+    payload: string,
+    caseUuid: string | null,
+  ): void {
+    this.#prepare(
+      `INSERT INTO recordings (session_id, workspace_id, case_uuid, payload, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload,
+                                             case_uuid = excluded.case_uuid,
+                                             updated_at = excluded.updated_at`,
+    ).run(sessionId, workspaceId, caseUuid, payload);
+  }
+
+  listRecordings(workspaceId: string): readonly RecordingRow[] {
+    return this.#prepare(
+      `SELECT session_id, case_uuid, payload, updated_at
+         FROM recordings WHERE workspace_id = ? ORDER BY updated_at DESC`,
+    )
+      .all(workspaceId)
+      .map((raw) => {
+        const row = raw as SqlRow;
+        return {
+          sessionId: text(row, "session_id"),
+          caseUuid: optional(row, "case_uuid"),
+          payload: text(row, "payload"),
+          updatedAt: text(row, "updated_at"),
+        };
+      });
+  }
+
+  readRecording(sessionId: string): RecordingRow | null {
+    const row = this.#prepare(
+      `SELECT session_id, case_uuid, payload, updated_at
+         FROM recordings WHERE session_id = ?`,
+    ).get(sessionId) as SqlRow | undefined;
+    if (row === undefined) return null;
+    return {
+      sessionId: text(row, "session_id"),
+      caseUuid: optional(row, "case_uuid"),
+      payload: text(row, "payload"),
+      updatedAt: text(row, "updated_at"),
+    };
+  }
+
+  /** REC-05: temporary state is cleared on publication or discard. */
+  discardRecording(sessionId: string): void {
+    this.#prepare("DELETE FROM recordings WHERE session_id = ?").run(sessionId);
   }
 
   // ----------------------------------------------------------------- drafts

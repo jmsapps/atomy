@@ -1317,3 +1317,71 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     await expect(none.write("h", "x")).rejects.toThrow(SecretStoreUnavailable);
   });
 });
+
+describe("checkpointing a recording (REC-05, ST-8.2)", () => {
+  const root = mkdtempSync(join(tmpdir(), "atomy-recordings-"));
+  let store: WorkspaceStore;
+  let workspace: string;
+
+  beforeEach(() => {
+    store = new WorkspaceStore(join(root, "workspace.sqlite"));
+    workspace = store.listWorkspaces()[0]?.id ?? store.createWorkspace("Practice").id;
+  });
+
+  afterEach(() => {
+    store.close();
+    rmSync(join(root, "workspace.sqlite"), { force: true });
+  });
+
+  const payload = (instructions: number): string =>
+    JSON.stringify({
+      sessionId: "session-1",
+      kind: "case",
+      startPath: "http://127.0.0.1:5174/login",
+      boundaries: Array.from({ length: instructions }, (_, index) => ({
+        from: index + 1,
+        to: index + 1,
+        text: `Step ${index + 1}`,
+      })),
+      steps: [],
+    });
+
+  it("keeps the latest checkpoint for a session, not a pile of them", () => {
+    store.checkpointRecording(workspace, "session-1", payload(1), null);
+    store.checkpointRecording(workspace, "session-1", payload(2), null);
+
+    const stored = store.listRecordings(workspace);
+    expect(stored).toHaveLength(1);
+    expect(JSON.parse(stored[0]!.payload).boundaries).toHaveLength(2);
+  });
+
+  it("keeps one project's recordings out of another's", () => {
+    const other = store.createWorkspace("Second project").id;
+    store.checkpointRecording(workspace, "session-1", payload(1), null);
+
+    expect(store.listRecordings(other)).toEqual([]);
+    expect(store.listRecordings(workspace)).toHaveLength(1);
+  });
+
+  it("survives a restart and reads back exactly what was written", () => {
+    store.checkpointRecording(workspace, "session-1", payload(2), null);
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+
+    const recovered = store.readRecording("session-1");
+    expect(recovered?.payload).toBe(payload(2));
+    expect(recovered?.caseUuid).toBeNull();
+    expect(store.readRecording("session-missing")).toBeNull();
+  });
+
+  it("clears the temporary state on discard", () => {
+    store.checkpointRecording(workspace, "session-1", payload(1), null);
+    store.discardRecording("session-1");
+
+    expect(store.readRecording("session-1")).toBeNull();
+    expect(store.listRecordings(workspace)).toEqual([]);
+    // Discarding something already gone is not an error.
+    store.discardRecording("session-1");
+  });
+});

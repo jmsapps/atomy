@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { replay } from "@atomy/backend";
 import { chromium } from "playwright";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
@@ -69,7 +69,7 @@ for (const target of TARGETS) {
 
       // GUI-06: live steps are visible in the editor while recording.
       await expect(page.locator("#recorded-count")).not.toHaveText("0 steps");
-      await page.getByRole("button", { name: "Finish" }).click();
+      await stopRecording(page, "Sign in with the practice account.");
       await expect(page.getByText("Recording finished")).toBeVisible();
 
       const recorded = editor.recorder.steps().map((entry) => entry.step);

@@ -94,6 +94,15 @@ export interface PendingCredential {
   readonly inputType: string;
 }
 
+/** REC-05: the confirmed shape of a recording, written at each boundary. */
+export interface RecordingCheckpoint {
+  readonly sessionId: string;
+  readonly kind: RecordingKind;
+  readonly startPath: string | null;
+  readonly boundaries: readonly RecordedBoundary[];
+  readonly steps: readonly ReducedStep[];
+}
+
 /** REC-03: what Save Step shows for confirmation, before anything is recorded. */
 export interface PendingStepReview {
   readonly number: number;
@@ -566,15 +575,19 @@ export class RecorderSession {
       expectedResult?: string;
       captions?: Readonly<Record<string, string>>;
       confirmedValues?: readonly number[];
+      block?: { uuid: string; id: string; name: string; start: "recorded" | "current" };
     },
   ): Promise<RecordedBoundary | null> {
     if (this.#review === null) return null;
     if (details.text.trim() === "") throw new Error("A step needs a readable instruction.");
 
+    // REC-02: a confirmed value becomes the case's test data. One left unconfirmed
+    // stays in the draft for review, carrying its unresolved marker, and never
+    // reaches storage.
     const keep = new Set(details.confirmedValues ?? []);
     for (const group of this.#valueGroups.values()) {
-      if (keep.has(group.sequence)) continue;
-      for (const sequence of group.sequences) this.#discardValue(sequence);
+      if (!keep.has(group.sequence)) continue;
+      for (const sequence of group.sequences) this.#confirmValue(sequence);
     }
     for (const [id, caption] of Object.entries(details.captions ?? {})) {
       this.#recaption(id, caption);
@@ -588,15 +601,14 @@ export class RecorderSession {
     return this.saveStep({
       text: details.text.trim(),
       ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
+      ...(details.block === undefined ? {} : { block: details.block }),
     });
   }
 
-  /** REC-02: a value the analyst left unconfirmed keeps its marker, not its text. */
-  #discardValue(sequence: number): void {
+  /** REC-02: the analyst confirmed this value as the case's test data. */
+  #confirmValue(sequence: number): void {
     this.#events = this.#events.map((event) =>
-      event.sequence === sequence && event.value !== undefined
-        ? { ...event, value: "" }
-        : event,
+      event.sequence === sequence ? { ...event, confirmed: true } : event,
     );
   }
 
@@ -652,7 +664,13 @@ export class RecorderSession {
     };
   }
 
-  saveStep(details: { text?: string; expectedResult?: string } = {}): RecordedBoundary | null {
+  saveStep(
+    details: {
+      text?: string;
+      expectedResult?: string;
+      block?: { uuid: string; id: string; name: string; start: "recorded" | "current" };
+    } = {},
+  ): RecordedBoundary | null {
     if (this.#mode !== "recording") return null;
     const from = this.#confirmedThrough + 1;
     const to = this.#ordinal;
@@ -663,11 +681,45 @@ export class RecorderSession {
       to,
       ...(details.text === undefined ? {} : { text: details.text }),
       ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
+      ...(details.block === undefined ? {} : { block: details.block }),
     };
     this.#boundaries.push(boundary);
     this.#confirmedThrough = to;
     this.#publish();
     return boundary;
+  }
+
+  /**
+   * REC-05: what has been confirmed so far, and nothing else. Operations after
+   * the last boundary, and any value the analyst has not confirmed, stay out.
+   */
+  confirmedCheckpoint(): RecordingCheckpoint {
+    // REC-05: unconfirmed values stay out of storage; their markers do not.
+    const confirmed = this.#events
+      .filter((event) => event.sequence <= this.#confirmedThrough)
+      .map((event) =>
+        event.value !== undefined && event.confirmed !== true && event.credential === undefined
+          ? { ...event, value: "" }
+          : event,
+      );
+    return {
+      sessionId: this.sessionId,
+      kind: this.#kind,
+      startPath: this.#startPath ?? null,
+      boundaries: this.#boundaries.map((boundary) => ({ ...boundary })),
+      steps: reduceEvents(confirmed),
+    };
+  }
+
+  /**
+   * REC-03: drop the operations captured since the last confirmed step. Earlier
+   * steps are untouched, and no final step is created for them.
+   */
+  discardPending(): void {
+    this.#events = this.#events.filter((event) => event.sequence <= this.#confirmedThrough);
+    this.#ordinal = this.#confirmedThrough;
+    this.#review = null;
+    this.#publish();
   }
 
   /** REC-03: operations captured since the last confirmed boundary. */
