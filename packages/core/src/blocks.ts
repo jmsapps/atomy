@@ -784,7 +784,7 @@ export function stageBlock(
   steps: readonly Step[],
   selection: readonly string[],
   identity: { uuid: string; id: string; name: string; revisionId: string },
-  options: { start?: "recorded" | "current" } = {},
+  options: { start?: "recorded" | "current"; wording?: string } = {},
 ): StagedBlock {
   const chosen = new Set(selection);
   const taken = steps.filter((step) => chosen.has(step.id));
@@ -835,6 +835,11 @@ export function stageBlock(
       id: identity.id,
       name: identity.name,
       revisionId: identity.revisionId,
+      // PROJ-05: the wording confirmed for this step travels with the block, so a
+      // case that uses it later is offered the same sentence.
+      ...(options.wording === undefined || options.wording.trim() === ""
+        ? {}
+        : { description: options.wording.trim() }),
       inputs,
       steps: kept,
     },
@@ -919,6 +924,19 @@ export function extractBlock(
       }),
     },
   };
+}
+
+/**
+ * PROJ-05: the wording saved with the block, offered when a case uses it. A block
+ * built from one confirmed step carries that step's instruction; one recorded on
+ * its own carries whatever its single instruction says.
+ */
+export function blockWording(block: BlockDefinition): string | undefined {
+  const described = (block.description ?? "").trim();
+  if (described !== "") return described;
+  const instructions = block.instructions ?? [];
+  const only = instructions.length === 1 ? (instructions[0]?.text ?? "").trim() : "";
+  return only === "" ? undefined : only;
 }
 
 /** BLK-01: what an analyst reads before binding — the steps with the values filled in. */

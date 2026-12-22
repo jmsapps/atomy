@@ -84,6 +84,8 @@ export interface Variations {
   readonly planOptions: "default" | "reordered" | "missing" | "extra" | "duplicate";
   /** CRED-02 practice: show the signed-in account inside an element with children. */
   readonly splitAccountEcho: boolean;
+  /** MVP-26 practice: send a signed-in visitor from the sign-in page to the dashboard. */
+  readonly redirectSignedIn: boolean;
 }
 
 export const DEFAULT_VARIATIONS: Variations = {
@@ -95,6 +97,7 @@ export const DEFAULT_VARIATIONS: Variations = {
   coverHeading: false,
   planOptions: "default",
   splitAccountEcho: false,
+  redirectSignedIn: false,
 };
 
 /**
@@ -105,12 +108,14 @@ export function variationsFromSearch(search: string): Partial<Variations> {
   const params = new URLSearchParams(search);
   const planOptions = params.get("planOptions");
   const splitAccountEcho = params.get("splitAccountEcho");
+  const redirectSignedIn = params.get("redirectSignedIn");
   const allowed = ["default", "reordered", "missing", "extra", "duplicate"];
   return {
     ...(planOptions !== null && allowed.includes(planOptions)
       ? { planOptions: planOptions as Variations["planOptions"] }
       : {}),
     ...(splitAccountEcho === null ? {} : { splitAccountEcho: splitAccountEcho === "yes" }),
+    ...(redirectSignedIn === null ? {} : { redirectSignedIn: redirectSignedIn === "yes" }),
   };
 }
 
@@ -195,6 +200,35 @@ export function setVariations(changes: Partial<Variations>): void {
     variations: { ...state.variations, ...changes },
     revision: state.revision + 1,
   });
+}
+
+/**
+ * A customer created through the registration form. Practice data only: it lives
+ * with the seeded records and goes away with Reset practice data.
+ */
+export function registerCustomer(details: {
+  name: string;
+  email: string;
+  plan: string;
+  billingCycle: string;
+  billingNotes: string;
+}): Customer {
+  const next = state.customers.length + 1;
+  const created: Customer = {
+    id: `CUS-${String(next).padStart(4, "0")}`,
+    name: details.name,
+    email: details.email,
+    status: "Trial",
+    plan: details.plan,
+    billingCycle: details.billingCycle,
+    productUpdates: false,
+    notificationFrequency: "Daily",
+    created: "2024-12-01",
+    billingNotes: details.billingNotes,
+    technicalNotes: "",
+  };
+  publish({ ...state, customers: [...state.customers, created] });
+  return created;
 }
 
 export function storeCustomer(updated: Customer): void {

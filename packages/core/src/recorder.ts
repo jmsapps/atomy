@@ -1,4 +1,5 @@
 import type { ActionName, AssertOperator, NewStep, StepTarget } from "./case-draft.js";
+import type { BlockBinding } from "./blocks.js";
 import { ASSERT_PROPERTIES, OPERATORS_BY_PROPERTY, type AssertProperty } from "./assertions.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 
@@ -18,7 +19,9 @@ export type RecorderEventType =
   /** CRED-01: the analyst asked for a saved value at a control. */
   | "credential-request"
   /** CHECK-01: a check the analyst confirmed in the element menu. */
-  | "check";
+  | "check"
+  /** PROJ-05: a block the controller executed at the live page and recorded once. */
+  | "block-insert";
 
 export interface SerializedTarget {
   readonly role?: string;
@@ -74,6 +77,15 @@ export interface RecorderEvent {
   readonly expected?: string;
   /** CHECK-01: compare a dropdown's options in the order they are offered. */
   readonly requireOrder?: boolean;
+  /**
+   * PROJ-05: the block this operation stands for. Only the controller writes it,
+   * after the block ran at the live page, so a document can never claim one.
+   */
+  readonly block?: BlockBinding;
+  readonly bindings?: Readonly<Record<string, string>>;
+  readonly occurrenceId?: string;
+  /** PROJ-05: the wording saved with the block, offered at Save Step. */
+  readonly wording?: string;
 }
 
 export type RejectionReason =
@@ -356,6 +368,16 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
         ...(event.expected === undefined ? {} : { expected: event.expected }),
         ...(event.requireOrder === true ? { requireOrder: true } : {}),
       };
+    // PROJ-05: one reference stands for everything the block did, bound as it ran.
+    case "block-insert":
+      return event.block === undefined
+        ? null
+        : {
+            kind: "block",
+            blockRef: event.block,
+            ...(event.bindings === undefined ? {} : { bindings: event.bindings }),
+            ...(event.occurrenceId === undefined ? {} : { occurrenceId: event.occurrenceId }),
+          };
     case "pick":
     case "gap":
       return null;

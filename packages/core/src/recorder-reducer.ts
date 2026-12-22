@@ -176,7 +176,10 @@ export function draftFromRecording(
         id: boundary.block.id,
         name: boundary.block.name,
         revisionId: "staged",
-      }, { start: boundary.block.start });
+      }, {
+        start: boundary.block.start,
+        ...(boundary.text === undefined ? {} : { wording: boundary.text }),
+      });
       blocks.push(staged.block);
 
       const chosen = new Set(operationIds);

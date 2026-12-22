@@ -5,6 +5,8 @@ export interface PendingStepReview {
   readonly operations: readonly { kind: string; action?: string; instruction: string }[];
   readonly values: readonly { sequence: number; field: string; value: string }[];
   readonly checkpoints: readonly { id: string; caption: string }[];
+  /** PROJ-05: the wording an inserted block saved, offered for this step. */
+  readonly suggestion?: string;
 }
 
 export interface SaveStepDialogProps {
@@ -46,7 +48,8 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
 
   useEffect(() => {
     if (review === null) return;
-    setText("");
+    // PROJ-05: a step that is one inserted block opens with the block's wording.
+    setText(review.suggestion ?? "");
     setExpected("");
     setConfirmed({});
     setExpanded(false);

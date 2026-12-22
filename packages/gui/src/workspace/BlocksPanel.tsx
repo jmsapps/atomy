@@ -13,6 +13,8 @@ export interface BlocksPanelProps {
   readonly blocks: readonly BlockSummary[];
   readonly usage: Readonly<Record<string, readonly BlockUsageEntry[]>>;
   readonly canInsert: boolean;
+  /** PROJ-05: an insertion made while recording runs at the live page first. */
+  readonly recording?: boolean;
   /** BLK-02: the block a reference asked to open. */
   readonly openBlockUuid?: string | null;
   readonly upgrade?: BlockUpgradedEvent | null;
@@ -280,6 +282,13 @@ export function BlocksPanel(props: BlocksPanelProps): ReactNode {
           {missing.length > 0 && (
             <p className="error" role="alert" id="block-binding-error">
               {`Bind ${missing.map((input) => input.label ?? input.name).join(", ")} before inserting this block.`}
+            </p>
+          )}
+
+          {props.recording === true && (
+            <p className="muted" id="insert-live">
+              Atomy runs this block in the browser and adds it to the recording only
+              if every operation succeeds.
             </p>
           )}
 

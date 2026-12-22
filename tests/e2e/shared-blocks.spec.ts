@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { WorkspaceStore } from "@atomy/backend";
-import { freezePlan } from "@atomy/core";
+import { expandCase, freezePlan, type BlockDefinition } from "@atomy/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -419,3 +420,236 @@ for (const target of TARGETS) {
     });
   });
 }
+
+// ---------------------------------------------------------------------------
+// ST-9.1: a block inserted while recording runs at the live page first.
+// ---------------------------------------------------------------------------
+
+/** NAV-01: a self-starting block that opens its own absolute page. */
+function loginBlockDefinition(uuid: string, url: string): Omit<BlockDefinition, "revisionId"> {
+  return {
+    schemaVersion: 1,
+    kind: "block",
+    uuid,
+    id: "BLK-LOGIN",
+    name: "Login",
+    description: "Sign in with the practice account.",
+    inputs: [
+      { name: "qa-username", type: "credential", required: true },
+      { name: "qa-password", type: "credential", required: true },
+    ],
+    steps: [
+      { id: "open", kind: "action", enabled: true, action: "goto", value: `${url}/login` },
+      {
+        id: "user",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Email" },
+        value: "{input: qa-username}",
+      },
+      {
+        id: "secret",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Password" },
+        value: "{input: qa-password}",
+      },
+      {
+        id: "submit",
+        kind: "action",
+        enabled: true,
+        action: "click",
+        target: { role: "button", name: "Sign in" },
+      },
+      {
+        id: "landed",
+        kind: "assert",
+        enabled: true,
+        property: "visibility",
+        operator: "visible",
+        target: { role: "heading", name: "Dashboard" },
+      },
+    ],
+  };
+}
+
+/** NAV-01: a current-page block. It has no opening navigation of its own. */
+function detailsBlockDefinition(uuid: string): Omit<BlockDefinition, "revisionId"> {
+  return {
+    schemaVersion: 1,
+    kind: "block",
+    uuid,
+    id: "BLK-DETAILS",
+    name: "Fill customer details",
+    description: "Put the customer on the premium plan with weekly updates.",
+    inputs: [
+      {
+        name: "plan",
+        type: "choice",
+        required: true,
+        allowed: ["Starter", "Standard", "Premium"],
+        default: "Premium",
+      },
+    ],
+    steps: [
+      {
+        id: "plan",
+        kind: "action",
+        enabled: true,
+        action: "select",
+        target: { label: "Plan" },
+        value: "{input: plan}",
+      },
+      {
+        id: "updates",
+        kind: "action",
+        enabled: true,
+        action: "check",
+        target: { label: "Send product updates" },
+      },
+      {
+        id: "frequency",
+        kind: "action",
+        enabled: true,
+        action: "select",
+        target: { label: "Notification frequency" },
+        value: "Weekly",
+      },
+    ],
+  };
+}
+
+async function insertBlock(page: Page, blockId: string): Promise<void> {
+  await go(page, "Blocks");
+  await page.getByRole("button", { name: `Open ${blockId}` }).click();
+  await page.getByRole("button", { name: "Insert this block" }).click();
+}
+
+test.describe("inserting a block into a live recording (ST-9.1, MVP-26)", () => {
+  test("Login supplies the one start, and a current-page block reuses the open form", async ({
+    page,
+  }) => {
+    const loginUuid = store.createBlock(editor.workspaceId, "BLK-LOGIN", "Login");
+    store.saveBlock(loginUuid, {
+      ...loginBlockDefinition(loginUuid, VITE_URL),
+      revisionId: randomUUID(),
+    });
+    const detailsUuid = store.createBlock(editor.workspaceId, "BLK-DETAILS", "Fill customer details");
+    store.saveBlock(detailsUuid, {
+      ...detailsBlockDefinition(detailsUuid),
+      revisionId: randomUUID(),
+    });
+
+    await page.goto(editor.url);
+    await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
+    await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
+    await page.getByRole("button", { name: "Use these credentials" }).click();
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/customers`);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Record", exact: true }).click();
+    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    const targetPage = editor.controller.page!;
+
+    // --- Login goes in first, and the block runs rather than being copied -----
+    await insertBlock(page, "BLK-LOGIN");
+    await expect.poll(() => editor.recorder.pendingOperations).toBe(1);
+    await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
+
+    // NAV-01: the block opened its own page, so the start suggested when recording
+    // began gives way to it. One reference, and no navigation beside it.
+    const afterLogin = editor.recorder.steps();
+    expect(afterLogin).toHaveLength(1);
+    expect(afterLogin[0]!.step.kind).toBe("block");
+
+    // PROJ-05: Save Step offers the wording saved with the block.
+    await page.locator("#save-step").click();
+    await expect(page.locator("#step-instruction")).toHaveValue(
+      "Sign in with the practice account.",
+    );
+    await page.locator("#confirm-save-step").click();
+    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
+
+    // --- the same current-page block on two different customers --------------
+    for (const customer of ["Ada Fairweather", "Bruno Castellan"]) {
+      await targetPage.getByRole("button", { name: "Customers", exact: true }).click();
+      await targetPage.getByRole("button", { name: `View ${customer}` }).click();
+      await targetPage.getByRole("heading", { name: customer }).waitFor();
+      const opened = targetPage.url();
+
+      await insertBlock(page, "BLK-DETAILS");
+      await expect
+        .poll(() => editor.recorder.steps().filter((entry) => entry.step.kind === "block").length)
+        .toBe(customer === "Ada Fairweather" ? 2 : 3);
+
+      // MVP-26: the block used the form this case had already opened. It never
+      // sent the browser back to the customer it was recorded against.
+      expect(targetPage.url()).toBe(opened);
+      await expect(targetPage.getByLabel("Plan", { exact: true })).toHaveValue("Premium");
+
+      // PROJ-05: this step is navigation as well as the block, so it keeps the
+      // analyst's own wording rather than the block's.
+      await page.locator("#save-step").click();
+      await expect(page.locator("#step-instruction")).toHaveValue("");
+      await page.locator("#step-instruction").fill(`Set up ${customer}.`);
+      await page.locator("#confirm-save-step").click();
+    }
+
+    // --- the recording becomes a case, and each use stays its own ------------
+    await stopRecording(page, "Finish up.");
+    await page.getByRole("button", { name: "Insert recorded steps" }).click();
+
+    await page.locator("#publish-title").fill("Set up two customers");
+    await page.locator("#publish-tcid").fill("M3-009");
+    await page.locator("#publish-recording").click();
+    await expect.poll(() => store.listCases(editor.workspaceId, {}).length).toBe(1);
+
+    const saved = store.listCases(editor.workspaceId, {})[0]!;
+    const definition = store.readActive(saved.uuid)!;
+    const steps = definition.sections.flatMap((section) => section.steps);
+    const references = steps.filter((step) => step.kind === "block");
+    expect(references).toHaveLength(3);
+    // BLK-03: three uses, three occurrences, two of them the same block.
+    expect(new Set(references.map((step) => step.occurrenceId)).size).toBe(3);
+    expect(references.filter((step) => step.blockRef?.id === "BLK-DETAILS")).toHaveLength(2);
+    // NAV-01: exactly one opening navigation, and the block is the one that has it.
+    expect(steps.filter((step) => step.action === "goto")).toHaveLength(0);
+
+    // --- replayed, every operation runs once ---------------------------------
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 120_000 });
+    const results = page.getByRole("table", { name: "Run results" });
+    // RUN-01: every operation of the resolved graph ran, and each of them once.
+    const expanded = expandCase(definition, store.blockResolver());
+    await expect(results.getByRole("row")).toHaveCount(expanded.length + 1);
+    await expect(results).not.toContainText(PRACTICE_ACCOUNT.password);
+  });
+
+  test("an unbound required input is refused before the browser is touched", async ({ page }) => {
+    const detailsUuid = store.createBlock(editor.workspaceId, "BLK-DETAILS", "Fill customer details");
+    store.saveBlock(detailsUuid, {
+      ...detailsBlockDefinition(detailsUuid),
+      revisionId: randomUUID(),
+    });
+
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
+    await expect.poll(() => editor.recorder.mode).toBe("recording");
+
+    await go(page, "Blocks");
+    await page.getByRole("button", { name: "Open BLK-DETAILS" }).click();
+    await page.getByLabel("plan (required)").selectOption("");
+    await expect(page.locator("#block-binding-error")).toContainText("plan");
+    await expect(page.getByRole("button", { name: "Insert this block" })).toBeDisabled();
+
+    // Nothing ran, so the recording is exactly as it was.
+    expect(editor.recorder.pendingOperations).toBe(0);
+    expect(editor.recorder.mode).toBe("recording");
+  });
+});

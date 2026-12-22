@@ -12,6 +12,7 @@ import {
   isSensitive,
   CredentialRefused,
   type CredentialRole,
+  type BlockBinding,
   type RecorderEvent,
   type RecordingKind,
   type ReducedStep,
@@ -103,6 +104,25 @@ export interface RecordingCheckpoint {
   readonly steps: readonly ReducedStep[];
 }
 
+/** MVP-26: an insertion that stopped, named by its action and the page it is on. */
+export interface InsertionFailure {
+  readonly blockName: string;
+  readonly operationNumber: number;
+  readonly instruction: string;
+  readonly reason: string;
+  readonly url: string;
+}
+
+/** PROJ-05: one block the controller ran at the live page, bound as it ran. */
+export interface RecordedInsertion {
+  readonly binding: BlockBinding;
+  readonly bindings: Readonly<Record<string, string>>;
+  readonly occurrenceId: string;
+  readonly wording?: string;
+  /** NAV-01: this block opens its own absolute page, so it supplies the start. */
+  readonly selfStarting: boolean;
+}
+
 /** REC-03: what Save Step shows for confirmation, before anything is recorded. */
 export interface PendingStepReview {
   readonly number: number;
@@ -110,6 +130,8 @@ export interface PendingStepReview {
   /** REC-02: ordinary values captured by typing, each awaiting its own decision. */
   readonly values: readonly { sequence: number; field: string; value: string }[];
   readonly checkpoints: readonly { id: string; caption: string }[];
+  /** PROJ-05: the wording an inserted block saved, offered for this step. */
+  readonly suggestion?: string;
 }
 
 /** NAV-01: how long after a navigation its redirects are still the same action. */
@@ -196,6 +218,12 @@ export class RecorderSession {
   #boundaries: RecordedBoundary[] = [];
   #confirmedThrough = 0;
   #review: PendingStepReview | null = null;
+  /** PROJ-05: capture is suspended while a block runs, so its actions are not recorded. */
+  #executing = false;
+  /** MVP-26: this pause exists so the analyst can correct the page by hand. */
+  #correcting = false;
+  #insertion: InsertionFailure | null = null;
+  #insertRequests = 0;
   #valueGroups: ReturnType<typeof groupValues> = new Map();
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
   /** SHOT-01: previews stay local and never enter a definition. */
@@ -228,6 +256,25 @@ export class RecorderSession {
 
   get mode(): RecorderMode {
     return this.#mode;
+  }
+
+  /** MVP-26: the insertion that stopped, until it is retried or capture resumes. */
+  get insertion(): InsertionFailure | null {
+    return this.#insertion;
+  }
+
+  get insertRequests(): number {
+    return this.#insertRequests;
+  }
+
+  get approvedOrigins(): readonly string[] {
+    return [...this.#approvedOrigins];
+  }
+
+  /** PROJ-05: the strip asks for the block list; the manager offers the choice. */
+  requestInsert(): void {
+    this.#insertRequests += 1;
+    this.#publish();
   }
 
   /**
@@ -407,6 +454,9 @@ export class RecorderSession {
     this.#mode = "recording";
     this.#pauseReason = null;
     this.#gapFlagged = false;
+    this.#correcting = false;
+    this.#executing = false;
+    this.#insertion = null;
     this.#causeAvailable = false;
     this.#navigatedAt = null;
     this.#chainKind = "caused";
@@ -422,10 +472,17 @@ export class RecorderSession {
     }
   }
 
-  async pause(page: Page | null, reason: string): Promise<void> {
+  async pause(
+    page: Page | null,
+    reason: string,
+    options: { correcting?: boolean } = {},
+  ): Promise<void> {
     if (this.#mode !== "recording") return;
     this.#mode = "paused";
     this.#pauseReason = reason;
+    // MVP-26: putting the page right after a failed insertion is setup, not a
+    // recorded gesture, so it leaves no gap behind it.
+    this.#correcting = options.correcting === true;
     if (page !== null) await this.#applyMode(page);
     this.#publish();
   }
@@ -437,9 +494,80 @@ export class RecorderSession {
     if (this.#gapFlagged) this.#recordGap(page, this.#pauseReason ?? "Capture was paused.");
     this.#mode = "recording";
     this.#pauseReason = null;
+    this.#correcting = false;
+    this.#insertion = null;
     this.#gapFlagged = false;
     await this.#applyMode(page);
     this.#publish();
+  }
+
+  /**
+   * PROJ-05: a block runs at the live page with capture suspended, so none of its
+   * actions becomes an operation of the recording. Only its single reference does.
+   */
+  async beginInsertion(page: Page): Promise<void> {
+    if (this.#mode !== "recording") throw new Error("Recording is not in progress.");
+    if (this.#executing) throw new Error("A block is already running.");
+    this.#executing = true;
+    this.#insertion = null;
+    await this.#applyMode(page);
+    this.#publish();
+  }
+
+  /**
+   * PROJ-05 / NAV-01: the block succeeded, so one reference joins the stream. A
+   * self-starting block inserted first supplies the case's opening navigation, so
+   * the one suggested when recording began gives way to it.
+   */
+  async completeInsertion(page: Page, insertion: RecordedInsertion): Promise<void> {
+    this.#executing = false;
+    if (insertion.selfStarting && this.#capturedOperations === 0) this.#startPath = undefined;
+    this.#ordinal += 1;
+    this.#events.push({
+      sessionId: this.sessionId,
+      documentId: "insertion",
+      frameUrl: page.url(),
+      sequence: this.#ordinal,
+      type: "block-insert",
+      block: insertion.binding,
+      bindings: insertion.bindings,
+      occurrenceId: insertion.occurrenceId,
+      ...(insertion.wording === undefined ? {} : { wording: insertion.wording }),
+    });
+    await this.#applyMode(page);
+    this.#publish();
+  }
+
+  /**
+   * MVP-26: the insertion stopped. Nothing it did becomes an operation, the
+   * recording is exactly as it was, and capture waits for the analyst.
+   */
+  async failInsertion(page: Page | null, failure: InsertionFailure): Promise<void> {
+    this.#executing = false;
+    if (this.#mode !== "recording") {
+      this.#publish();
+      return;
+    }
+    this.#insertion = failure;
+    await this.pause(
+      page,
+      `${failure.blockName} stopped at action ${failure.operationNumber} · ${failure.instruction}`,
+      { correcting: true },
+    );
+    this.#publish();
+  }
+
+  /** The insertion ended without a verdict, so capture simply goes back on. */
+  async abandonInsertion(page: Page): Promise<void> {
+    if (!this.#executing) return;
+    this.#executing = false;
+    await this.#applyMode(page);
+    this.#publish();
+  }
+
+  /** Operations captured from the page, not counting the suggested opening start. */
+  get #capturedOperations(): number {
+    return this.steps().filter((entry) => entry.sequences.length > 0).length;
   }
 
   #recordGap(page: Page, reason: string): void {
@@ -458,6 +586,9 @@ export class RecorderSession {
     this.#mode = "stopped";
     this.#pendingCredential = null;
     this.#pauseReason = null;
+    this.#correcting = false;
+    this.#executing = false;
+    this.#insertion = null;
     if (page !== null) await this.#teardown(page);
     this.#publish();
   }
@@ -466,6 +597,9 @@ export class RecorderSession {
   async cancel(page: Page | null): Promise<void> {
     this.#mode = "idle";
     this.#pendingCredential = null;
+    this.#correcting = false;
+    this.#executing = false;
+    this.#insertion = null;
     this.#events = [];
     this.#acknowledged = 0;
     if (page !== null) await this.#teardown(page);
@@ -504,7 +638,11 @@ export class RecorderSession {
 
   async #applyMode(page: Page): Promise<void> {
     const wanted =
-      this.#mode === "recording" ? "record" : this.#mode === "paused" ? "paused" : "idle";
+      this.#executing || this.#mode !== "recording"
+        ? this.#mode === "paused" && !this.#correcting
+          ? "paused"
+          : "idle"
+        : "record";
     for (const frame of page.frames()) {
       await frame.evaluate((next) => window.__atomySetMode?.(next), wanted).catch(() => undefined);
     }
@@ -661,6 +799,12 @@ export class RecorderSession {
           id: event.checkpoint!.id,
           caption: event.checkpoint!.caption,
         })),
+      // PROJ-05: a step that is one inserted block offers the block's own wording.
+      ...(() => {
+        const inserted = pending.filter((event) => event.type === "block-insert");
+        const only = reduced.length === 1 && inserted.length === 1 ? inserted[0] : undefined;
+        return only?.wording === undefined ? {} : { suggestion: only.wording };
+      })(),
     };
   }
 
@@ -771,6 +915,11 @@ export class RecorderSession {
         return this.setKind("case");
       case "kind-block":
         return this.setKind("block");
+      case "insert-block":
+        // PROJ-05: the strip asks; the block is chosen in the manager.
+        if (this.#mode !== "recording") return false;
+        this.requestInsert();
+        return true;
     }
   }
 
@@ -782,9 +931,10 @@ export class RecorderSession {
       return;
     }
 
-    if (this.#mode !== "recording" || result.event.type === "gap") {
+    if (this.#mode !== "recording" || this.#executing || result.event.type === "gap") {
       // Capture is paused: the gesture is not recorded, but the gap is flagged.
-      this.#gapFlagged = true;
+      // MVP-26: a correction pause expects manual work, so it flags nothing.
+      if (!this.#correcting) this.#gapFlagged = true;
       this.#publish();
       return;
     }
@@ -842,7 +992,8 @@ export class RecorderSession {
   }
 
   #pushNavigation(url: string, documentId: string, kind: "initial" | "caused" | "deliberate"): void {
-    if (this.#mode !== "recording") return;
+    // PROJ-05: a block's own navigation belongs to the block, not to the recording.
+    if (this.#mode !== "recording" || this.#executing) return;
     this.#ordinal += 1;
     this.#events.push({
       sessionId: this.sessionId,

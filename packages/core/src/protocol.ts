@@ -165,6 +165,13 @@ export interface ExtractBlockCommand {
   readonly definition: unknown;
 }
 
+/** PROJ-05: run this block at the live page and record one reference for it. */
+export interface InsertBlockCommand {
+  readonly type: "insert-block";
+  readonly blockUuid: string;
+  readonly bindings: Readonly<Record<string, string>>;
+}
+
 /** BLK-02: replace one reference with independent steps in the open draft. */
 export interface DetachBlockCommand {
   readonly type: "detach-block";
@@ -343,6 +350,7 @@ export type CommandBody =
   | FindRunsCommand
   | UpgradeBlockCommand
   | BlockUsageCommand
+  | InsertBlockCommand
   | CreateCaseCommand
   | CaseRefCommand
   | SaveCaseCommand
@@ -408,6 +416,16 @@ export interface RecorderStep {
   /** SHOT-01: which checkpoint this screenshot step carries, in stream order. */
   readonly checkpointId?: string;
   readonly caption?: string;
+  /** PROJ-05: the block an executed insertion stands for. */
+  readonly blockRef?: {
+    readonly uuid: string;
+    readonly revisionId: string;
+    readonly id?: string;
+    readonly name?: string;
+    readonly follow?: "latest" | "pinned";
+  };
+  readonly bindings?: Readonly<Record<string, string>>;
+  readonly occurrenceId?: string;
 }
 
 export interface RecorderBoundaryMessage {
@@ -438,6 +456,8 @@ export interface RecorderEventMessage {
     readonly operations: readonly { kind: string; action?: string; instruction: string }[];
     readonly values: readonly { sequence: number; field: string; value: string }[];
     readonly checkpoints: readonly { id: string; caption: string }[];
+    /** PROJ-05: the wording an inserted block saved, offered for this step. */
+    readonly suggestion?: string;
   } | null;
   /** CRED-01: the control the analyst asked for a saved value at, if any. */
   readonly pendingCredential: {
@@ -450,6 +470,16 @@ export interface RecorderEventMessage {
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
   readonly credentialsSet: boolean;
+  /** MVP-26: the insertion that stopped, naming its action and the page it is on. */
+  readonly insertion: {
+    readonly blockName: string;
+    readonly operationNumber: number;
+    readonly instruction: string;
+    readonly reason: string;
+    readonly url: string;
+  } | null;
+  /** PROJ-05: how many times the strip has asked for the block list. */
+  readonly insertRequests: number;
 }
 
 export interface FieldCandidateMessage {
@@ -930,6 +960,8 @@ export const STRIP_COMMANDS = [
   "cancel-recording",
   "kind-case",
   "kind-block",
+  /** PROJ-05: the strip asks for the block list; the choice is made in the manager. */
+  "insert-block",
 ] as const;
 
 export type StripCommandType = (typeof STRIP_COMMANDS)[number];
@@ -1193,6 +1225,23 @@ export function parseCommand(raw: unknown): Command | null {
       ...(typeof record["tag"] === "string" ? { tag: record["tag"] } : {}),
     };
     return { id, body };
+  }
+
+  if (type === "insert-block") {
+    const blockUuid = record["blockUuid"];
+    if (typeof blockUuid !== "string" || blockUuid === "") return null;
+    const bindings = record["bindings"];
+    if (typeof bindings !== "object" || bindings === null || Array.isArray(bindings)) return null;
+    const entries = Object.entries(bindings as Record<string, unknown>);
+    if (entries.some(([, value]) => typeof value !== "string")) return null;
+    return {
+      id,
+      body: {
+        type: "insert-block",
+        blockUuid,
+        bindings: Object.fromEntries(entries) as Record<string, string>,
+      },
+    };
   }
 
   if (type === "block-usage") {

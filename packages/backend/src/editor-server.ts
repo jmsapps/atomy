@@ -18,6 +18,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 import {
   blockRevisionDiff,
+  blockWording,
+  credentialIdsIn,
   expandCase,
   ExpansionError,
   instructionFor,
@@ -33,8 +35,10 @@ import {
   missingBindings,
   newCredentialId,
   remapPins,
+  resolveInstructions,
   slugify,
   startingOrigin,
+  validateBinding,
   swapOccurrence,
   upgradeOccurrences,
   type CredentialReference,
@@ -57,6 +61,12 @@ import {
   type WorkspaceStore,
 } from "./workspace-store.js";
 import { runCase, type RunRecord, type RunStepRecord } from "./runner.js";
+import {
+  executeAction,
+  executeAssertion,
+  settle,
+  type ExecutionContext,
+} from "./step-execution.js";
 import { freezePlan, type RunRange } from "@atomy/core";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -791,6 +801,11 @@ export class EditorServer {
                 revisionId: definition.revisionId,
                 inputs: [],
                 steps: definition.sections.flatMap((section) => section.steps),
+                // PROJ-05: the wording confirmed for each step travels with the
+                // block, so a case that uses it later is offered the same sentence.
+                instructions: definition.sections.flatMap((section) =>
+                  resolveInstructions(section),
+                ),
               },
               sessionId: command.body.sessionId ?? recorder?.sessionId ?? "",
             });
@@ -1027,6 +1042,11 @@ export class EditorServer {
         case "list-blocks":
           this.#publishBlocks(socket, command.body);
           return ok();
+
+        case "insert-block": {
+          await this.#insertBlock(command.body.blockUuid, command.body.bindings);
+          return ok();
+        }
 
         case "block-usage":
           this.#send(socket, this.#usageEvent(command.body.blockUuid));
@@ -1509,6 +1529,133 @@ export class EditorServer {
     }
   }
 
+  /**
+   * PROJ-05 / MVP-26: run one block at the live page and record it only if every
+   * operation succeeded. Capture is suspended throughout, so the block's own
+   * actions never become operations of the recording — one reference does.
+   */
+  async #insertBlock(
+    blockUuid: string,
+    bindings: Readonly<Record<string, string>>,
+  ): Promise<void> {
+    const recorder = this.#recorderOrThrow();
+    const store = this.#store();
+    const page = this.#options.controller.page;
+    if (page === null) throw new Error("No target is open.");
+    if (recorder.mode !== "recording") throw new Error("Insert a block while recording.");
+
+    const block = store.readActiveBlock(blockUuid);
+    if (block === null) throw new Error("That block has no published revision yet.");
+
+    const occurrenceId = `${block.id}-${newUuid().slice(0, 8)}`;
+    const binding = {
+      uuid: block.uuid,
+      revisionId: block.revisionId,
+      id: block.id,
+      name: block.name,
+      follow: "latest" as const,
+    };
+    const reference = {
+      id: occurrenceId,
+      kind: "block" as const,
+      enabled: true,
+      occurrenceId,
+      blockRef: binding,
+      bindings,
+    };
+
+    // BLK-03: every required input bound, before anything touches the page.
+    const problems = validateBinding(block, reference);
+    if (problems.length > 0) {
+      throw new Error(
+        `This block cannot run yet: ${problems.map((problem) => problem.reason).join("; ")}.`,
+      );
+    }
+
+    const holder: CaseDefinition = {
+      schemaVersion: block.schemaVersion,
+      kind: "case",
+      uuid: newUuid(),
+      id: `insert-${block.id}`,
+      name: block.name,
+      revisionId: newUuid(),
+      sections: [{ id: "steps", name: "Steps", steps: [reference] }],
+    };
+
+    const expanded = expandCase(holder, store.blockResolver());
+    const runnable = expanded.filter(
+      (entry) => entry.step.kind === "action" || entry.step.kind === "assert",
+    );
+    if (runnable.length === 0) throw new Error("This block has nothing to run.");
+
+    // NAV-01: a self-starting block opens its own page, and only an approved one.
+    const opening = runnable[0]!.step;
+    const selfStarting =
+      opening.kind === "action" &&
+      opening.action === "goto" &&
+      /^https?:\/\//i.test(opening.value ?? "");
+    const baseUrl = selfStarting ? (opening.value ?? page.url()) : page.url();
+    if (selfStarting) {
+      const approved = recorder.approvedOrigins;
+      const origin = new URL(baseUrl).origin;
+      if (approved.length > 0 && !approved.includes(origin)) {
+        throw new Error(`${origin} is not an approved origin for this project.`);
+      }
+    }
+
+    const references = new Set<string>();
+    for (const entry of runnable) {
+      for (const id of credentialIdsIn(entry.step.value)) references.add(id);
+    }
+    const values = await this.#credentialsForReferences([...references], baseUrl, block.name);
+
+    await recorder.beginInsertion(page);
+    const execution: ExecutionContext = {
+      page,
+      baseUrl,
+      ...(values.size === 0 ? {} : { credentials: values }),
+      timeoutMs: 10_000,
+    };
+    const wording = blockWording(block);
+    let decided = false;
+
+    try {
+      for (const [index, entry] of runnable.entries()) {
+        try {
+          if (entry.step.kind === "assert") await executeAssertion(execution, entry.step);
+          else await executeAction(execution, entry.step);
+        } catch (cause) {
+          const reason =
+            cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+          // MVP-26: the failure names the block, the action and the page it is on.
+          // Nothing partial is recorded and no retry is attempted.
+          decided = true;
+          await recorder.failInsertion(page, {
+            blockName: block.name,
+            operationNumber: index + 1,
+            instruction: instructionFor(entry.step),
+            reason,
+            url: page.url(),
+          });
+          return;
+        }
+      }
+
+      await settle(page, 2000).catch(() => undefined);
+      decided = true;
+      await recorder.completeInsertion(page, {
+        binding,
+        bindings,
+        occurrenceId,
+        selfStarting,
+        ...(wording === undefined ? {} : { wording }),
+      });
+    } finally {
+      // However this ends, capture never stays suspended behind it.
+      if (!decided) await recorder.abandonInsertion(page);
+    }
+  }
+
   #recorderOrThrow(): RecorderSession {
     const recorder = this.#options.recorder;
     if (recorder === undefined) throw new Error("This editor has no recorder.");
@@ -1563,16 +1710,16 @@ export class EditorServer {
    * own bindings. An approved binding is read without a prompt; the POC's session
    * aliases still resolve from the session pair under §8.2.
    */
-  async #credentialsFor(plan: RunPlan): Promise<{
-    values: Map<string, string>;
-    missing: readonly MissingBinding[];
-  }> {
+  /** CRED-01: resolve each reference from the project store, then the session. */
+  async #bindCredentials(
+    referenceIds: readonly string[],
+  ): Promise<{ values: Map<string, string>; unbound: readonly string[] }> {
     const project = this.#project();
     const session = this.#options.recorder?.credentials;
     const values = new Map<string, string>();
     const unbound: string[] = [];
 
-    for (const referenceId of plan.requiredCredentials) {
+    for (const referenceId of referenceIds) {
       const binding = project.credentialFor(referenceId);
       if (binding !== null) {
         try {
@@ -1590,6 +1737,34 @@ export class EditorServer {
       unbound.push(referenceId);
     }
 
+    return { values, unbound };
+  }
+
+  /** CRED-01: everything an insertion will fill, bound before the block runs. */
+  async #credentialsForReferences(
+    referenceIds: readonly string[],
+    destination: string,
+    where: string,
+  ): Promise<Map<string, string>> {
+    const { values, unbound } = await this.#bindCredentials(referenceIds);
+    if (unbound.length > 0) {
+      const missing = missingBindings(
+        unbound.map((referenceId) => ({ referenceId, destination, where })),
+        [],
+        [],
+      );
+      throw new Error(
+        `This block needs ${missing.map((entry) => entry.referenceId).join(", ")} before it can run.`,
+      );
+    }
+    return values;
+  }
+
+  async #credentialsFor(plan: RunPlan): Promise<{
+    values: Map<string, string>;
+    missing: readonly MissingBinding[];
+  }> {
+    const { values, unbound } = await this.#bindCredentials(plan.requiredCredentials);
     const declared = this.#declaredReferences(plan);
     return {
       values,
@@ -1899,10 +2074,15 @@ export class EditorServer {
           ? {}
           : { checkpointId: entry.step.checkpoint.id }),
         ...(entry.step.caption === undefined ? {} : { caption: entry.step.caption }),
+        ...(entry.step.blockRef === undefined ? {} : { blockRef: entry.step.blockRef }),
+        ...(entry.step.bindings === undefined ? {} : { bindings: entry.step.bindings }),
+        ...(entry.step.occurrenceId === undefined ? {} : { occurrenceId: entry.step.occurrenceId }),
       })),
       gapFlagged: snapshot.gapFlagged,
       pauseReason: snapshot.pauseReason,
       credentialsSet: recorder.hasCredentials,
+      insertion: recorder.insertion,
+      insertRequests: recorder.insertRequests,
     });
   }
 

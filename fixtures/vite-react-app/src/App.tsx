@@ -3,11 +3,14 @@ import { Route, Routes, useNavigate, useParams } from "react-router-dom";
 import {
   ACCOUNT_EMAIL,
   ACCOUNT_PASSWORD,
+  BILLING_CYCLES,
   PAGE_SIZE,
+  PLANS,
   credentialsAccepted,
   filterCustomers,
   findCustomer,
   pageCount,
+  registerCustomer,
   resetPractice,
   setSignedIn,
   setVariations,
@@ -92,6 +95,17 @@ function Chrome({ title, children }: { title: string; children: ReactNode }): Re
                   Settings
                 </button>
                 <button
+                  id="menu-profile"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigate("/profile");
+                  }}
+                >
+                  Profile
+                </button>
+                <button
                   id="sign-out"
                   type="button"
                   role="menuitem"
@@ -136,12 +150,32 @@ function RequireSignIn(): ReactNode {
 
 function LoginPage(): ReactNode {
   const navigate = useNavigate();
+  const { signedIn, variations } = useFixtureState();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [recoveryEmail, setRecoveryEmail] = useState("");
   const [recoveryPin, setRecoveryPin] = useState("");
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [error, setError] = useState("");
+
+  // MVP-26 practice: a site that sends a signed-in visitor away from sign-in.
+  const redirecting = signedIn && variations.redirectSignedIn;
+  useEffect(() => {
+    if (redirecting) navigate("/dashboard");
+  }, [redirecting, navigate]);
+
+  // The form never renders for a visitor who is being sent away, so nothing on
+  // this page is fillable in the moment before the redirect lands.
+  if (redirecting) {
+    return (
+      <Shell>
+        <h1 id="page-title">Redirecting</h1>
+        <p id="redirect-notice" className="muted">
+          You are already signed in. Taking you to your dashboard.
+        </p>
+      </Shell>
+    );
+  }
 
   return (
     <Shell>
@@ -672,6 +706,164 @@ function CustomerDetailPage(): ReactNode {
   );
 }
 
+function ProfilePage(): ReactNode {
+  const { signedIn, variations } = useFixtureState();
+  if (!signedIn) return <RequireSignIn />;
+
+  return (
+    <Chrome title="Profile">
+      <div className="card">
+        <h2>Account</h2>
+        {variations.splitAccountEcho ? (
+          <p id="profile-account">
+            Signed in as <strong>{ACCOUNT_EMAIL}</strong>
+          </p>
+        ) : (
+          <p id="profile-account">{`Signed in as ${ACCOUNT_EMAIL}`}</p>
+        )}
+        <p id="profile-role" className="muted">
+          Administrator
+        </p>
+      </div>
+    </Chrome>
+  );
+}
+
+/**
+ * Customer registration, in the two halves the story's reusable block fills:
+ * contact details first, then the billing address.
+ */
+function RegisterPage(): ReactNode {
+  const { signedIn } = useFixtureState();
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [plan, setPlan] = useState<string>(PLANS[0]);
+  const [billingCycle, setBillingCycle] = useState<string>(BILLING_CYCLES[0]);
+  const [street, setStreet] = useState("");
+  const [city, setCity] = useState("");
+  const [error, setError] = useState("");
+  const [registered, setRegistered] = useState<string | null>(null);
+
+  if (!signedIn) return <RequireSignIn />;
+
+  return (
+    <Chrome title="Register a customer">
+      <div className="card">
+        <form id="registration-form" onSubmit={(event) => event.preventDefault()}>
+          <fieldset id="contact-details">
+            <legend>Contact details</legend>
+            <div className="field">
+              <label htmlFor="register-name">Customer name</label>
+              <input
+                id="register-name"
+                name="register_name"
+                type="text"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="register-email">Contact email</label>
+              <input
+                id="register-email"
+                name="register_email"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="register-plan">Starting plan</label>
+              <select
+                id="register-plan"
+                name="register_plan"
+                value={plan}
+                onChange={(event) => setPlan(event.target.value)}
+              >
+                {PLANS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </fieldset>
+          <fieldset id="billing-address">
+            <legend>Billing address</legend>
+            <div className="field">
+              <label htmlFor="register-street">Street</label>
+              <input
+                id="register-street"
+                name="register_street"
+                type="text"
+                value={street}
+                onChange={(event) => setStreet(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="register-city">City</label>
+              <input
+                id="register-city"
+                name="register_city"
+                type="text"
+                value={city}
+                onChange={(event) => setCity(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="register-cycle">Billing cycle</label>
+              <select
+                id="register-cycle"
+                name="register_cycle"
+                value={billingCycle}
+                onChange={(event) => setBillingCycle(event.target.value)}
+              >
+                {BILLING_CYCLES.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </fieldset>
+          {error !== "" && (
+            <p id="registration-error" className="error" role="alert">
+              {error}
+            </p>
+          )}
+          {registered !== null && (
+            <p id="registration-complete" role="status">
+              {`Registered ${registered}.`}
+            </p>
+          )}
+          <button
+            id="submit-registration"
+            type="button"
+            onClick={() => {
+              if (name.trim() === "" || !email.includes("@")) {
+                setError("A customer name and a valid contact email are required.");
+                setRegistered(null);
+                return;
+              }
+              const created = registerCustomer({
+                name: name.trim(),
+                email: email.trim(),
+                plan,
+                billingCycle,
+                billingNotes: [street.trim(), city.trim()].filter((part) => part !== "").join(", "),
+              });
+              setError("");
+              setRegistered(created.id);
+            }}
+          >
+            Submit registration
+          </button>
+        </form>
+      </div>
+    </Chrome>
+  );
+}
+
 function FixturesPage(): ReactNode {
   const { variations, revision } = useFixtureState();
   return (
@@ -756,6 +948,15 @@ function FixturesPage(): ReactNode {
           />
         </div>
         <div className="field">
+          <label htmlFor="redirect-signed-in">Send signed-in visitors off the sign-in page</label>
+          <input
+            id="redirect-signed-in"
+            type="checkbox"
+            checked={variations.redirectSignedIn}
+            onChange={(event) => setVariations({ redirectSignedIn: event.target.checked })}
+          />
+        </div>
+        <div className="field">
           <label htmlFor="cover-heading">Cover the dashboard heading</label>
           <input
             id="cover-heading"
@@ -780,6 +981,8 @@ export function App(): ReactNode {
       <Route path="/dashboard" element={<DashboardPage />} />
       <Route path="/customers" element={<CustomersPage />} />
       <Route path="/customers/:id" element={<CustomerDetailPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route path="/profile" element={<ProfilePage />} />
       <Route path="/fixtures" element={<FixturesPage />} />
       <Route
         path="*"

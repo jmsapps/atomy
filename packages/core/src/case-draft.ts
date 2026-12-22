@@ -236,6 +236,7 @@ export interface NewStep {
   readonly description?: string;
   readonly blockRef?: BlockBinding;
   readonly bindings?: Readonly<Record<string, string>>;
+  readonly occurrenceId?: string;
 }
 
 function baseIdFor(step: NewStep): string {

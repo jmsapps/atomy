@@ -9,6 +9,14 @@ export interface RecordingPanelProps {
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
+  /** MVP-26: the insertion that stopped, with the action and page that explain it. */
+  readonly insertion: {
+    readonly blockName: string;
+    readonly operationNumber: number;
+    readonly instruction: string;
+    readonly reason: string;
+    readonly url: string;
+  } | null;
   readonly credentialsSet: boolean;
   readonly candidates: readonly FieldCandidateMessage[];
   readonly targetOrigin: string | null;
@@ -23,6 +31,14 @@ export interface RecordingPanelProps {
   ): void;
   onInsert(): void;
   onDiscard(): void;
+}
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
 }
 
 export function RecordingPanel(props: RecordingPanelProps): ReactNode {
@@ -285,7 +301,21 @@ export function RecordingPanel(props: RecordingPanelProps): ReactNode {
             recorded. Resume before continuing.
           </p>
         )}
-        {props.pauseReason !== null && (
+        {props.insertion !== null && (
+          <div className="panel-notice" role="alert" id="insertion-stopped">
+            <p id="insertion-summary">
+              {`${props.insertion.blockName} stopped at action ${props.insertion.operationNumber} · ${props.insertion.instruction}`}
+            </p>
+            <p id="insertion-reason" className="muted">
+              {`${props.insertion.reason} The browser is on ${pathOf(props.insertion.url)}.`}
+            </p>
+            <p className="muted">
+              Nothing was added to this recording. Put the page right yourself, then
+              resume when you are ready.
+            </p>
+          </div>
+        )}
+        {props.pauseReason !== null && props.insertion === null && (
           <p className="muted" id="pause-reason">
             {props.pauseReason}
           </p>

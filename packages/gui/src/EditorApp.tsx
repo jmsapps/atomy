@@ -15,6 +15,7 @@ import type {
   FieldCandidateMessage,
   LibraryCaseRow,
   RecorderBoundaryMessage,
+  RecorderEventMessage,
   RecorderStep,
   RecoverableRecording,
   RevisionSummary,
@@ -118,6 +119,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [recordings, setRecordings] = useState<readonly RecoverableRecording[]>([]);
   const [checkpointError, setCheckpointError] = useState("");
   const [pendingOperations, setPendingOperations] = useState(0);
+  // MVP-26: the insertion that stopped, until it is retried or capture resumes.
+  const [insertion, setInsertion] = useState<RecorderEventMessage["insertion"]>(null);
+  const insertRequests = useRef<number | null>(null);
   const [stopChoice, setStopChoice] = useState(false);
   // REC-03: Save Step from the Stop prompt opens the same dialog, then proceeds
   // to review rather than carrying on recording.
@@ -404,6 +408,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setStepReview(event.review);
         setRecorderBoundaries([...event.boundaries]);
         setPendingOperations(event.pending);
+        setInsertion(event.insertion);
+        // PROJ-05: Insert on the strip opens the block list in the manager. The
+        // first snapshot only establishes where the count already was.
+        const asked = insertRequests.current;
+        insertRequests.current = event.insertRequests;
+        if (asked !== null && event.insertRequests > asked) setPlace("blocks");
         setRecorderSession(event.sessionId);
         setCredentialsSet(event.credentialsSet);
         setMode(event.mode === "idle" ? "idle" : event.mode);
@@ -637,7 +647,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 usage={blockUsage}
                 openBlockUuid={sourceBlockUuid}
                 upgrade={upgradeResult}
-                canInsert={openCaseUuid !== null}
+                canInsert={openCaseUuid !== null || mode === "recording"}
+                recording={mode === "recording"}
                 onUpgrade={(blockUuid, toRevisionId, caseUuids) => {
                   setUpgradeResult(null);
                   void send({ type: "upgrade-block", blockUuid, toRevisionId, caseUuids });
@@ -645,6 +656,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 onSearch={(query) => void send({ type: "list-blocks", query })}
                 onShowUsage={(blockUuid) => void send({ type: "block-usage", blockUuid })}
                 onInsert={(block, bindings) => {
+                  // PROJ-05: during a recording the block runs at the live page and
+                  // joins the recording only if it succeeds. Outside one it is an
+                  // ordinary edit to the open draft.
+                  if (mode === "recording") {
+                    setPlace("case");
+                    void send({
+                      type: "insert-block",
+                      blockUuid: block.uuid,
+                      bindings: Object.fromEntries(
+                        Object.entries(bindings).filter(([, value]) => value !== ""),
+                      ),
+                    }).then((result) => {
+                      if (result?.ok === false) setError(result.error ?? "That block was refused.");
+                    });
+                    return;
+                  }
                   workspace.insertBlock(block, bindings);
                   setPlace("case");
                 }}
@@ -1353,6 +1380,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 replacing={replacingStepId !== null}
                 gapFlagged={gapFlagged}
                 pauseReason={pauseReason}
+                insertion={insertion}
                 credentialsSet={credentialsSet}
                 candidates={candidates}
                 targetOrigin={openUrl === null ? null : new URL(openUrl).origin}
@@ -1404,6 +1432,20 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                           kind: "screenshot" as const,
                           ...(step.caption === undefined ? {} : { caption: step.caption }),
                           ...(held === undefined ? {} : { checkpoint: held as never }),
+                        },
+                      };
+                    }
+                    // PROJ-05: an executed insertion is one reference, already bound.
+                    if (step.kind === "block") {
+                      return {
+                        sequences,
+                        step: {
+                          kind: "block" as const,
+                          ...(step.blockRef === undefined ? {} : { blockRef: step.blockRef }),
+                          ...(step.bindings === undefined ? {} : { bindings: step.bindings }),
+                          ...(step.occurrenceId === undefined
+                            ? {}
+                            : { occurrenceId: step.occurrenceId }),
                         },
                       };
                     }

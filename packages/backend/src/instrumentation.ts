@@ -284,7 +284,11 @@ const SOURCE = String.raw`
     if (expanded) {
       const more = document.createElement("div");
       more.className = "more";
-      if (mode === "record") more.appendChild(action("Pause", "pause-recording"));
+      if (mode === "record") {
+        // PROJ-05: Insert asks the manager for the block list; nothing is chosen here.
+        more.appendChild(action("Insert", "insert-block"));
+        more.appendChild(action("Pause", "pause-recording"));
+      }
       more.appendChild(action("Cancel", "cancel-recording"));
       const move = document.createElement("button");
       move.type = "button";
