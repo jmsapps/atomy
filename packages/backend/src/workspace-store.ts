@@ -15,6 +15,8 @@ import {
   type GraphSources,
   type SuiteDefinition,
   type SuiteSources,
+  type CredentialBinding,
+  type CredentialReference,
 } from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -272,6 +274,18 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_uuid, started_at);
 
+CREATE TABLE IF NOT EXISTS credential_bindings (
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  reference_id TEXT NOT NULL,
+  role         TEXT NOT NULL,
+  site         TEXT NOT NULL,
+  field        TEXT NOT NULL,
+  local_name   TEXT NOT NULL,
+  handle       TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, reference_id)
+);
+
 CREATE TABLE IF NOT EXISTS imported_revisions (
   revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id)
 );
@@ -408,6 +422,82 @@ export class WorkspaceStore {
 
   close(): void {
     this.#db.close();
+  }
+
+  // ------------------------------------------------------------ credentials
+
+  /**
+   * CRED-01: a portable identity resolves to a vault entry only inside the
+   * project that bound it. The identity travels; the mapping never does.
+   */
+  bindCredential(
+    workspaceId: string,
+    reference: CredentialReference,
+    binding: { localName: string; handle: string },
+  ): void {
+    const name = binding.localName.trim();
+    if (name === "") throw new Error("A saved value needs a local name.");
+    this.#prepare(
+      `INSERT INTO credential_bindings
+         (workspace_id, reference_id, role, site, field, local_name, handle, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT (workspace_id, reference_id) DO UPDATE SET
+         role = excluded.role, site = excluded.site, field = excluded.field,
+         local_name = excluded.local_name, handle = excluded.handle`,
+    ).run(
+      workspaceId,
+      reference.id,
+      reference.role,
+      reference.site,
+      reference.field,
+      name,
+      binding.handle,
+    );
+  }
+
+  listCredentials(workspaceId: string): readonly CredentialBinding[] {
+    return this.#prepare(
+      `SELECT reference_id, role, site, field, local_name, handle
+         FROM credential_bindings WHERE workspace_id = ? ORDER BY local_name`,
+    )
+      .all(workspaceId)
+      .map((raw) => {
+        const row = raw as SqlRow;
+        return {
+          referenceId: text(row, "reference_id"),
+          role: text(row, "role") as CredentialBinding["role"],
+          site: text(row, "site"),
+          field: text(row, "field"),
+          localName: text(row, "local_name"),
+          handle: text(row, "handle"),
+        };
+      });
+  }
+
+  credentialFor(workspaceId: string, referenceId: string): CredentialBinding | null {
+    return this.listCredentials(workspaceId).find((entry) => entry.referenceId === referenceId) ?? null;
+  }
+
+  /** CRED-01: a rename changes the name the owner reads, and nothing it maps to. */
+  renameCredential(workspaceId: string, referenceId: string, localName: string): void {
+    const name = localName.trim();
+    if (name === "") throw new Error("A saved value needs a local name.");
+    if (this.credentialFor(workspaceId, referenceId) === null) {
+      throw new Error("That saved value is not bound in this project.");
+    }
+    this.#prepare(
+      "UPDATE credential_bindings SET local_name = ? WHERE workspace_id = ? AND reference_id = ?",
+    ).run(name, workspaceId, referenceId);
+  }
+
+  /** CRED-01: revocation removes the mapping. The stored value is erased separately. */
+  revokeCredential(workspaceId: string, referenceId: string): string | null {
+    const existing = this.credentialFor(workspaceId, referenceId);
+    if (existing === null) return null;
+    this.#prepare(
+      "DELETE FROM credential_bindings WHERE workspace_id = ? AND reference_id = ?",
+    ).run(workspaceId, referenceId);
+    return existing.handle;
   }
 
   // ------------------------------------------------------------- workspaces
@@ -1540,6 +1630,26 @@ export class ProjectView {
 
   listGroups(): readonly GroupRow[] {
     return this.store.listGroups(this.workspaceId);
+  }
+
+  listCredentials(): readonly CredentialBinding[] {
+    return this.store.listCredentials(this.workspaceId);
+  }
+
+  credentialFor(referenceId: string): CredentialBinding | null {
+    return this.store.credentialFor(this.workspaceId, referenceId);
+  }
+
+  bindCredential(reference: CredentialReference, binding: { localName: string; handle: string }): void {
+    this.store.bindCredential(this.workspaceId, reference, binding);
+  }
+
+  renameCredential(referenceId: string, localName: string): void {
+    this.store.renameCredential(this.workspaceId, referenceId, localName);
+  }
+
+  revokeCredential(referenceId: string): string | null {
+    return this.store.revokeCredential(this.workspaceId, referenceId);
   }
 
   ungroupedCount(): number {

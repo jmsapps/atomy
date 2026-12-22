@@ -15,6 +15,8 @@ export type RecorderEventType =
   | "manual-gap"
   /** SHOT-01: a one-click evidence checkpoint. */
   | "screenshot"
+  /** CRED-01: the analyst asked for a saved value at a control. */
+  | "credential-request"
   /** CHECK-01: a check the analyst confirmed in the element menu. */
   | "check";
 
@@ -47,8 +49,15 @@ export interface RecorderEvent {
   readonly url?: string;
   /** True when the source control holds a credential; no value is ever attached. */
   readonly sensitive?: boolean;
-  /** The confirmed FORM-05 alias this fill binds to, when the controller applied it. */
-  readonly credential?: "qa.username" | "qa.password";
+  /** The confirmed reference this fill binds to, when the controller applied it. */
+  readonly credential?: string;
+  /**
+   * CRED-01: the analyst asked for a saved value at this control. It is a selection,
+   * never a binding: the page proposes where, and the prompt that follows lives in
+   * the manager, outside the target document.
+   */
+  readonly requestMode?: "use" | "create";
+  readonly selector?: string;
   /** True when the controller applied this edit, so its value is already confirmed. */
   readonly confirmed?: boolean;
   /**
@@ -109,6 +118,7 @@ const EVENT_TYPES = new Set<string>([
   "key-commit",
   "navigate",
   "pick",
+  "credential-request",
   "gap",
   "manual-gap",
   "screenshot",
@@ -146,6 +156,14 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
   if (operator !== undefined && !CHECK_OPERATORS.has(operator as string)) return null;
   if (property !== undefined && !CHECK_PROPERTIES.has(property as string)) return null;
 
+  const requestMode = record["requestMode"];
+  const selector = record["selector"];
+  if (requestMode !== undefined && requestMode !== "use" && requestMode !== "create") return null;
+  if (selector !== undefined && typeof selector !== "string") return null;
+  if (type === "credential-request" && (requestMode === undefined || selector === undefined)) {
+    return null;
+  }
+
   // CRED-02: a binding, a confirmation and a checkpoint are the controller's to
   // record. A page claiming any of them is proposing a privileged edit, not an
   // interaction, so the whole delivery is refused rather than quietly stripped.
@@ -167,6 +185,8 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     // A sensitive source never carries a value, whatever the page claimed to send.
     ...(sensitive || typeof value !== "string" ? {} : { value }),
     ...(typeof record["checked"] === "boolean" ? { checked: record["checked"] } : {}),
+    ...(requestMode === undefined ? {} : { requestMode }),
+    ...(selector === undefined ? {} : { selector: selector as string }),
     ...(typeof record["key"] === "string" ? { key: record["key"] } : {}),
     ...(typeof record["url"] === "string" ? { url: record["url"] } : {}),
     ...(operator === undefined ? {} : { operator: operator as AssertOperator }),

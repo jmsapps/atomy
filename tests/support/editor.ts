@@ -1,5 +1,6 @@
 import {
   BrowserService,
+  FakeProtectedStore,
   EditorServer,
   RecorderSession,
   TargetController,
@@ -17,6 +18,7 @@ export interface RunningEditor {
   readonly workspaceId: string;
   readonly server: EditorServer;
   readonly browsers: BrowserService;
+  readonly secrets: FakeProtectedStore;
   stop(): Promise<void>;
 }
 
@@ -27,6 +29,8 @@ export interface StartEditorOptions {
   readonly store?: WorkspaceStore;
   /** BROWSER-01: supply a configured service to exercise selection and availability. */
   readonly browsers?: BrowserService;
+  /** CRED-01: a stand-in protected store. It establishes mapping rules only (U-1). */
+  readonly secrets?: FakeProtectedStore;
 }
 
 const GUI_ROOT = resolve(process.cwd(), "packages/gui/dist");
@@ -39,6 +43,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
   const browsers =
     options.browsers ??
     new BrowserService({ settings: { authoring: "headless", replay: "headless" } });
+  const secrets = options.secrets ?? new FakeProtectedStore();
   const controller = new TargetController({ navigationTimeoutMs: 5000, recorder, browsers });
   const server = new EditorServer({
     guiRoot: GUI_ROOT,
@@ -46,6 +51,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     recorder,
     store,
     browsers,
+    secrets,
     workspaceId: workspace.id,
     runHeadless: true,
     ...(options.port === undefined ? {} : { port: options.port }),
@@ -62,6 +68,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     workspaceId: workspace.id,
     server,
     browsers,
+    secrets,
     async stop() {
       await server.stop();
     },

@@ -1,4 +1,9 @@
 import {
+  CREDENTIAL_ROLES,
+  type CredentialRole,
+  type MissingBinding,
+} from "./credentials.js";
+import {
   BROWSER_CHANNELS,
   type BrowserChannel,
   type BrowserInstallation,
@@ -41,6 +46,47 @@ export interface SelectBrowserCommand {
   readonly channel: BrowserChannel;
   readonly viewport: Viewport;
   readonly replay: "headed" | "headless";
+}
+
+export interface ListCredentialsCommand {
+  readonly type: "list-credentials";
+}
+
+/** CRED-01: create or update a saved value, outside the target document. */
+export interface SaveCredentialCommand {
+  readonly type: "save-credential";
+  readonly referenceId: string | null;
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly field: string;
+  readonly localName: string;
+  readonly value: string;
+}
+
+export interface RenameCredentialCommand {
+  readonly type: "rename-credential";
+  readonly referenceId: string;
+  readonly localName: string;
+}
+
+export interface RevealCredentialCommand {
+  readonly type: "reveal-credential";
+  readonly referenceId: string;
+}
+
+export interface RevokeCredentialCommand {
+  readonly type: "revoke-credential";
+  readonly referenceId: string;
+}
+
+/** CRED-01: fill the control the analyst picked from a bound saved value. */
+export interface FillCredentialCommand {
+  readonly type: "fill-credential";
+  readonly referenceId: string;
+}
+
+export interface CancelCredentialRequestCommand {
+  readonly type: "cancel-credential-request";
 }
 
 export interface SetProjectUrlCommand {
@@ -248,6 +294,13 @@ export type CommandBody =
   | RefreshBrowsersCommand
   | SelectBrowserCommand
   | SetProjectUrlCommand
+  | ListCredentialsCommand
+  | SaveCredentialCommand
+  | RenameCredentialCommand
+  | RevealCredentialCommand
+  | RevokeCredentialCommand
+  | FillCredentialCommand
+  | CancelCredentialRequestCommand
   | PingCommand
   | SetCredentialsCommand
   | ClearCredentialsCommand
@@ -334,6 +387,13 @@ export interface RecorderEventMessage {
   readonly mode: "idle" | "recording" | "paused" | "stopped";
   readonly kind: RecordingKind;
   readonly kindLocked: boolean;
+  /** CRED-01: the control the analyst asked for a saved value at, if any. */
+  readonly pendingCredential: {
+    readonly mode: "use" | "create";
+    readonly site: string;
+    readonly field: string;
+    readonly role: CredentialRole;
+  } | null;
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
@@ -468,6 +528,33 @@ export interface ProjectRow {
   readonly name: string;
   readonly current: boolean;
   readonly startUrl: string | null;
+}
+
+/** CRED-01: what this project has bound, and what the protected store can do. */
+export interface CredentialsEvent {
+  readonly type: "credentials";
+  readonly entries: readonly {
+    readonly referenceId: string;
+    readonly localName: string;
+    readonly role: CredentialRole;
+    readonly site: string;
+    readonly field: string;
+  }[];
+  readonly store: { readonly name: string; readonly available: boolean; readonly reason: string | null };
+}
+
+/** CRED-01: a reveal answers the one socket that asked, and is never broadcast. */
+export interface CredentialRevealedEvent {
+  readonly type: "credential-revealed";
+  readonly referenceId: string;
+  readonly value: string;
+}
+
+/** CRED-01: everything a run still needs bound, gathered once with where it is used. */
+export interface CredentialsMissingEvent {
+  readonly type: "credentials-missing";
+  readonly caseUuid: string;
+  readonly missing: readonly MissingBinding[];
 }
 
 export interface BrowsersEvent {
@@ -676,13 +763,18 @@ export type ServerEvent =
   | BlockExtractedEvent
   | ExportFinishedEvent
   | ProjectsEvent
-  | BrowsersEvent;
+  | BrowsersEvent
+  | CredentialsEvent
+  | CredentialRevealedEvent
+  | CredentialsMissingEvent;
 
 const SIMPLE_TYPES = new Set([
   "list-projects",
   "close-target",
   "open-start-page",
   "refresh-browsers",
+  "list-credentials",
+  "cancel-credential-request",
   "ping",
   "clear-credentials",
   "start-recording",
@@ -749,6 +841,44 @@ export function parseCommand(raw: unknown): Command | null {
 
   if (SIMPLE_TYPES.has(type)) {
     return { id, body: { type } as RecorderCommand };
+  }
+
+  if (type === "save-credential") {
+    const reference = record["referenceId"];
+    if (reference !== null && typeof reference !== "string") return null;
+    if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
+    for (const field of ["site", "field", "localName", "value"]) {
+      if (typeof record[field] !== "string") return null;
+    }
+    return {
+      id,
+      body: {
+        type: "save-credential",
+        referenceId: reference,
+        role: record["role"] as CredentialRole,
+        site: record["site"] as string,
+        field: record["field"] as string,
+        localName: record["localName"] as string,
+        value: record["value"] as string,
+      },
+    };
+  }
+
+  if (type === "rename-credential") {
+    if (typeof record["referenceId"] !== "string" || typeof record["localName"] !== "string") return null;
+    return {
+      id,
+      body: {
+        type: "rename-credential",
+        referenceId: record["referenceId"],
+        localName: record["localName"],
+      },
+    };
+  }
+
+  if (type === "reveal-credential" || type === "revoke-credential" || type === "fill-credential") {
+    if (typeof record["referenceId"] !== "string") return null;
+    return { id, body: { type, referenceId: record["referenceId"] } };
   }
 
   if (type === "set-recording-kind") {

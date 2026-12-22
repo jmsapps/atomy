@@ -8,6 +8,9 @@ import {
   type RecordedBoundary,
   type AdmissionState,
   type EventSource,
+  isSensitive,
+  CredentialRefused,
+  type CredentialRole,
   type RecorderEvent,
   type RecordingKind,
   type ReducedStep,
@@ -77,14 +80,55 @@ export interface FillMapping {
  * Credentials live here, in memory, and are applied only through Playwright on a
  * confirmed origin. They are never sent through the page binding (FORM-03).
  */
+/**
+ * CRED-01: what the page proposed — where the analyst asked for a saved value.
+ * It carries no value and authorizes nothing; the prompt lives in the manager.
+ */
+export interface PendingCredential {
+  readonly mode: "use" | "create";
+  readonly selector: string;
+  readonly site: string;
+  readonly field: string;
+  readonly role: CredentialRole;
+  readonly inputType: string;
+}
+
 /** NAV-01: how long after a navigation its redirects are still the same action. */
 const REDIRECT_WINDOW_MS = 1000;
+
+function pendingCredentialFrom(event: RecorderEvent): PendingCredential | null {
+  const selector = event.selector;
+  const mode = event.requestMode;
+  if (selector === undefined || mode === undefined) return null;
+  let site: string;
+  try {
+    site = new URL(event.frameUrl).origin;
+  } catch {
+    return null;
+  }
+
+  const inputType = event.target?.inputType ?? "text";
+  const label = event.target?.label ?? event.target?.name ?? "";
+  // CRED-01: the role is a proposal the analyst confirms in the prompt.
+  const role: CredentialRole =
+    inputType === "password"
+      ? "password"
+      : /pin|otp|code/i.test(label)
+        ? "pin"
+        : /user|email|login/i.test(label)
+          ? "username"
+          : "other";
+
+  return { mode, selector, site, field: label, role, inputType };
+}
 
 export class RecorderSession {
   readonly sessionId = newUuid();
   #mode: RecorderMode = "idle";
   #kind: RecordingKind = "case";
   readonly #now: () => number;
+  #maskedValues: readonly string[] = [];
+  #pendingCredential: PendingCredential | null = null;
   #causeAvailable = false;
   #navigatedAt: number | null = null;
   #chainKind: "caused" | "deliberate" = "caused";
@@ -135,6 +179,24 @@ export class RecorderSession {
 
   get mode(): RecorderMode {
     return this.#mode;
+  }
+
+  /**
+   * CRED-02: the values that must be masked wherever this recording is shown. The
+   * recorder never learns where they came from, only that they must not appear.
+   */
+  setMaskedValues(values: readonly string[]): void {
+    this.#maskedValues = values.filter((value) => value !== "");
+  }
+
+  get pendingCredential(): PendingCredential | null {
+    return this.#pendingCredential;
+  }
+
+  /** CRED-01: cancelling the prompt creates no operation. */
+  cancelCredentialRequest(): void {
+    this.#pendingCredential = null;
+    this.#publish();
   }
 
   /** REC-01: what this recording becomes. Locked from Record until save or discard. */
@@ -199,9 +261,12 @@ export class RecorderSession {
     const reserved = this.#mode === "recording" ? ++this.#ordinal : null;
     const path = join(this.#artifactsRoot, `${id}.png`);
 
-    const echoes = [this.#credentials?.username ?? "", this.#credentials?.password ?? ""].filter(
-      (value) => value !== "",
-    );
+    // CRED-02: every bound value is masked in evidence, not only the session pair.
+    const echoes = [
+      this.#credentials?.username ?? "",
+      this.#credentials?.password ?? "",
+      ...this.#maskedValues,
+    ].filter((value) => value !== "");
 
     try {
       const result = await captureViewport(page, { path, echoes });
@@ -342,6 +407,7 @@ export class RecorderSession {
 
   async finish(page: Page | null): Promise<void> {
     this.#mode = "stopped";
+    this.#pendingCredential = null;
     this.#pauseReason = null;
     if (page !== null) await this.#teardown(page);
     this.#publish();
@@ -350,6 +416,7 @@ export class RecorderSession {
   /** OPS-02: a cancelled recording keeps nothing, so there is nothing to review. */
   async cancel(page: Page | null): Promise<void> {
     this.#mode = "idle";
+    this.#pendingCredential = null;
     this.#events = [];
     this.#acknowledged = 0;
     if (page !== null) await this.#teardown(page);
@@ -495,6 +562,17 @@ export class RecorderSession {
     if (this.#mode !== "recording" || result.event.type === "gap") {
       // Capture is paused: the gesture is not recorded, but the gap is flagged.
       this.#gapFlagged = true;
+      this.#publish();
+      return;
+    }
+
+    // CRED-01: a request for a saved value is a selection, not an operation. It
+    // opens the manager's prompt and never joins the recorded stream.
+    if (result.event.type === "credential-request") {
+      const proposed = pendingCredentialFrom(result.event);
+      if (proposed === null) return;
+      this.#pendingCredential = proposed;
+      this.#acknowledged = result.event.sequence;
       this.#publish();
       return;
     }
@@ -773,6 +851,82 @@ export class RecorderSession {
    * through Playwright. Never submits, and never sends a credential to the page
    * binding. Records one fill step per field.
    */
+  /**
+   * CRED-01: fill one confirmed field from a saved value. Everything is revalidated
+   * against the live page immediately before the fill — the origin the reference was
+   * saved for, the frame, the locator's uniqueness and the control's compatibility.
+   * The value goes through Playwright, never through the page binding, and nothing
+   * is submitted. One fill reference is recorded on success.
+   */
+  async fillCredential(
+    page: Page,
+    request: { referenceId: string; selector: string; site: string; role: CredentialRole },
+    value: string,
+  ): Promise<void> {
+    const url = page.url();
+    const origin = new URL(url).origin;
+    if (!this.#approvedOrigins.includes(origin)) {
+      throw new CredentialRefused(`Refusing to fill on ${origin}: it is outside the approved origins.`);
+    }
+    if (origin !== request.site) {
+      throw new CredentialRefused(
+        `This saved value was saved for ${request.site}. The page is now ${origin}.`,
+      );
+    }
+
+    const locator = page.mainFrame().locator(request.selector);
+    const count = await locator.count();
+    if (count !== 1) {
+      throw new CredentialRefused(`${request.selector} matched ${count} controls, not one.`);
+    }
+    if (!(await locator.isEditable())) {
+      throw new CredentialRefused("That control cannot be filled right now.");
+    }
+
+    const describe = await locator.evaluate((node) => {
+      const element = node as HTMLInputElement;
+      const label =
+        element.getAttribute("aria-label") ??
+        (element.id !== ""
+          ? (document.querySelector(`label[for="${CSS.escape(element.id)}"]`)?.textContent ?? "")
+          : "");
+      return {
+        tag: element.tagName.toLowerCase(),
+        label: label.trim(),
+        type: (element.type || "text").toLowerCase(),
+      };
+    });
+    if (!["input", "textarea"].includes(describe.tag)) {
+      throw new CredentialRefused("A saved value can only fill a text control.");
+    }
+    if (isSensitive(request.role) && describe.type !== "password" && describe.type !== "text") {
+      throw new CredentialRefused("That control cannot hold a protected value.");
+    }
+
+    await this.#applyWithoutCapture(page, request.selector, () => locator.fill(value));
+    this.#pendingCredential = null;
+
+    if (this.#mode === "recording") {
+      this.#ordinal += 1;
+      this.#events.push({
+        sessionId: this.sessionId,
+        documentId: `fill:${request.selector}`,
+        frameUrl: url,
+        sequence: this.#ordinal,
+        type: "input-commit",
+        target: {
+          tag: describe.tag,
+          label: describe.label,
+          inputType: describe.type,
+          matchCount: 1,
+        },
+        sensitive: true,
+        credential: request.referenceId,
+      });
+    }
+    this.#publish();
+  }
+
   async fillConfirmed(page: Page, mappings: readonly FillMapping[]): Promise<void> {
     if (this.#credentials === null) throw new Error("No session credentials are set.");
 
@@ -844,6 +998,7 @@ declare global {
     __atomySetPickModifier?: (modifier: string) => string;
     __atomyConfirmCheck?: () => boolean;
     __atomyCancelMenu?: () => boolean;
+    __atomyMenuAction?: (label: string) => boolean;
     __atomyMenuState?: () => {
       open: boolean;
       head: string;

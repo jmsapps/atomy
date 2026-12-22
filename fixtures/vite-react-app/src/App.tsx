@@ -119,6 +119,7 @@ function LoginPage(): ReactNode {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryPin, setRecoveryPin] = useState("");
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [error, setError] = useState("");
 
@@ -212,6 +213,18 @@ function LoginPage(): ReactNode {
           <div className="field">
             <label htmlFor="recovery-reference">Recovery reference</label>
             <input id="recovery-reference" name="recovery_reference" type="text" readOnly value="REF-99041" />
+          </div>
+          <div className="field">
+            <label htmlFor="recovery-pin">Recovery PIN</label>
+            <input
+              id="recovery-pin"
+              name="recovery_pin"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={recoveryPin}
+              onChange={(event) => setRecoveryPin(event.target.value)}
+            />
           </div>
           <button id="send-recovery" type="button" className="secondary">
             Send recovery link

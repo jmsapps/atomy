@@ -1,6 +1,7 @@
 export * from "./editor-server.js";
 export * from "./target-controller.js";
 export * from "./browser-service.js";
+export * from "./secret-store.js";
 export * from "./recorder-session.js";
 export * from "./instrumentation.js";
 export * from "./replayer.js";

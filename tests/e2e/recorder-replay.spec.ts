@@ -162,7 +162,9 @@ for (const target of TARGETS) {
         { startUrl: `${target.url}/login`, headless: true, timeoutMs: 2000 },
       );
       expect(result.outcome).toBe("failed");
-      expect(result.steps.at(-1)?.detail).toContain("no credentials are set");
+      // CRED-01: a reference this project has not bound resolves to nothing.
+      expect(result.steps.at(-1)?.detail).toContain("is not bound in this project");
+      expect(result.steps.at(-1)?.detail).toContain("qa.password");
     });
   });
 }

@@ -35,6 +35,8 @@ const SOURCE = String.raw`
   // node between the edit and its commit. The marker survives until the analyst edits
   // the control again, because one value can be committed more than once.
   const suppressedEdits = new Set();
+  // What a control held when focus reached it, so an untouched control commits nothing.
+  const focusValues = new WeakMap();
   // True while the controller applies a confirmed fill through Playwright. That fill
   // is already recorded by the controller, so the page must not record it again.
   let controllerFill = false;
@@ -351,6 +353,19 @@ const SOURCE = String.raw`
 
   const modifierHeld = (event) => !!event[pickModifier];
 
+  const FILLABLE_TYPES = ["text", "email", "search", "tel", "url", "password", "number"];
+
+  const fillable = (element) => {
+    const tag = element.tagName.toLowerCase();
+    if (tag === "textarea") return !element.disabled && !element.readOnly;
+    if (tag !== "input") return false;
+    const type = (element.type || "text").toLowerCase();
+    return FILLABLE_TYPES.indexOf(type) !== -1 && !element.disabled && !element.readOnly;
+  };
+
+  const fieldSelector = (element) =>
+    element.id ? "#" + CSS.escape(element.id) : '[name="' + element.name + '"]';
+
   const labelFor = (description) => {
     if (!description) return "";
     const role = description.role || description.tag;
@@ -508,6 +523,34 @@ const SOURCE = String.raw`
     row.appendChild(add);
     menu.appendChild(row);
 
+    // CRED-01: at a fillable control the analyst can ask for a saved value. The
+    // page proposes where; the prompt itself opens in Atomy, never here.
+    if (fillable(element)) {
+      const saved = document.createElement("div");
+      saved.className = "row";
+      for (const choice of [
+        { label: "Use saved value", mode: "use" },
+        { label: "Create saved value", mode: "create" },
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = choice.label;
+        button.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          emit({
+            type: "credential-request",
+            requestMode: choice.mode,
+            selector: fieldSelector(element),
+            target: description,
+          });
+          dismissMenu();
+        });
+        saved.appendChild(button);
+      }
+      menu.appendChild(saved);
+    }
+
     root.appendChild(style);
     root.appendChild(menu);
     document.documentElement.appendChild(host);
@@ -652,6 +695,9 @@ const SOURCE = String.raw`
   const commitEdit = (element) => {
     if (controllerFill) return;
     if (mode !== "record") return;
+    // REC-02: a commit flushes a pending edit. Leaving a control the analyst only
+    // looked at is not an edit, so it records nothing.
+    if (focusValues.has(element) && focusValues.get(element) === element.value) return;
     // Typed during the gap: the gap is already flagged and the value is never
     // recorded. The marker stays until the analyst edits the control again, because
     // one commit can be followed by further commits from the same stale value.
@@ -675,6 +721,10 @@ const SOURCE = String.raw`
   const onFocusIn = (event) => {
     if (insideChrome(event)) return;
     lastApplicationFocus = event.target;
+    const element = event.target;
+    if (element && (element.tagName === "INPUT" || element.tagName === "TEXTAREA")) {
+      focusValues.set(element, element.value);
+    }
   };
 
   // REC-01: a discoverable shortcut focuses the strip; Escape returns to the page.
@@ -854,6 +904,18 @@ const SOURCE = String.raw`
     return false;
   };
 
+  window.__atomyMenuAction = (label) => {
+    if (menuRoot === null) return false;
+    const buttons = menuRoot.querySelectorAll("button");
+    for (const button of buttons) {
+      if (button.textContent === label) {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  };
+
   window.__atomyCancelMenu = () => {
     if (menuRoot === null) return false;
     const buttons = menuRoot.querySelectorAll("button");
@@ -896,7 +958,11 @@ const SOURCE = String.raw`
   // commit that follows when focus later leaves the control.
   window.__atomyControllerFilled = (selector) => {
     const element = document.querySelector(selector);
-    if (element) suppressedEdits.add(editKey(element));
+    if (!element) return;
+    suppressedEdits.add(editKey(element));
+    // The controller already recorded this value, so a later focusout must not
+    // read it as a pending edit of the analyst's.
+    focusValues.set(element, element.value);
   };
 
   window.__atomyDocumentId = () => documentId;

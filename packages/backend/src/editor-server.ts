@@ -29,15 +29,22 @@ import {
   parseCommand,
   parseTargetUrl,
   PROTOCOL_VERSION,
+  isLegacyAlias,
+  missingBindings,
+  newCredentialId,
   remapPins,
   startingOrigin,
   swapOccurrence,
   upgradeOccurrences,
+  type CredentialReference,
+  type MissingBinding,
+  type RunPlan,
   type ServerEvent,
 } from "@atomy/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { TargetController } from "./target-controller.js";
 import { BrowserService } from "./browser-service.js";
+import { NoProtectedStore, newSecretHandle, type ProtectedStore } from "./secret-store.js";
 import { startPageHtml } from "./start-page.js";
 import type { RecorderSession } from "./recorder-session.js";
 import type { ScreenshotCheckpoint } from "@atomy/core";
@@ -133,6 +140,8 @@ export interface EditorServerOptions {
   readonly runHeadless?: boolean;
   /** BROWSER-01: the one configuration service recording, setup and runs share. */
   readonly browsers?: BrowserService;
+  /** CRED-01: where saved values are kept. Defaults to "no protected storage". */
+  readonly secrets?: ProtectedStore;
   /** Where REPORT-02 folders are written. */
   readonly reportsRoot?: string;
   /** 0 selects a free loopback port (GUI-01). */
@@ -193,9 +202,11 @@ export class EditorServer {
   #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   #unsubscribe: (() => void) | null = null;
   readonly #browsers: BrowserService;
+  readonly #secrets: ProtectedStore;
 
   constructor(options: EditorServerOptions) {
     this.#options = options;
+    this.#secrets = options.secrets ?? new NoProtectedStore();
     this.#browsers =
       options.browsers ??
       new BrowserService({
@@ -550,6 +561,7 @@ export class EditorServer {
       environmentLabel: snapshot.environmentLabel,
       ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
     });
+    if (this.#options.store !== undefined) this.#publishCredentials();
     const resolution = this.#browsers.resolve("recording");
     this.#send(socket, {
       type: "browsers",
@@ -629,6 +641,101 @@ export class EditorServer {
             });
             return;
           }
+          return ok();
+        }
+
+        case "list-credentials":
+          this.#publishCredentials();
+          return ok();
+
+        case "save-credential": {
+          const project = this.#project();
+          const reference: CredentialReference = {
+            id: command.body.referenceId ?? newCredentialId(() => randomUUID().replaceAll("-", "")),
+            role: command.body.role,
+            site: command.body.site,
+            field: command.body.field,
+          };
+          const existing =
+            command.body.referenceId === null ? null : project.credentialFor(command.body.referenceId);
+          // CRED-01: updating a value keeps the entry it is already mapped to.
+          const handle = existing?.handle ?? newSecretHandle();
+          await this.#secrets.write(handle, command.body.value);
+          project.bindCredential(reference, { localName: command.body.localName, handle });
+          await this.#refreshMasking();
+
+          // CRED-01: Save and fill is one action. The value is stored, the field it
+          // was confirmed on is bound, and that field is filled — never submitted.
+          const waiting = recorder?.pendingCredential ?? null;
+          if (waiting !== null && waiting.site === reference.site) {
+            await recorder!.fillCredential(
+              page(),
+              {
+                referenceId: reference.id,
+                selector: waiting.selector,
+                site: reference.site,
+                role: reference.role,
+              },
+              command.body.value,
+            );
+          }
+          this.#publishCredentials();
+          this.#send(socket, { type: "ack", id: command.id, ok: true });
+          return;
+        }
+
+        case "rename-credential":
+          this.#project().renameCredential(command.body.referenceId, command.body.localName);
+          this.#publishCredentials();
+          return ok();
+
+        case "reveal-credential": {
+          const binding = this.#project().credentialFor(command.body.referenceId);
+          if (binding === null) throw new Error("That saved value is not bound in this project.");
+          // CRED-01: revealing authenticates separately, and answers only the
+          // socket that asked. It is never broadcast.
+          const value = await this.#secrets.read(binding.handle, "reveal");
+          this.#send(socket, {
+            type: "credential-revealed",
+            referenceId: binding.referenceId,
+            value,
+          });
+          return ok();
+        }
+
+        case "revoke-credential": {
+          const handle = this.#project().revokeCredential(command.body.referenceId);
+          // CRED-01: revocation stops dependent work and clears what was held.
+          if (handle !== null) await this.#secrets.erase(handle).catch(() => undefined);
+          this.#cancelRun?.abort();
+          this.#publishCredentials();
+          return ok();
+        }
+
+        case "cancel-credential-request":
+          recorder?.cancelCredentialRequest();
+          return ok();
+
+        case "fill-credential": {
+          if (recorder === undefined) throw new Error("Recording is not available.");
+          const request = recorder.pendingCredential;
+          if (request === null) throw new Error("No control is waiting for a saved value.");
+          const binding = this.#project().credentialFor(command.body.referenceId);
+          if (binding === null) throw new Error("That saved value is not bound in this project.");
+          // CRED-01: the destination the value was saved for is confirmed against
+          // the live page before anything is typed into it.
+          const value = await this.#secrets.use(binding.handle);
+          await recorder.fillCredential(
+            page(),
+            {
+              referenceId: binding.referenceId,
+              selector: request.selector,
+              site: binding.site,
+              role: binding.role,
+            },
+            value,
+          );
+          await this.#refreshMasking();
           return ok();
         }
 
@@ -1093,13 +1200,13 @@ export class EditorServer {
           }
           if (selections.length === 0) throw new Error("Select at least one case to export.");
 
-          const credentials = this.#options.recorder?.credentials;
+          // CRED-02: no bound value reaches an export, whether it came from the
+          // session pair or from this project's protected storage.
+          const secrets = await this.#boundValues();
           const result = await exportRunFolder(selections, {
             destination: this.#options.reportsRoot ?? join(homedir(), ".atomy", "reports"),
             runId: selections.find((entry) => entry.run !== null)?.run?.runId ?? newUuid(),
-            ...(credentials === undefined
-              ? {}
-              : { secrets: [credentials.username, credentials.password] }),
+            ...(secrets.length === 0 ? {} : { secrets }),
             onProgress: (done, total, tcid) => {
               this.#send(socket, { type: "export-progress", done, total, tcid });
             },
@@ -1186,7 +1293,6 @@ export class EditorServer {
     }
 
 
-    const credentials = this.#options.recorder?.credentials;
     const controller = new AbortController();
     this.#cancelRun = controller;
 
@@ -1230,9 +1336,16 @@ export class EditorServer {
       return;
     }
 
+    // CRED-01: everything the run will fill, bound once. What is missing is
+    // listed together, with where it is used, before anything opens.
+    const resolved = await this.#credentialsFor(plan);
+    if (resolved.missing.length > 0) {
+      this.#send(socket, { type: "credentials-missing", caseUuid, missing: resolved.missing });
+    }
+
     try {
       const record = await runCase(plan, {
-        ...(credentials === undefined ? {} : { credentials }),
+        credentialValues: resolved.values,
         browsers: this.#browsers,
         signal: controller.signal,
         onProgress: (step, index, total) => {
@@ -1278,6 +1391,107 @@ export class EditorServer {
 
   #project(): ProjectView {
     return this.#store().project(this.#workspaceId());
+  }
+
+  #publishCredentials(): void {
+    if (this.#options.store === undefined) return;
+    const available = this.#secrets.available();
+    this.#broadcast({
+      type: "credentials",
+      // CRED-01: the local name and safe context travel to the manager. The value
+      // and the vault handle stay where they are.
+      entries: this.#project()
+        .listCredentials()
+        .map((entry) => ({
+          referenceId: entry.referenceId,
+          localName: entry.localName,
+          role: entry.role,
+          site: entry.site,
+          field: entry.field,
+        })),
+      store: {
+        name: this.#secrets.name,
+        available,
+        reason: available ? null : this.#secrets.unavailableReason(),
+      },
+    });
+  }
+
+  /**
+   * CRED-01: resolve every saved value this run may fill, once, from the project's
+   * own bindings. An approved binding is read without a prompt; the POC's session
+   * aliases still resolve from the session pair under §8.2.
+   */
+  async #credentialsFor(plan: RunPlan): Promise<{
+    values: Map<string, string>;
+    missing: readonly MissingBinding[];
+  }> {
+    const project = this.#project();
+    const session = this.#options.recorder?.credentials;
+    const values = new Map<string, string>();
+    const unbound: string[] = [];
+
+    for (const referenceId of plan.requiredCredentials) {
+      const binding = project.credentialFor(referenceId);
+      if (binding !== null) {
+        try {
+          values.set(referenceId, await this.#secrets.use(binding.handle));
+          continue;
+        } catch {
+          unbound.push(referenceId);
+          continue;
+        }
+      }
+      if (session !== undefined && isLegacyAlias(referenceId)) {
+        values.set(referenceId, referenceId === "qa.username" ? session.username : session.password);
+        continue;
+      }
+      unbound.push(referenceId);
+    }
+
+    const declared = this.#declaredReferences(plan);
+    return {
+      values,
+      missing: missingBindings(
+        unbound.map((referenceId) => ({
+          referenceId,
+          destination: plan.baseUrl,
+          where: plan.caseName,
+        })),
+        declared,
+        [],
+      ),
+    };
+  }
+
+  /** CRED-02: keep the recorder's mask list level with what this project has bound. */
+  async #refreshMasking(): Promise<void> {
+    const recorder = this.#options.recorder;
+    if (recorder === undefined || this.#options.store === undefined) return;
+    const values: string[] = [];
+    for (const binding of this.#project().listCredentials()) {
+      const value = await this.#secrets.use(binding.handle).catch(() => "");
+      if (value !== "") values.push(value);
+    }
+    recorder.setMaskedValues(values);
+  }
+
+  /** CRED-02: every value that must never appear in anything Atomy writes out. */
+  async #boundValues(): Promise<readonly string[]> {
+    const session = this.#options.recorder?.credentials;
+    const values = session === undefined ? [] : [session.username, session.password];
+    if (this.#options.store === undefined) return values.filter((value) => value !== "");
+
+    for (const binding of this.#project().listCredentials()) {
+      const value = await this.#secrets.use(binding.handle).catch(() => "");
+      if (value !== "") values.push(value);
+    }
+    return values.filter((value) => value !== "");
+  }
+
+  #declaredReferences(plan: RunPlan): readonly CredentialReference[] {
+    const definition = this.#options.store?.readRevision(plan.revisionId);
+    return definition?.credentials ?? [];
   }
 
   /** NAV-01: an origin approval belongs to the project that reviewed it. */
@@ -1430,6 +1644,16 @@ export class EditorServer {
       type: "recorder",
       kind: recorder.kind,
       kindLocked: recorder.kindLocked,
+      // CRED-01: the manager hosts the prompt; the page only said where.
+      pendingCredential:
+        recorder.pendingCredential === null
+          ? null
+          : {
+              mode: recorder.pendingCredential.mode,
+              site: recorder.pendingCredential.site,
+              field: recorder.pendingCredential.field,
+              role: recorder.pendingCredential.role,
+            },
       mode: snapshot.mode,
       steps: snapshot.steps.map((entry) => ({
         kind: entry.step.kind,

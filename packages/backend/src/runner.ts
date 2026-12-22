@@ -18,6 +18,8 @@ import {
   settle,
   StepFailure,
   type CredentialPair,
+  credentialValues,
+  type CredentialValues,
   type ExecutionContext,
 } from "./step-execution.js";
 
@@ -63,6 +65,8 @@ export interface RunRecord {
 
 export interface RunOptions {
   readonly credentials?: CredentialPair;
+  /** CRED-01: values resolved from this project's bindings, by portable reference. */
+  readonly credentialValues?: CredentialValues;
   readonly headless?: boolean;
   readonly browsers?: BrowserService;
   readonly timeoutMs?: number;
@@ -78,12 +82,13 @@ export interface RunOptions {
  * else a run record carries. They are replaced with their alias at the point the
  * record is built, not filtered later.
  */
-function redactor(credentials: CredentialPair | undefined): (value: string) => string {
-  if (credentials === undefined) return (value) => value;
-  const pairs: readonly { secret: string; alias: string }[] = [
-    { secret: credentials.password, alias: "{credential: qa.password}" },
-    { secret: credentials.username, alias: "{credential: qa.username}" },
-  ].filter((entry) => entry.secret !== "");
+function redactor(values: CredentialValues): (value: string) => string {
+  const pairs = [...values]
+    .map(([id, secret]) => ({ secret, alias: `{credential: ${id}}` }))
+    .filter((entry) => entry.secret !== "")
+    // Longest first, so a value that contains another is replaced whole.
+    .sort((left, right) => right.secret.length - left.secret.length);
+  if (pairs.length === 0) return (value) => value;
 
   return (value) => pairs.reduce((text, pair) => text.split(pair.secret).join(pair.alias), value);
 }
@@ -98,8 +103,8 @@ function redactStep(step: RunStepRecord, redact: (value: string) => string): Run
   };
 }
 
-function aliasesFor(credentials: CredentialPair | undefined): readonly string[] {
-  return credentials === undefined ? [] : ["qa.username", "qa.password"];
+function boundReferences(values: CredentialValues): readonly string[] {
+  return [...values.keys()];
 }
 
 function provenance(plan: RunPlan): {
@@ -273,7 +278,10 @@ export async function runSuite(
 
 export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<RunRecord> {
   const startedAt = options.startedAt ?? new Date().toISOString();
-  const blockers = preflight(plan, { credentials: aliasesFor(options.credentials) });
+  // CRED-01: everything this run may fill, resolved once before anything opens.
+  const values =
+    options.credentialValues ?? credentialValues(options.credentials);
+  const blockers = preflight(plan, { credentials: boundReferences(values) });
   if (blockers.length > 0) return blockedRecord(plan, blockers, startedAt);
 
   const timeoutMs = options.timeoutMs ?? 10_000;
@@ -292,7 +300,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     const execution: ExecutionContext = {
       page,
       baseUrl: plan.baseUrl,
-      ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
+      ...(values.size === 0 ? {} : { credentials: values }),
       timeoutMs,
     };
 
@@ -361,7 +369,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
             ...(plan.datasetRowId === null ? [] : [slugify(plan.datasetRowId)]),
             `${checkpoint.id}.png`,
           ),
-          echoes: [options.credentials?.username ?? "", options.credentials?.password ?? ""].filter(
+          echoes: [...values.values()].filter(
             (value) => value !== "",
           ),
         });
@@ -456,7 +464,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     await browser.close();
   }
 
-  const redact = redactor(options.credentials);
+  const redact = redactor(values);
   const sanitized = steps.map((step) => redactStep(step, redact));
   const { outcome, reason } =
     blocked === null

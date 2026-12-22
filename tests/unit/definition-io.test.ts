@@ -295,3 +295,110 @@ sections:
     expect(parsed.errors[0]?.reason).toContain("is already an operation id");
   });
 });
+
+describe("portable saved values (CRED-01, ST-6.1)", () => {
+  const WITH_CREDENTIALS = `schemaVersion: 2
+kind: case
+uuid: 9a7b3c21-3a65-4e51-8c82-16307b60b721
+id: LOGIN-001
+name: Successful login
+revisionId: b8605fad-e6f3-4f82-a379-03c3a0dc880d
+credentials:
+  - id: cred_0123456789abcdef0123456789abcdef
+    role: username
+    site: https://portal.example.test
+    field: Email
+  - id: cred_fedcba9876543210fedcba9876543210
+    role: password
+    site: https://portal.example.test
+    field: Password
+sections:
+  - id: credentials
+    name: Enter credentials
+    steps:
+      - id: open
+        kind: action
+        enabled: true
+        action: goto
+        value: https://portal.example.test/login
+      - id: email
+        kind: action
+        enabled: true
+        action: fill
+        target:
+          label: Email
+        value: "{credential: cred_0123456789abcdef0123456789abcdef}"
+      - id: password
+        kind: action
+        enabled: true
+        action: fill
+        target:
+          label: Password
+        value: "{credential: cred_fedcba9876543210fedcba9876543210}"
+`;
+
+  it("reads a case that declares its own opaque references", () => {
+    const parsed = parseCaseYaml(WITH_CREDENTIALS);
+    expect(parsed.ok, parsed.ok ? "" : JSON.stringify(parsed.errors)).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.definition.credentials).toEqual([
+      {
+        id: "cred_0123456789abcdef0123456789abcdef",
+        role: "username",
+        site: "https://portal.example.test",
+        field: "Email",
+      },
+      {
+        id: "cred_fedcba9876543210fedcba9876543210",
+        role: "password",
+        site: "https://portal.example.test",
+        field: "Password",
+      },
+    ]);
+  });
+
+  it("round-trips without gaining a value, a handle or a local name", () => {
+    const parsed = parseCaseYaml(WITH_CREDENTIALS);
+    if (!parsed.ok) throw new Error("expected a valid case");
+
+    const yaml = toCaseYaml(parsed.definition);
+    expect(yaml).not.toContain("handle");
+    expect(yaml).not.toContain("localName");
+    expect(yaml).not.toContain("value: admin");
+    expect(parseCaseYaml(yaml).ok).toBe(true);
+  });
+
+  it("refuses a definition that carries the secret itself", () => {
+    const leaked = WITH_CREDENTIALS.replace(
+      "    field: Email\n",
+      "    field: Email\n    value: admin@example.test\n",
+    );
+    const parsed = parseCaseYaml(leaked);
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(JSON.stringify(parsed.errors)).toContain("credentials");
+  });
+
+  it("refuses a fill bound to a reference the case never declares", () => {
+    const undeclared = WITH_CREDENTIALS.replace(
+      "{credential: cred_0123456789abcdef0123456789abcdef}",
+      "{credential: cred_11111111111111111111111111111111}",
+    );
+    const parsed = parseCaseYaml(undeclared);
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors[0]?.reason).toContain("unknown credential reference");
+  });
+
+  it("still reads the POC's two session aliases (§8.2)", () => {
+    const legacy = WITH_CREDENTIALS.replace(/credentials:\n(?:  - .*\n|    .*\n)+/, "")
+      .replace("{credential: cred_0123456789abcdef0123456789abcdef}", "{credential: qa.username}")
+      .replace("{credential: cred_fedcba9876543210fedcba9876543210}", "{credential: qa.password}");
+    const parsed = parseCaseYaml(legacy);
+
+    expect(parsed.ok, parsed.ok ? "" : JSON.stringify(parsed.errors)).toBe(true);
+  });
+});

@@ -32,6 +32,11 @@ import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPane
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
 import { BrowserPanel } from "./workspace/BrowserPanel.js";
+import {
+  SavedValuePanel,
+  type PendingCredentialRequest,
+  type SavedValueEntry,
+} from "./workspace/SavedValuePanel.js";
 import { DataPanel } from "./workspace/DataPanel.js";
 
 interface SessionInfo {
@@ -88,6 +93,13 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [recorderSteps, setRecorderSteps] = useState<readonly RecorderStep[]>([]);
   const [gapFlagged, setGapFlagged] = useState(false);
   const [pauseReason, setPauseReason] = useState<string | null>(null);
+  const [savedValues, setSavedValues] = useState<readonly SavedValueEntry[]>([]);
+  const [vault, setVault] = useState<{ available: boolean; reason: string | null }>({
+    available: false,
+    reason: null,
+  });
+  const [pendingCredential, setPendingCredential] = useState<PendingCredentialRequest | null>(null);
+  const [revealed, setRevealed] = useState<{ referenceId: string; value: string } | null>(null);
   const [recordingKind, setRecordingKind] = useState<"case" | "block">("case");
   const [kindLocked, setKindLocked] = useState(false);
   const [credentialsSet, setCredentialsSet] = useState(false);
@@ -174,6 +186,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setLibrary(event.cases);
         setGroups(event.groups ?? []);
         setUngrouped(event.ungrouped ?? 0);
+        return;
+      }
+      if (event.type === "credentials") {
+        setSavedValues(event.entries);
+        setVault({ available: event.store.available, reason: event.store.reason });
+        return;
+      }
+      if (event.type === "credential-revealed") {
+        setRevealed({ referenceId: event.referenceId, value: event.value });
+        return;
+      }
+      if (event.type === "credentials-missing") {
+        setError(
+          `This run needs ${event.missing.length} saved ${event.missing.length === 1 ? "value" : "values"}: ` +
+            event.missing.map((entry) => `${entry.field} at ${entry.site}`).join(", "),
+        );
         return;
       }
       if (event.type === "browsers") {
@@ -313,6 +341,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setPauseReason(event.pauseReason);
         setRecordingKind(event.kind);
         setKindLocked(event.kindLocked);
+        setPendingCredential(event.pendingCredential);
         setCredentialsSet(event.credentialsSet);
         setMode(event.mode === "idle" ? "idle" : event.mode);
       }
@@ -1055,6 +1084,47 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   </div>
                 </section>
               )}
+
+              <SavedValuePanel
+                request={pendingCredential}
+                entries={savedValues}
+                store={vault}
+                busy={busy}
+                revealed={revealed}
+                onCancel={() => {
+                  setRevealed(null);
+                  void send({ type: "cancel-credential-request" });
+                }}
+                onSave={(details) => {
+                  if (pendingCredential === null) return;
+                  void (async () => {
+                    const saved = await send({
+                      type: "save-credential",
+                      referenceId: null,
+                      role: details.role,
+                      site: pendingCredential.site,
+                      field: pendingCredential.field,
+                      localName: details.localName,
+                      value: details.value,
+                    });
+                    if (saved?.ok === false) setError(saved.error ?? "That value could not be saved.");
+                  })();
+                }}
+                onUse={(referenceId) => {
+                  void (async () => {
+                    const filled = await send({ type: "fill-credential", referenceId });
+                    if (filled?.ok === false) setError(filled.error ?? "That field could not be filled.");
+                  })();
+                }}
+                onRename={(referenceId, localName) =>
+                  void send({ type: "rename-credential", referenceId, localName })
+                }
+                onReveal={(referenceId) => void send({ type: "reveal-credential", referenceId })}
+                onRevoke={(referenceId) => {
+                  setRevealed(null);
+                  void send({ type: "revoke-credential", referenceId });
+                }}
+              />
 
               <RecordingPanel
                 mode={mode === "disconnected" ? "paused" : mode}

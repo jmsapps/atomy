@@ -4,13 +4,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import {
+  AuthenticationRefused,
   DuplicateGroupError,
   DuplicateTcidError,
+  FakeProtectedStore,
   ForeignToProjectError,
+  NoProtectedStore,
+  SecretStoreUnavailable,
   StaleWriteError,
   WorkspaceStore,
+  newSecretHandle,
 } from "@atomy/backend";
-import { newUuid, type BlockDefinition, type CaseDefinition } from "@atomy/core";
+import {
+  newCredentialId,
+  newUuid,
+  type BlockDefinition,
+  type CaseDefinition,
+  type CredentialReference,
+} from "@atomy/core";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => { exec(sql: string): void; close(): void };
@@ -1132,5 +1143,177 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
 
     const fresh = reopened.createCase("ACC-002", "Two");
     expect(reopened.groupOf(fresh)).toBeNull();
+  });
+});
+
+describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
+  const root = mkdtempSync(join(tmpdir(), "atomy-credentials-"));
+  let store: WorkspaceStore;
+  let workspace: string;
+
+  beforeEach(() => {
+    store = new WorkspaceStore(join(root, "workspace.sqlite"));
+    workspace = store.listWorkspaces()[0]?.id ?? store.createWorkspace("Practice").id;
+  });
+
+  afterEach(() => {
+    store.close();
+    rmSync(join(root, "workspace.sqlite"), { force: true });
+  });
+
+  const reference = (id: string, overrides: Partial<CredentialReference> = {}): CredentialReference => ({
+    id,
+    role: "username",
+    site: "https://portal.example.test",
+    field: "Email",
+    ...overrides,
+  });
+
+  const identity = (seed: string): string => newCredentialId(() => seed.repeat(32).slice(0, 32));
+
+  it("binds a portable identity to one local entry inside one project", async () => {
+    const secrets = new FakeProtectedStore();
+    const project = store.project(workspace);
+    const id = identity("a");
+    const handle = newSecretHandle();
+
+    await secrets.write(handle, "admin@example.test");
+    project.bindCredential(reference(id), { localName: "Admin email", handle });
+
+    expect(project.listCredentials()).toEqual([
+      {
+        referenceId: id,
+        localName: "Admin email",
+        role: "username",
+        site: "https://portal.example.test",
+        field: "Email",
+        handle,
+      },
+    ]);
+    expect(await secrets.use(handle)).toBe("admin@example.test");
+  });
+
+  it("never binds two references by their shared name", async () => {
+    const project = store.project(workspace);
+    const first = identity("a");
+    const second = identity("b");
+
+    project.bindCredential(reference(first), { localName: "Admin email", handle: newSecretHandle() });
+    project.bindCredential(reference(second), { localName: "Admin email", handle: newSecretHandle() });
+
+    const entries = project.listCredentials();
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.handle).not.toBe(entries[1]?.handle);
+    expect(project.credentialFor(first)?.handle).not.toBe(project.credentialFor(second)?.handle);
+  });
+
+  it("keeps each project's mappings to itself", () => {
+    const other = store.createWorkspace("Second project").id;
+    const id = identity("a");
+
+    store.project(workspace).bindCredential(reference(id), {
+      localName: "Admin email",
+      handle: newSecretHandle(),
+    });
+
+    expect(store.project(other).credentialFor(id)).toBeNull();
+    expect(store.project(other).listCredentials()).toEqual([]);
+  });
+
+  it("keeps every mapping through a rename", () => {
+    const project = store.project(workspace);
+    const id = identity("a");
+    const handle = newSecretHandle();
+    project.bindCredential(reference(id), { localName: "Admin email", handle });
+
+    project.renameCredential(id, "Portal administrator");
+
+    expect(project.credentialFor(id)).toMatchObject({
+      localName: "Portal administrator",
+      handle,
+      referenceId: id,
+    });
+    expect(() => project.renameCredential(identity("z"), "Nothing")).toThrow(
+      "not bound in this project",
+    );
+    expect(() => project.renameCredential(id, "  ")).toThrow("needs a local name");
+  });
+
+  it("applies an update on the next use without changing the mapping", async () => {
+    const secrets = new FakeProtectedStore();
+    const project = store.project(workspace);
+    const id = identity("a");
+    const handle = newSecretHandle();
+
+    await secrets.write(handle, "first-value");
+    project.bindCredential(reference(id), { localName: "Admin email", handle });
+    await secrets.write(handle, "second-value");
+
+    expect(project.credentialFor(id)?.handle).toBe(handle);
+    expect(await secrets.use(handle)).toBe("second-value");
+  });
+
+  it("revokes the mapping and hands back the entry to erase", async () => {
+    const secrets = new FakeProtectedStore();
+    const project = store.project(workspace);
+    const id = identity("a");
+    const handle = newSecretHandle();
+
+    await secrets.write(handle, "admin@example.test");
+    project.bindCredential(reference(id), { localName: "Admin email", handle });
+
+    expect(project.revokeCredential(id)).toBe(handle);
+    await secrets.erase(handle);
+
+    expect(project.credentialFor(id)).toBeNull();
+    expect(project.revokeCredential(id)).toBeNull();
+    await expect(secrets.use(handle)).rejects.toThrow("no longer stored");
+  });
+
+  it("survives a restart with the mapping intact", async () => {
+    const secrets = new FakeProtectedStore();
+    const project = store.project(workspace);
+    const id = identity("a");
+    const handle = newSecretHandle();
+
+    await secrets.write(handle, "admin@example.test");
+    project.bindCredential(reference(id), { localName: "Admin email", handle });
+
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+
+    const reopened = store.project(store.listWorkspaces()[0]!.id);
+    expect(reopened.credentialFor(id)).toMatchObject({ localName: "Admin email", handle });
+    // CRED-01: an approved binding is used across restarts without a prompt.
+    expect(await secrets.use(handle)).toBe("admin@example.test");
+    expect(secrets.prompts).toBe(0);
+  });
+
+  it("authenticates separately before revealing, and refuses when that fails", async () => {
+    const handle = newSecretHandle();
+    const allowed = new FakeProtectedStore();
+    await allowed.write(handle, "admin@example.test");
+
+    expect(await allowed.read(handle, "reveal")).toBe("admin@example.test");
+    expect(allowed.prompts).toBe(1);
+
+    const refused = new FakeProtectedStore({ authenticate: () => false });
+    await refused.write(handle, "admin@example.test");
+    await expect(refused.read(handle, "edit")).rejects.toThrow(AuthenticationRefused);
+    // The refusal does not leak the value by another route.
+    expect(await refused.use(handle)).toBe("admin@example.test");
+  });
+
+  it("explains how to restore access when the store is locked", async () => {
+    const locked = new FakeProtectedStore({ locked: true });
+    expect(locked.available()).toBe(false);
+    await expect(locked.write(newSecretHandle(), "x")).rejects.toThrow(SecretStoreUnavailable);
+    await expect(locked.use(newSecretHandle())).rejects.toThrow("Unlock it on this machine");
+
+    const none = new NoProtectedStore();
+    expect(none.available()).toBe(false);
+    expect(none.unavailableReason()).toContain("protected storage");
+    await expect(none.write("h", "x")).rejects.toThrow(SecretStoreUnavailable);
   });
 });

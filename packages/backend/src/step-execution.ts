@@ -6,6 +6,7 @@ import {
   validateAssertion,
   type AssertProperty,
 } from "@atomy/core";
+import { credentialReferenceId } from "@atomy/core";
 import type { Step, StepTarget } from "@atomy/core";
 import type { Locator, Page } from "playwright";
 
@@ -14,7 +15,22 @@ export interface CredentialPair {
   readonly password: string;
 }
 
-const CREDENTIAL_PATTERN = /^\{credential:\s*(qa\.username|qa\.password)\}$/;
+/**
+ * CRED-01: the values this run may fill, by portable reference. They are resolved
+ * once from the project's bindings before anything opens, so no step reaches the
+ * vault and no run prompts.
+ */
+export type CredentialValues = ReadonlyMap<string, string>;
+
+export function credentialValues(pair: CredentialPair | undefined): CredentialValues {
+  // §8.2: the POC's two session aliases are references like any other.
+  return pair === undefined
+    ? new Map()
+    : new Map([
+        ["qa.username", pair.username],
+        ["qa.password", pair.password],
+      ]);
+}
 
 export class StepFailure extends Error {
   readonly expected: string | undefined;
@@ -46,17 +62,20 @@ export function locatorFor(page: Page, target: StepTarget | undefined, scope?: S
   throw new StepFailure("the step's target cannot be resolved");
 }
 
-/** FORM-05: credential values exist only in memory, resolved at execution. */
-export function resolveValue(value: string | undefined, credentials: CredentialPair | undefined): string {
+/** FORM-05 / CRED-02: credential values exist only in memory, resolved at execution. */
+export function resolveValue(value: string | undefined, credentials: CredentialValues | undefined): string {
   if (value === undefined) return "";
-  const match = CREDENTIAL_PATTERN.exec(value);
-  if (match === null) return value;
-  if (credentials === undefined) throw new StepFailure(`${value} is required but no credentials are set`);
-  return match[1] === "qa.username" ? credentials.username : credentials.password;
+  const id = credentialReferenceId(value);
+  if (id === null) return value;
+  const resolved = credentials?.get(id);
+  if (resolved === undefined) {
+    throw new StepFailure(`${value} is required but is not bound in this project`);
+  }
+  return resolved;
 }
 
 export function isCredentialReference(value: string | undefined): boolean {
-  return value !== undefined && CREDENTIAL_PATTERN.test(value);
+  return credentialReferenceId(value) !== null;
 }
 
 export const ALLOWED_ACTIONS = new Set([
@@ -73,7 +92,7 @@ export const ALLOWED_ACTIONS = new Set([
 export interface ExecutionContext {
   readonly page: Page;
   readonly baseUrl: string;
-  readonly credentials?: CredentialPair;
+  readonly credentials?: CredentialValues;
   readonly timeoutMs: number;
 }
 

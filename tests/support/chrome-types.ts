@@ -27,6 +27,7 @@ declare global {
     } | null;
     __atomyConfirmCheck?: () => boolean;
     __atomyCancelMenu?: () => boolean;
+    __atomyMenuAction?: (label: string) => boolean;
     __atomySetPickModifier?: (modifier: string) => string;
     __atomyCaptureStatus?: () => string | null;
   }

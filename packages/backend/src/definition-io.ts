@@ -160,6 +160,22 @@ export const CASE_SCHEMA = {
         rows: { type: "array", items: { type: "string" } },
       },
     },
+    credentials: {
+      type: "array",
+      items: {
+        type: "object",
+        // CRED-01: a value, a vault handle or a private display name here would
+        // travel with the case, so the schema has no room for one.
+        additionalProperties: false,
+        required: ["id", "role", "site", "field"],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          role: { enum: ["username", "password", "pin", "other"] },
+          site: { type: "string", minLength: 1 },
+          field: { type: "string", minLength: 1 },
+        },
+      },
+    },
     sections: {
       type: "array",
       items: {
