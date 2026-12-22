@@ -8,6 +8,7 @@ import {
   type RecordedBoundary,
   type AdmissionState,
   type EventSource,
+  instructionFor,
   isSensitive,
   CredentialRefused,
   type CredentialRole,
@@ -93,8 +94,45 @@ export interface PendingCredential {
   readonly inputType: string;
 }
 
+/** REC-03: what Save Step shows for confirmation, before anything is recorded. */
+export interface PendingStepReview {
+  readonly number: number;
+  readonly operations: readonly { kind: string; action?: string; instruction: string }[];
+  /** REC-02: ordinary values captured by typing, each awaiting its own decision. */
+  readonly values: readonly { sequence: number; field: string; value: string }[];
+  readonly checkpoints: readonly { id: string; caption: string }[];
+}
+
 /** NAV-01: how long after a navigation its redirects are still the same action. */
 const REDIRECT_WINDOW_MS = 1000;
+
+interface ValueGroup {
+  readonly sequence: number;
+  readonly sequences: number[];
+  readonly field: string;
+  readonly value: string;
+}
+
+/** REC-02: the ordinary values a step proposes, one entry per control. */
+function groupValues(events: readonly RecorderEvent[]): Map<string, ValueGroup> {
+  const groups = new Map<string, ValueGroup>();
+  for (const event of events) {
+    if (event.value === undefined || event.value === "") continue;
+    if (event.sensitive === true || event.credential !== undefined) continue;
+    if (event.type !== "input-commit" && event.type !== "change") continue;
+
+    const field = event.target?.label ?? event.target?.name ?? "this control";
+    const key = `${field}|${event.target?.tag ?? ""}|${event.target?.inputType ?? ""}`;
+    const existing = groups.get(key);
+    groups.set(key, {
+      sequence: event.sequence,
+      sequences: [...(existing?.sequences ?? []), event.sequence],
+      field,
+      value: event.value,
+    });
+  }
+  return groups;
+}
 
 function pendingCredentialFrom(event: RecorderEvent): PendingCredential | null {
   const selector = event.selector;
@@ -148,6 +186,8 @@ export class RecorderSession {
   /** REC-03: the confirmed step boundaries, in order, over this recording. */
   #boundaries: RecordedBoundary[] = [];
   #confirmedThrough = 0;
+  #review: PendingStepReview | null = null;
+  #valueGroups: ReturnType<typeof groupValues> = new Map();
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
   /** SHOT-01: previews stay local and never enter a definition. */
   readonly #previews = new Map<string, string>();
@@ -482,6 +522,136 @@ export class RecorderSession {
    * into one numbered instruction and keeps the recording going on the same page.
    * Nothing is published here: the boundary travels with the draft to final Save.
    */
+  /**
+   * REC-03: Save Step pauses capture and opens the review. Nothing is confirmed
+   * here — the operations stay exactly as they are until the analyst answers.
+   */
+  async requestSaveStep(page: Page | null): Promise<PendingStepReview | null> {
+    if (this.#mode !== "recording") return null;
+    if (this.pendingOperations === 0) return null;
+    await this.#flushPendingEdits(page);
+    const grouped = groupValues(this.#events.filter((event) => event.sequence > this.#confirmedThrough));
+    this.#valueGroups = grouped;
+    this.#review = this.#reviewOf();
+    this.#mode = "paused";
+    this.#pauseReason = "Capture is paused while you review this step.";
+    if (page !== null) await this.#applyMode(page);
+    this.#publish();
+    return this.#review;
+  }
+
+  get review(): PendingStepReview | null {
+    return this.#review;
+  }
+
+  /** REC-03: Cancel keeps every operation, and recording carries on. */
+  async cancelSaveStep(page: Page | null): Promise<void> {
+    if (this.#review === null) return;
+    this.#review = null;
+    this.#mode = "recording";
+    this.#pauseReason = null;
+    if (page !== null) await this.#applyMode(page);
+    this.#publish();
+  }
+
+  /**
+   * REC-02 / REC-03: confirming records the boundary and applies the data
+   * decisions. A value the analyst did not confirm keeps its unresolved marker
+   * and loses its text, so nothing unreviewed is persisted with the draft.
+   */
+  async confirmSaveStep(
+    page: Page | null,
+    details: {
+      text: string;
+      expectedResult?: string;
+      captions?: Readonly<Record<string, string>>;
+      confirmedValues?: readonly number[];
+    },
+  ): Promise<RecordedBoundary | null> {
+    if (this.#review === null) return null;
+    if (details.text.trim() === "") throw new Error("A step needs a readable instruction.");
+
+    const keep = new Set(details.confirmedValues ?? []);
+    for (const group of this.#valueGroups.values()) {
+      if (keep.has(group.sequence)) continue;
+      for (const sequence of group.sequences) this.#discardValue(sequence);
+    }
+    for (const [id, caption] of Object.entries(details.captions ?? {})) {
+      this.#recaption(id, caption);
+    }
+
+    this.#review = null;
+    this.#mode = "recording";
+    this.#pauseReason = null;
+    if (page !== null) await this.#applyMode(page);
+
+    return this.saveStep({
+      text: details.text.trim(),
+      ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
+    });
+  }
+
+  /** REC-02: a value the analyst left unconfirmed keeps its marker, not its text. */
+  #discardValue(sequence: number): void {
+    this.#events = this.#events.map((event) =>
+      event.sequence === sequence && event.value !== undefined
+        ? { ...event, value: "" }
+        : event,
+    );
+  }
+
+  #recaption(checkpointId: string, caption: string): void {
+    const trimmed = caption.trim();
+    if (trimmed === "") return;
+    this.#events = this.#events.map((event) =>
+      event.type === "screenshot" && event.checkpoint?.id === checkpointId
+        ? { ...event, checkpoint: { ...event.checkpoint, caption: trimmed } }
+        : event,
+    );
+  }
+
+  /** REC-02: a completed edit is flushed before the boundary it belongs to. */
+  async #flushPendingEdits(page: Page | null): Promise<void> {
+    if (page === null) return;
+    await page
+      .evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        if (active !== null && typeof active.blur === "function") active.blur();
+      })
+      .catch(() => undefined);
+    // The commit arrives through the binding, so give it the turn it needs.
+    await page.waitForTimeout(50).catch(() => undefined);
+  }
+
+  /** REC-03: the operations, data proposals and captions this step would carry. */
+  #reviewOf(): PendingStepReview {
+    const from = this.#confirmedThrough + 1;
+    const pending = this.#events.filter((event) => event.sequence >= from);
+    const reduced = reduceEvents(pending);
+
+    return {
+      number: this.#boundaries.length + 1,
+      operations: reduced.map((entry) => ({
+        kind: entry.step.kind,
+        ...(entry.step.action === undefined ? {} : { action: entry.step.action }),
+        instruction: instructionFor({ id: "", enabled: true, ...entry.step }),
+      })),
+      // REC-02: one proposal per control, however many events the page emitted
+      // while it was edited. The latest value is the one under review.
+      values: [...groupValues(pending).values()].map((group) => ({
+        sequence: group.sequence,
+        field: group.field,
+        value: group.value,
+      })),
+      checkpoints: pending
+        .filter((event) => event.type === "screenshot" && event.checkpoint !== undefined)
+        .map((event) => ({
+          id: event.checkpoint!.id,
+          caption: event.checkpoint!.caption,
+        })),
+    };
+  }
+
   saveStep(details: { text?: string; expectedResult?: string } = {}): RecordedBoundary | null {
     if (this.#mode !== "recording") return null;
     const from = this.#confirmedThrough + 1;
@@ -528,7 +698,8 @@ export class RecorderSession {
         await this.start(page);
         return true;
       case "save-step":
-        return this.saveStep() !== null;
+        // REC-03: the strip asks; the review opens in the manager.
+        return (await this.requestSaveStep(page)) !== null;
       case "stop-recording":
         await this.finish(page);
         return true;
@@ -999,6 +1170,13 @@ declare global {
     __atomyConfirmCheck?: () => boolean;
     __atomyCancelMenu?: () => boolean;
     __atomyMenuAction?: (label: string) => boolean;
+    __atomyCheckEditor?: () => {
+      properties: string[];
+      operators: string[];
+      expected: string;
+      requireOrder: boolean;
+    } | null;
+    __atomySelectProperty?: (name: string) => boolean;
     __atomyMenuState?: () => {
       open: boolean;
       head: string;

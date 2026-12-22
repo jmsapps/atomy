@@ -712,6 +712,30 @@ export class EditorServer {
           return ok();
         }
 
+        case "save-step":
+          await recorder?.requestSaveStep(controller.page);
+          return ok();
+
+        case "cancel-save-step":
+          await recorder?.cancelSaveStep(controller.page);
+          return ok();
+
+        case "confirm-save-step": {
+          if (recorder === undefined) throw new Error("Recording is not available.");
+          const saved = await recorder.confirmSaveStep(controller.page, {
+            text: command.body.text,
+            ...(command.body.expectedResult === undefined
+              ? {}
+              : { expectedResult: command.body.expectedResult }),
+            ...(command.body.captions === undefined ? {} : { captions: command.body.captions }),
+            ...(command.body.confirmedValues === undefined
+              ? {}
+              : { confirmedValues: command.body.confirmedValues }),
+          });
+          if (saved === null) throw new Error("No step is waiting to be saved.");
+          return ok();
+        }
+
         case "cancel-credential-request":
           recorder?.cancelCredentialRequest();
           return ok();
@@ -1644,6 +1668,7 @@ export class EditorServer {
       type: "recorder",
       kind: recorder.kind,
       kindLocked: recorder.kindLocked,
+      review: recorder.review,
       // CRED-01: the manager hosts the prompt; the page only said where.
       pendingCredential:
         recorder.pendingCredential === null

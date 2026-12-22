@@ -454,7 +454,12 @@ const SOURCE = String.raw`
 
     const property = document.createElement("select");
     property.setAttribute("aria-label", "Check property");
-    for (const option of ["visibility", "text", "state"]) {
+    // CHECK-01: a dropdown can also be checked for the options it offers.
+    const properties =
+      element.tagName === "SELECT"
+        ? ["visibility", "text", "state", "options"]
+        : ["visibility", "text", "state"];
+    for (const option of properties) {
       const entry = document.createElement("option");
       entry.value = option;
       entry.textContent = option;
@@ -468,6 +473,7 @@ const SOURCE = String.raw`
       visibility: ["visible", "hidden"],
       text: ["equals", "contains"],
       state: ["enabled", "disabled", "checked", "unchecked"],
+      options: ["containsExactly"],
     };
     const fillOperators = () => {
       while (operator.firstChild) operator.removeChild(operator.firstChild);
@@ -477,7 +483,17 @@ const SOURCE = String.raw`
         entry.textContent = option;
         operator.appendChild(entry);
       }
+      const checkingOptions = property.value === "options";
       expected.style.display = property.value === "text" ? "" : "none";
+      optionList.style.display = checkingOptions ? "" : "none";
+      ordered.style.display = checkingOptions ? "" : "none";
+      if (checkingOptions) {
+        // CHECK-01: list what the page offers now, for the analyst to confirm.
+        optionList.value = [].slice
+          .call(element.options || [])
+          .map((option) => (option.label || option.textContent || "").trim())
+          .join("\n");
+      }
     };
     menu.appendChild(operator);
 
@@ -486,6 +502,19 @@ const SOURCE = String.raw`
     // REC-02: prefill the observed text so a text check is one confirmation away.
     expected.value = (element.textContent || "").trim().slice(0, 120);
     menu.appendChild(expected);
+
+    // CHECK-01: an option list needs its own lines, which an input discards.
+    const optionList = document.createElement("textarea");
+    optionList.setAttribute("aria-label", "Expected options");
+    optionList.rows = 4;
+    optionList.style.display = "none";
+    menu.appendChild(optionList);
+
+    const ordered = document.createElement("input");
+    ordered.type = "checkbox";
+    ordered.setAttribute("aria-label", "Require matching order");
+    ordered.style.display = "none";
+    menu.appendChild(ordered);
 
     property.addEventListener("change", fillOperators);
     fillOperators();
@@ -515,6 +544,10 @@ const SOURCE = String.raw`
         operator: operator.value,
       };
       if (property.value === "text") payload.expected = expected.value;
+      if (property.value === "options") {
+        payload.expected = optionList.value;
+        payload.requireOrder = ordered.checked;
+      }
       emit(payload);
       dismissMenu();
     });
@@ -902,6 +935,31 @@ const SOURCE = String.raw`
       }
     }
     return false;
+  };
+
+  window.__atomyCheckEditor = () => {
+    if (menuRoot === null) return null;
+    const selects = menuRoot.querySelectorAll("select");
+    const property = selects[0];
+    const operator = selects[1];
+    const expected = menuRoot.querySelector('[aria-label="Expected options"]:not([style*="none"])')
+      || menuRoot.querySelector('[aria-label="Expected value"]');
+    const labels = (node) => [].slice.call(node ? node.options : []).map((option) => option.value);
+    return {
+      properties: labels(property),
+      operators: labels(operator),
+      expected: expected ? expected.value : "",
+      requireOrder: !!(menuRoot.querySelector('[aria-label="Require matching order"]') || {}).checked,
+    };
+  };
+
+  window.__atomySelectProperty = (name) => {
+    if (menuRoot === null) return false;
+    const property = menuRoot.querySelector("select");
+    if (!property) return false;
+    property.value = name;
+    property.dispatchEvent(new Event("change"));
+    return property.value === name;
   };
 
   window.__atomyMenuAction = (label) => {

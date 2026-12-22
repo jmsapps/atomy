@@ -89,6 +89,23 @@ export interface CancelCredentialRequestCommand {
   readonly type: "cancel-credential-request";
 }
 
+/** REC-03: open, abandon or confirm the Save Step review. */
+export interface SaveStepCommand {
+  readonly type: "save-step";
+}
+
+export interface CancelSaveStepCommand {
+  readonly type: "cancel-save-step";
+}
+
+export interface ConfirmSaveStepCommand {
+  readonly type: "confirm-save-step";
+  readonly text: string;
+  readonly expectedResult?: string;
+  readonly captions?: Readonly<Record<string, string>>;
+  readonly confirmedValues?: readonly number[];
+}
+
 export interface SetProjectUrlCommand {
   readonly type: "set-project-url";
   readonly url: string;
@@ -301,6 +318,9 @@ export type CommandBody =
   | RevokeCredentialCommand
   | FillCredentialCommand
   | CancelCredentialRequestCommand
+  | SaveStepCommand
+  | CancelSaveStepCommand
+  | ConfirmSaveStepCommand
   | PingCommand
   | SetCredentialsCommand
   | ClearCredentialsCommand
@@ -387,6 +407,13 @@ export interface RecorderEventMessage {
   readonly mode: "idle" | "recording" | "paused" | "stopped";
   readonly kind: RecordingKind;
   readonly kindLocked: boolean;
+  /** REC-03: the step waiting to be confirmed in Save Step, if any. */
+  readonly review: {
+    readonly number: number;
+    readonly operations: readonly { kind: string; action?: string; instruction: string }[];
+    readonly values: readonly { sequence: number; field: string; value: string }[];
+    readonly checkpoints: readonly { id: string; caption: string }[];
+  } | null;
   /** CRED-01: the control the analyst asked for a saved value at, if any. */
   readonly pendingCredential: {
     readonly mode: "use" | "create";
@@ -775,6 +802,8 @@ const SIMPLE_TYPES = new Set([
   "refresh-browsers",
   "list-credentials",
   "cancel-credential-request",
+  "save-step",
+  "cancel-save-step",
   "ping",
   "clear-credentials",
   "start-recording",
@@ -841,6 +870,27 @@ export function parseCommand(raw: unknown): Command | null {
 
   if (SIMPLE_TYPES.has(type)) {
     return { id, body: { type } as RecorderCommand };
+  }
+
+  if (type === "confirm-save-step") {
+    if (typeof record["text"] !== "string") return null;
+    const expected = record["expectedResult"];
+    const captions = record["captions"];
+    const confirmed = record["confirmedValues"];
+    if (expected !== undefined && typeof expected !== "string") return null;
+    if (captions !== undefined && (typeof captions !== "object" || captions === null)) return null;
+    if (confirmed !== undefined && !Array.isArray(confirmed)) return null;
+    if (confirmed !== undefined && confirmed.some((entry) => typeof entry !== "number")) return null;
+    return {
+      id,
+      body: {
+        type: "confirm-save-step",
+        text: record["text"],
+        ...(expected === undefined ? {} : { expectedResult: expected }),
+        ...(captions === undefined ? {} : { captions: captions as Record<string, string> }),
+        ...(confirmed === undefined ? {} : { confirmedValues: confirmed as number[] }),
+      },
+    };
   }
 
   if (type === "save-credential") {

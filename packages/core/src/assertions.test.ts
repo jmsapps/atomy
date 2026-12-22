@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   applyTextOptions,
+  compareOptions,
+  describeOptionDifference,
   isCredentialTarget,
+  optionLabels,
   isPageProperty,
   operatorsFor,
   validateAssertion,
@@ -118,5 +121,86 @@ describe("text options (ASSERT-01)", () => {
     expect(applyTextOptions(" Dashboard ", { caseSensitive: true, normalizeWhitespace: false })).toBe(
       " Dashboard ",
     );
+  });
+});
+
+describe("checking a dropdown's available options (CHECK-01, ST-7.2)", () => {
+  const offered = ["Starter", "Standard", "Premium"];
+
+  it("reads the expected labels one per line, ignoring blank lines", () => {
+    expect(optionLabels("Starter\n Standard \n\nPremium\n")).toEqual(offered);
+    expect(optionLabels(undefined)).toEqual([]);
+  });
+
+  it("passes when the same labels are offered in another order", () => {
+    const difference = compareOptions(offered, ["Premium", "Starter", "Standard"], false);
+    expect(difference).toEqual({ missing: [], unexpected: [], misordered: false });
+  });
+
+  it("fails the same comparison when matching order is required", () => {
+    const difference = compareOptions(offered, ["Premium", "Starter", "Standard"], true);
+    expect(difference.misordered).toBe(true);
+    expect(difference.missing).toEqual([]);
+    expect(describeOptionDifference(difference)).toBe("in a different order");
+  });
+
+  it("names a missing label", () => {
+    const difference = compareOptions(offered, ["Starter", "Premium"], false);
+    expect(difference.missing).toEqual(["Standard"]);
+    expect(describeOptionDifference(difference)).toBe("missing Standard");
+  });
+
+  it("names an unexpected label", () => {
+    const difference = compareOptions(offered, [...offered, "Enterprise"], false);
+    expect(difference.unexpected).toEqual(["Enterprise"]);
+    expect(describeOptionDifference(difference)).toBe("unexpected Enterprise");
+  });
+
+  it("counts duplicates rather than treating labels as a set", () => {
+    const difference = compareOptions(offered, ["Starter", "Standard", "Standard", "Premium"], false);
+    expect(difference.unexpected).toEqual(["Standard"]);
+
+    const other = compareOptions(["Standard", "Standard"], ["Standard"], false);
+    expect(other.missing).toEqual(["Standard"]);
+  });
+
+  it("reports missing and unexpected labels together", () => {
+    const difference = compareOptions(offered, ["Starter", "Enterprise", "Premium"], true);
+    expect(describeOptionDifference(difference)).toBe("missing Standard; unexpected Enterprise");
+    // A set that already differs is not also reported as misordered.
+    expect(difference.misordered).toBe(false);
+  });
+
+  it("needs the options it is going to compare", () => {
+    const step = {
+      id: "options",
+      kind: "assert",
+      enabled: true,
+      target: { label: "Plan" },
+      property: "options",
+      operator: "containsExactly",
+    } as const;
+
+    expect(validateAssertion(step)).toEqual([
+      { field: "expected", message: "List the options you expect, one per line." },
+    ]);
+    expect(validateAssertion({ ...step, expected: offered.join("\n") })).toEqual([]);
+  });
+
+  it("offers containsExactly only for the options property", () => {
+    expect(operatorsFor({ id: "a", kind: "assert", enabled: true, property: "options" })).toEqual([
+      "containsExactly",
+    ]);
+    expect(
+      validateAssertion({
+        id: "a",
+        kind: "assert",
+        enabled: true,
+        target: { label: "Plan" },
+        property: "text",
+        operator: "containsExactly",
+        expected: "Starter",
+      })[0]?.field,
+    ).toBe("operator");
   });
 });

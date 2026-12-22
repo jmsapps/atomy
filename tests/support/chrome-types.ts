@@ -28,6 +28,13 @@ declare global {
     __atomyConfirmCheck?: () => boolean;
     __atomyCancelMenu?: () => boolean;
     __atomyMenuAction?: (label: string) => boolean;
+    __atomyCheckEditor?: () => {
+      properties: string[];
+      operators: string[];
+      expected: string;
+      requireOrder: boolean;
+    } | null;
+    __atomySelectProperty?: (name: string) => boolean;
     __atomySetPickModifier?: (modifier: string) => string;
     __atomyCaptureStatus?: () => string | null;
   }

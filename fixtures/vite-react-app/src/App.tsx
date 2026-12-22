@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Route, Routes, useNavigate, useParams } from "react-router-dom";
 import {
   ACCOUNT_EMAIL,
+  ACCOUNT_PASSWORD,
   PAGE_SIZE,
   credentialsAccepted,
   filterCustomers,
@@ -12,8 +13,27 @@ import {
   setVariations,
   storeCustomer,
   type Customer,
+  type Variations,
 } from "./store.js";
 import { useFixtureState } from "./useFixtureState.js";
+
+const BASE_PLAN_OPTIONS = ["Starter", "Standard", "Premium"] as const;
+
+/** CHECK-01 practice: the option states a check has to tell apart. */
+function planOptionsFor(variation: Variations["planOptions"]): readonly string[] {
+  switch (variation) {
+    case "reordered":
+      return ["Premium", "Starter", "Standard"];
+    case "missing":
+      return ["Starter", "Premium"];
+    case "extra":
+      return ["Starter", "Standard", "Premium", "Enterprise"];
+    case "duplicate":
+      return ["Starter", "Standard", "Standard", "Premium"];
+    default:
+      return BASE_PLAN_OPTIONS;
+  }
+}
 
 const PARTNER_URL =
   (import.meta.env["VITE_PARTNER_URL"] as string | undefined) ?? "http://127.0.0.1:5175/login";
@@ -252,6 +272,18 @@ function DashboardPage(): ReactNode {
       <p id="welcome">
         Signed in as <strong>{ACCOUNT_EMAIL}</strong>
       </p>
+      <p>
+        <span id="role-badge" className="badge">
+          Administrator
+        </span>
+      </p>
+      {variations.splitAccountEcho && (
+        <p id="account-echo">
+          The password for <strong>{ACCOUNT_EMAIL}</strong> is{" "}
+          <span>{ACCOUNT_PASSWORD.slice(0, 4)}</span>
+          {ACCOUNT_PASSWORD.slice(4)}
+        </p>
+      )}
       <div className="card">
         <h2>Overview</h2>
         <p>Open Customers to practise search, editing and assertions.</p>
@@ -473,9 +505,11 @@ function CustomerDetailPage(): ReactNode {
               value={draft.plan}
               onChange={(event) => update({ plan: event.target.value })}
             >
-              <option value="Starter">Starter</option>
-              <option value="Standard">Standard</option>
-              <option value="Premium">Premium</option>
+              {planOptionsFor(variations.planOptions).map((option, index) => (
+                <option key={`${option}-${index}`} value={option}>
+                  {option}
+                </option>
+              ))}
             </select>
           </div>
           <fieldset>
@@ -694,6 +728,31 @@ function FixturesPage(): ReactNode {
             type="checkbox"
             checked={variations.forceSaveFailure}
             onChange={(event) => setVariations({ forceSaveFailure: event.target.checked })}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="plan-options">Plan options</label>
+          <select
+            id="plan-options"
+            value={variations.planOptions}
+            onChange={(event) =>
+              setVariations({ planOptions: event.target.value as Variations["planOptions"] })
+            }
+          >
+            <option value="default">As recorded</option>
+            <option value="reordered">Reordered</option>
+            <option value="missing">One missing</option>
+            <option value="extra">One extra</option>
+            <option value="duplicate">One duplicated</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="split-account-echo">Echo the account across elements</label>
+          <input
+            id="split-account-echo"
+            type="checkbox"
+            checked={variations.splitAccountEcho}
+            onChange={(event) => setVariations({ splitAccountEcho: event.target.checked })}
           />
         </div>
         <div className="field">

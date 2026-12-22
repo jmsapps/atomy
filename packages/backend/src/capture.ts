@@ -69,10 +69,23 @@ export async function surveyPage(page: Page, echoes: readonly string[]): Promise
       }
       for (const secret of secrets) {
         if (secret === "") continue;
+        let masked = false;
+        let shown = false;
         for (const node of document.querySelectorAll("body *")) {
+          if (!(node.textContent ?? "").includes(secret)) continue;
+          shown = true;
+          // CRED-02 / MVP-12: only a leaf can be masked by locator without hiding
+          // unrelated content with it. A value echoed into an element that has
+          // children of its own cannot be masked, and suppresses the capture.
           if (node.children.length > 0) continue;
-          if ((node.textContent ?? "").includes(secret)) mark(node);
+          mark(node);
+          masked = true;
         }
+        // An input holding the value is already masked as a credential control.
+        for (const node of document.querySelectorAll("input, textarea")) {
+          if ((node as HTMLInputElement).value === secret) masked = true;
+        }
+        if (shown && !masked) unmaskedSensitive.push("a saved value shown on this page");
       }
       const maskSelectors = marked > 0 ? ["[data-atomy-mask]"] : [];
 

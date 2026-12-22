@@ -70,6 +70,19 @@ export function reduceEvents(
       continue;
     }
 
+    // REC-02: a click that only puts the caret in a control is part of the edit
+    // that follows it, not an operation of its own.
+    if (
+      event.type === "click" &&
+      (next?.type === "input-commit" || next?.type === "change") &&
+      sameTarget(event, next) &&
+      !isToggle(event)
+    ) {
+      // The edit itself is the operation; it is reduced on its own turn, with
+      // every commit the control produced coalesced into its last value.
+      continue;
+    }
+
     // A repeated click on the same control from one gesture is one click.
     const previous = out.at(-1);
     if (

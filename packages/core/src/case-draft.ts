@@ -40,7 +40,8 @@ export type AssertOperator =
   | "lessThan"
   | "inViewport"
   | "above"
-  | "below";
+  | "below"
+  | "containsExactly";
 
 export interface StepTarget {
   readonly role?: string;
@@ -61,6 +62,8 @@ export interface Step {
   readonly operator?: AssertOperator;
   readonly expected?: string;
   readonly caption?: string;
+  /** CHECK-01: compare the dropdown's options in the order they are offered. */
+  readonly requireOrder?: boolean;
   /** ASSERT-01 text options; both default to the spec's defaults. */
   readonly caseSensitive?: boolean;
   readonly normalizeWhitespace?: boolean;

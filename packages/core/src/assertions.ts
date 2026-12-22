@@ -9,6 +9,7 @@ export const ASSERT_PROPERTIES = [
   "count",
   "url",
   "geometry",
+  "options",
 ] as const;
 
 export type AssertProperty = (typeof ASSERT_PROPERTIES)[number];
@@ -21,6 +22,8 @@ export const OPERATORS_BY_PROPERTY: Record<AssertProperty, readonly string[]> = 
   count: ["equals", "greaterThan", "lessThan"],
   url: ["equals", "contains", "matches"],
   geometry: ["inViewport", "above", "below"],
+  // CHECK-01: the dropdown's whole option list, compared by label and count.
+  options: ["containsExactly"],
 };
 
 /** Operators that need an expected value supplied. */
@@ -32,7 +35,66 @@ const NEEDS_EXPECTED = new Set([
   "lessThan",
   "above",
   "below",
+  "containsExactly",
 ]);
+
+/** CHECK-01: one label per line, as the analyst confirmed them. */
+export function optionLabels(expected: string | undefined): readonly string[] {
+  return (expected ?? "")
+    .split("\n")
+    .map((label) => label.trim())
+    .filter((label) => label !== "");
+}
+
+export interface OptionDifference {
+  readonly missing: readonly string[];
+  readonly unexpected: readonly string[];
+  readonly misordered: boolean;
+}
+
+/**
+ * CHECK-01: compare every expected label and its count with the options the page
+ * offers. Order is ignored unless the analyst required it.
+ */
+export function compareOptions(
+  expected: readonly string[],
+  observed: readonly string[],
+  requireOrder: boolean,
+): OptionDifference {
+  const counts = (labels: readonly string[]): Map<string, number> => {
+    const tally = new Map<string, number>();
+    for (const label of labels) tally.set(label, (tally.get(label) ?? 0) + 1);
+    return tally;
+  };
+
+  const wanted = counts(expected);
+  const found = counts(observed);
+  const missing: string[] = [];
+  const unexpected: string[] = [];
+
+  for (const [label, count] of wanted) {
+    const shortfall = count - (found.get(label) ?? 0);
+    for (let index = 0; index < shortfall; index += 1) missing.push(label);
+  }
+  for (const [label, count] of found) {
+    const surplus = count - (wanted.get(label) ?? 0);
+    for (let index = 0; index < surplus; index += 1) unexpected.push(label);
+  }
+
+  const sameSet = missing.length === 0 && unexpected.length === 0;
+  const misordered =
+    requireOrder && sameSet && expected.some((label, index) => observed[index] !== label);
+
+  return { missing, unexpected, misordered };
+}
+
+export function describeOptionDifference(difference: OptionDifference): string {
+  const parts: string[] = [];
+  if (difference.missing.length > 0) parts.push(`missing ${difference.missing.join(", ")}`);
+  if (difference.unexpected.length > 0) parts.push(`unexpected ${difference.unexpected.join(", ")}`);
+  if (difference.misordered) parts.push("in a different order");
+  return parts.length === 0 ? "the expected options" : parts.join("; ");
+}
 
 /** A check on a page-level property needs no element target. */
 const PAGE_PROPERTIES = new Set<AssertProperty>(["url"]);
@@ -89,8 +151,19 @@ export function validateAssertion(step: Step): readonly AssertProblem[] {
     problems.push({ field: "target", message: "Choose the element this step acts on." });
   }
 
-  if (step.operator !== undefined && needsExpected(step.operator) && (step.expected ?? "") === "") {
+  if (
+    property !== "options" &&
+    step.operator !== undefined &&
+    needsExpected(step.operator) &&
+    (step.expected ?? "") === ""
+  ) {
     problems.push({ field: "expected", message: "Enter the expected value." });
+  }
+
+  if (property === "options" && step.operator === "containsExactly") {
+    if (optionLabels(step.expected).length === 0) {
+      problems.push({ field: "expected", message: "List the options you expect, one per line." });
+    }
   }
 
   if (property === "count" && step.operator !== undefined && needsExpected(step.operator)) {

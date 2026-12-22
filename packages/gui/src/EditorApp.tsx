@@ -32,6 +32,7 @@ import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPane
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
 import { BrowserPanel } from "./workspace/BrowserPanel.js";
+import { SaveStepDialog, type PendingStepReview } from "./workspace/SaveStepDialog.js";
 import {
   SavedValuePanel,
   type PendingCredentialRequest,
@@ -99,6 +100,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     reason: null,
   });
   const [pendingCredential, setPendingCredential] = useState<PendingCredentialRequest | null>(null);
+  const [stepReview, setStepReview] = useState<PendingStepReview | null>(null);
   const [revealed, setRevealed] = useState<{ referenceId: string; value: string } | null>(null);
   const [recordingKind, setRecordingKind] = useState<"case" | "block">("case");
   const [kindLocked, setKindLocked] = useState(false);
@@ -342,6 +344,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setRecordingKind(event.kind);
         setKindLocked(event.kindLocked);
         setPendingCredential(event.pendingCredential);
+        setStepReview(event.review);
         setCredentialsSet(event.credentialsSet);
         setMode(event.mode === "idle" ? "idle" : event.mode);
       }
@@ -952,6 +955,15 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     Pause
                   </button>
                   <button
+                    id="save-step"
+                    type="button"
+                    className="secondary"
+                    disabled={busy || mode !== "recording"}
+                    onClick={() => void send({ type: "save-step" })}
+                  >
+                    Save Step
+                  </button>
+                  <button
                     id="finish"
                     type="button"
                     className="secondary"
@@ -1084,6 +1096,24 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   </div>
                 </section>
               )}
+
+              <SaveStepDialog
+                review={stepReview}
+                busy={busy}
+                onCancel={() => void send({ type: "cancel-save-step" })}
+                onConfirm={(details) => {
+                  void (async () => {
+                    const saved = await send({
+                      type: "confirm-save-step",
+                      text: details.text,
+                      expectedResult: details.expectedResult,
+                      captions: details.captions,
+                      confirmedValues: details.confirmedValues,
+                    });
+                    if (saved?.ok === false) setError(saved.error ?? "That step could not be saved.");
+                  })();
+                }}
+              />
 
               <SavedValuePanel
                 request={pendingCredential}

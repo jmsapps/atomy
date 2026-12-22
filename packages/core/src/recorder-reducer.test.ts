@@ -121,3 +121,52 @@ describe("REC-01 reduction", () => {
     expect(JSON.stringify(steps)).not.toContain("practice-password");
   });
 });
+
+describe("coalescing an edit and the click that began it (REC-02, ST-7.1)", () => {
+  const base = { sessionId: "s", documentId: "d", frameUrl: "http://app.test/login" };
+  const field = { tag: "input", inputType: "text", label: "Email", matchCount: 1 };
+
+  it("reads a click into a field and its commit as one fill", () => {
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: field },
+      { ...base, sequence: 2, type: "input-commit", target: field, value: "qa@example.test" },
+    ]);
+
+    expect(reduced).toHaveLength(1);
+    expect(reduced[0]?.step).toMatchObject({ action: "fill", value: "qa@example.test" });
+    // The edit carries the operation; the click that only focused it does not.
+    expect(reduced[0]?.sequences).toEqual([2]);
+  });
+
+  it("keeps a click that acts on something, not just focuses it", () => {
+    const button = { tag: "button", role: "button", name: "Sign in", matchCount: 1 };
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: button },
+      { ...base, sequence: 2, type: "input-commit", target: field, value: "qa@example.test" },
+    ]);
+
+    expect(reduced.map((entry) => entry.step.action)).toEqual(["click", "fill"]);
+  });
+
+  it("coalesces a click and every commit the same edit produced", () => {
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: field },
+      { ...base, sequence: 2, type: "input-commit", target: field, value: "half" },
+      { ...base, sequence: 3, type: "input-commit", target: field, value: "qa@example.test" },
+    ]);
+
+    expect(reduced).toHaveLength(1);
+    expect(reduced[0]?.step).toMatchObject({ action: "fill", value: "qa@example.test" });
+  });
+
+  it("keeps a toggle's click and change as the one state action it already was", () => {
+    const checkbox = { tag: "input", inputType: "checkbox", label: "Remember me", matchCount: 1 };
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: checkbox },
+      { ...base, sequence: 2, type: "change", target: checkbox, checked: true },
+    ]);
+
+    expect(reduced).toHaveLength(1);
+    expect(reduced[0]?.step).toMatchObject({ action: "check" });
+  });
+});

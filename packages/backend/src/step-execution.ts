@@ -1,5 +1,8 @@
 import {
   applyTextOptions,
+  compareOptions,
+  describeOptionDifference,
+  optionLabels,
   isCredentialTarget,
   isPageProperty,
   textOptions,
@@ -305,6 +308,31 @@ async function readGeometry(locator: Locator, page: Page, step: Step): Promise<R
   return { observed: relation, satisfied: relation === step.operator };
 }
 
+/**
+ * CHECK-01: compare the dropdown's whole option list, by label and count, without
+ * touching what is selected.
+ */
+async function readOptions(locator: Locator, step: Step): Promise<Reading> {
+  if ((await locator.count()) === 0) return { observed: "no matching element", satisfied: false };
+
+  const observed = await locator.first().evaluate((node) => {
+    const element = node as HTMLSelectElement;
+    if (element.tagName !== "SELECT") return null;
+    return [...element.options].map((option) => (option.label || option.textContent || "").trim());
+  });
+  if (observed === null) return { observed: "not a dropdown", satisfied: false };
+
+  const expected = optionLabels(step.expected);
+  const difference = compareOptions(expected, observed, step.requireOrder === true);
+  const satisfied =
+    difference.missing.length === 0 && difference.unexpected.length === 0 && !difference.misordered;
+
+  return {
+    observed: satisfied ? observed.join(", ") : describeOptionDifference(difference),
+    satisfied,
+  };
+}
+
 async function read(context: ExecutionContext, step: Step): Promise<Reading> {
   const property = (step.property ?? "visibility") as AssertProperty;
   if (isPageProperty(property)) return readUrl(context.page, step);
@@ -323,6 +351,8 @@ async function read(context: ExecutionContext, step: Step): Promise<Reading> {
       return await readCount(locator, step);
     case "geometry":
       return await readGeometry(locator, context.page, step);
+    case "options":
+      return await readOptions(locator, step);
     default:
       return { observed: "", satisfied: false };
   }
@@ -341,6 +371,8 @@ function expectationOf(step: Step): string {
       return `more than ${step.expected ?? ""} matches`;
     case "lessThan":
       return `fewer than ${step.expected ?? ""} matches`;
+    case "containsExactly":
+      return `exactly ${optionLabels(step.expected).join(", ")}${step.requireOrder === true ? ", in that order" : ""}`;
     case "checked":
       return "ticked";
     case "unchecked":

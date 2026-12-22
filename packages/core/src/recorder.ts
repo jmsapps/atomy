@@ -72,6 +72,8 @@ export interface RecorderEvent {
   readonly operator?: AssertOperator;
   readonly property?: AssertProperty;
   readonly expected?: string;
+  /** CHECK-01: compare a dropdown's options in the order they are offered. */
+  readonly requireOrder?: boolean;
 }
 
 export type RejectionReason =
@@ -192,6 +194,7 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     ...(operator === undefined ? {} : { operator: operator as AssertOperator }),
     ...(property === undefined ? {} : { property: property as AssertProperty }),
     ...(typeof record["expected"] === "string" ? { expected: record["expected"] } : {}),
+    ...(record["requireOrder"] === true ? { requireOrder: true } : {}),
     ...(sensitive ? { sensitive: true } : {}),
     ...(record["navigationKind"] === "initial" ||
     record["navigationKind"] === "caused" ||
@@ -351,6 +354,7 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
         operator: event.operator ?? "visible",
         ...(event.property === undefined ? {} : { property: event.property }),
         ...(event.expected === undefined ? {} : { expected: event.expected }),
+        ...(event.requireOrder === true ? { requireOrder: true } : {}),
       };
     case "pick":
     case "gap":
