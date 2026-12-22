@@ -30,6 +30,12 @@ import {
   instructionText,
   isInstructionStale,
   moveInstruction,
+  moveInstructionToSection,
+  numberedSteps,
+  findNumberedStep,
+  instructionOf,
+  instructionDependents,
+  removeInstruction,
   updateInstruction,
   type CaseDraft,
 } from "./case-draft.js";
@@ -776,5 +782,144 @@ describe("the provisional opening navigation (NAV-01, ST-5.2)", () => {
     });
 
     expect(JSON.stringify(definition)).not.toContain("provisional");
+  });
+});
+
+describe("numbered steps (PROJ-02, PROJ-04)", () => {
+  const identity = {
+    uuid: "33333333-3333-4333-8333-333333333333",
+    id: "TC-010",
+    revisionId: "44444444-4444-4444-8444-444444444444",
+  };
+
+  /** One grouped step of three operations, then a loose click of its own. */
+  function twoNumberedSteps(): { draft: CaseDraft; grouped: string; loose: string } {
+    let draft = createDraft("Check account types");
+    const goto = insertStep(draft, "steps", { kind: "action", action: "goto", value: "/login" });
+    draft = goto.draft;
+    const check = insertStep(draft, "steps", {
+      kind: "assert",
+      target: { role: "heading", name: "Dashboard" },
+      property: "visibility",
+      operator: "visible",
+    });
+    draft = check.draft;
+    const shot = insertStep(draft, "steps", { kind: "screenshot", caption: "Dashboard" });
+    draft = updateStep(shot.draft, shot.stepId, { after: check.stepId });
+    const first = groupIntoInstruction(draft, "steps", [goto.stepId, check.stepId, shot.stepId], {
+      text: "Sign in with an administrator account.",
+    });
+    draft = first.draft;
+
+    const click = insertStep(draft, "steps", {
+      kind: "action",
+      action: "click",
+      target: { name: "Account settings" },
+    });
+    draft = click.draft;
+    const second = resolveInstructions(draft.sections[0]!).find((instruction) =>
+      instruction.operationIds.includes(click.stepId),
+    )!;
+    return { draft, grouped: first.instructionId!, loose: second.id };
+  }
+
+  it("numbers steps, not operations, and carries each step's operations", () => {
+    const { draft, grouped, loose } = twoNumberedSteps();
+    const steps = numberedSteps(draft);
+
+    expect(steps.map((entry) => entry.number)).toEqual([1, 2]);
+    expect(steps[0]!.instruction.id).toBe(grouped);
+    expect(steps[0]!.operations).toHaveLength(3);
+    expect(steps[1]!.instruction.id).toBe(loose);
+    expect(steps[1]!.operations).toHaveLength(1);
+    expect(allSteps(draft)).toHaveLength(4);
+  });
+
+  it("finds the numbered step an operation belongs to", () => {
+    const { draft, grouped } = twoNumberedSteps();
+    const operation = allSteps(draft)[1]!;
+
+    expect(instructionOf(draft, operation.id)?.instruction.id).toBe(grouped);
+    expect(instructionOf(draft, "nothing")).toBeUndefined();
+    expect(findNumberedStep(draft, grouped)?.number).toBe(1);
+  });
+
+  it("moves the whole step and renumbers immediately", () => {
+    const { draft, grouped, loose } = twoNumberedSteps();
+    const moved = moveInstruction(draft, loose, -1);
+    const steps = numberedSteps(moved);
+
+    expect(steps.map((entry) => entry.instruction.id)).toEqual([loose, grouped]);
+    expect(steps.map((entry) => entry.number)).toEqual([1, 2]);
+    // Every operation came with it, in its own order.
+    expect(allSteps(moved).map((step) => step.kind)).toEqual([
+      "action",
+      "action",
+      "assert",
+      "screenshot",
+    ]);
+    // Identity is unchanged by the move.
+    expect(new Set(allSteps(moved).map((step) => step.id))).toEqual(
+      new Set(allSteps(draft).map((step) => step.id)),
+    );
+  });
+
+  it("will not move a step past either end", () => {
+    const { draft, grouped } = twoNumberedSteps();
+    expect(moveInstruction(draft, grouped, -1)).toBe(draft);
+  });
+
+  it("duplicates every operation of a step with fresh identities", () => {
+    const { draft, grouped } = twoNumberedSteps();
+    const copy = duplicateInstruction(draft, grouped);
+    const steps = numberedSteps(copy.draft);
+
+    expect(steps).toHaveLength(3);
+    expect(steps[1]!.instruction.id).toBe(copy.instructionId);
+    expect(steps[1]!.operations).toHaveLength(3);
+    expect(steps[1]!.instruction.text).toBe("Sign in with an administrator account.");
+
+    const originals = new Set(steps[0]!.operations.map((step) => step.id));
+    expect(steps[1]!.operations.some((step) => originals.has(step.id))).toBe(false);
+    // The copied evidence link points inside the copy, not back at the original.
+    const copiedShot = steps[1]!.operations.find((step) => step.kind === "screenshot")!;
+    expect(copiedShot.after).toBe(steps[1]!.operations[1]!.id);
+  });
+
+  it("deletes every operation of a step together", () => {
+    const { draft, grouped, loose } = twoNumberedSteps();
+    const left = removeInstruction(draft, grouped);
+
+    expect(allSteps(left)).toHaveLength(1);
+    expect(numberedSteps(left).map((entry) => entry.instruction.id)).toEqual([loose]);
+    expect(removeInstruction(draft, "nothing")).toBe(draft);
+  });
+
+  it("names what a whole-step deletion would break, and nothing inside it", () => {
+    const { draft, grouped } = twoNumberedSteps();
+    // The screenshot links to the check, and both are inside this step.
+    expect(instructionDependents(draft, grouped)).toEqual([]);
+
+    const steps = numberedSteps(draft);
+    const check = steps[0]!.operations[1]!;
+    const outside = updateStep(draft, steps[1]!.operations[0]!.id, { after: check.id });
+    expect(instructionDependents(outside, grouped).map((step) => step.id)).toEqual([
+      steps[1]!.operations[0]!.id,
+    ]);
+  });
+
+  it("moves a whole step into another section, keeping its grouping", () => {
+    const { draft, grouped } = twoNumberedSteps();
+    const sectioned = addSection(draft, "Verify");
+    const moved = moveInstructionToSection(sectioned.draft, grouped, sectioned.sectionId);
+
+    const steps = numberedSteps(moved);
+    expect(steps.map((entry) => entry.sectionId)).toEqual(["steps", sectioned.sectionId]);
+    const carried = steps.find((entry) => entry.instruction.id === grouped)!;
+    expect(carried.operations).toHaveLength(3);
+    expect(carried.instruction.text).toBe("Sign in with an administrator account.");
+    expect(
+      validateDefinition(draftToDefinition(moved, identity) as never),
+    ).toEqual([]);
   });
 });

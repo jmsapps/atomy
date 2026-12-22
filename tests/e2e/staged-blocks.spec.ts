@@ -73,7 +73,10 @@ test.describe("staging a block while recording a case (ST-8.1, PROJ-05)", () => 
     const rows = page.locator("[data-step-id]");
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText("Block");
-    await expect(rows.first()).toContainText("Login");
+    // PROJ-02: the row reads as the step the analyst confirmed; the block it stands
+    // for is named in its properties.
+    await rows.first().click();
+    await expect(page.locator("#block-reference")).toContainText("Login");
     // PROJ-05: a new reference follows the block's latest published revision.
     await expect
       .poll(() => editor.recorder.boundaries[0]?.block?.start)

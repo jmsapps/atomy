@@ -189,11 +189,17 @@ for (const target of TARGETS) {
       await go(page, "Case");
       await steps.first().click();
       await page.getByRole("button", { name: "Detach this occurrence" }).click();
-      await expect(steps).toHaveCount(5);
 
+      // PROJ-02 / BLK-02: the whole graph became independent operations inside the
+      // step the reference stood in, and none of them is a reference any more.
+      await expect(steps).toHaveCount(1);
+      await page.getByRole("button", { name: "Expand step 1" }).click();
       const kinds = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.querySelector(".step-kind")!.textContent),
+        nodes
+          .filter((node) => node.classList.contains("operation-row"))
+          .map((node) => node.querySelector(".step-kind")!.textContent),
       );
+      expect(kinds).toHaveLength(5);
       expect(kinds).not.toContain("Block");
 
       // The copy carries the values it was bound with and names its true source.
@@ -210,7 +216,8 @@ for (const target of TARGETS) {
       expect(JSON.stringify(copies)).not.toContain("{input:");
 
       // --- edit one of the copies ---------------------------------------------
-      await steps.nth(4).click();
+      // The step stays open, so row 0 is the step and rows 1-5 are its operations.
+      await steps.nth(5).click();
       await page.locator("#step-description").fill("Check the dashboard is the landing page.");
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await expect(page.getByText("Unsaved changes")).toHaveCount(0);

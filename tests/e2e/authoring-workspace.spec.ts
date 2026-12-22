@@ -352,3 +352,134 @@ test.describe("preview and result surfaces (ST-4.3)", () => {
     await expect(steps(page).first()).not.toContainText("Needs attention");
   });
 });
+
+// ---------------------------------------------------------------------------
+// ST-10.2: assembling one step in the editor, with the target closed.
+// ---------------------------------------------------------------------------
+
+test.describe("assembling a step in the editor (ST-10.2, PROJ-02)", () => {
+  let editor: RunningEditor;
+
+  test.beforeEach(async ({ page }) => {
+    editor = await startEditor();
+    await page.goto(editor.url);
+  });
+
+  test.afterEach(async () => {
+    await editor?.stop();
+  });
+
+  test("builds a check and a screenshot into one step without running anything", async ({
+    page,
+  }) => {
+    // An empty case offers the first position and nothing else.
+    await expect(page.locator("#add-before")).toBeDisabled();
+    await page.locator("#add-after").click();
+    await expect(page.locator("#step-builder")).toContainText("as the first step");
+    await expect(page.locator("#builder-empty")).toBeVisible();
+    await expect(page.locator("#builder-save-step")).toBeDisabled();
+
+    await page.locator("#builder-add-check").click();
+    await page.locator("#builder-add-screenshot").click();
+    await expect(page.locator("#builder-count")).toHaveText("2 operations");
+
+    await page.locator("#builder-save-step").click();
+    await page.getByRole("dialog", { name: "Save Step" }).waitFor();
+    await page.locator("#step-instruction").fill("Check the Account settings link is visible.");
+    await page.locator("#step-expected").fill("The link is on the dashboard.");
+    await page.locator("#confirm-save-step").click();
+
+    // PROJ-02: one numbered step holding both operations, and nothing ran.
+    await expect(page.locator("#step-count")).toHaveText("1 step");
+    await expect(steps(page).first()).toContainText("Check the Account settings link is visible.");
+    await expect(steps(page).first()).toContainText("2 operations");
+    await expect(page.getByLabel("Step expected result")).toHaveValue(
+      "The link is on the dashboard.",
+    );
+    expect(editor.controller.page).toBeNull();
+
+    // SHOT-01: a screenshot defined here is a setting for replay, not a capture.
+    await page.getByRole("button", { name: "Expand step 1" }).click();
+    await steps(page).nth(2).click();
+    await expect(page.locator("#step-caption")).toHaveValue("the current view");
+    await expect(page.locator("#checkpoint-preview")).toHaveCount(0);
+  });
+
+  test("puts a step before or after the one selected, and at the end", async ({ page }) => {
+    await addSignInSteps(page);
+    await expect(page.locator("#step-count")).toHaveText("2 steps");
+
+    // Before the selected step.
+    await steps(page).first().click();
+    await page.locator("#add-before").click();
+    await expect(page.locator("#step-builder")).toContainText("before step 1");
+    await page.locator("#builder-add-action").click();
+    await page.locator("#builder-save-step").click();
+    await page.locator("#step-instruction").fill("Open the dashboard.");
+    await page.locator("#confirm-save-step").click();
+
+    await expect(steps(page).first()).toContainText("Open the dashboard.");
+    await expect(page.locator("#step-count")).toHaveText("3 steps");
+
+    // After the last step, which is the final position.
+    await steps(page).nth(2).click();
+    await page.locator("#add-after").click();
+    await expect(page.locator("#step-builder")).toContainText("after step 3");
+    await page.locator("#builder-add-check").click();
+    await page.locator("#builder-save-step").click();
+    await page.locator("#step-instruction").fill("Check the badge.");
+    await page.locator("#confirm-save-step").click();
+
+    await expect(page.locator("#step-count")).toHaveText("4 steps");
+    await expect(steps(page).nth(3)).toContainText("Check the badge.");
+  });
+
+  test("cancelling adds nothing and leaves the selection where it was", async ({ page }) => {
+    await addSignInSteps(page);
+    await steps(page).first().click();
+    const selected = await page.locator("#selected-step-id").textContent();
+
+    await page.locator("#add-after").click();
+    await page.locator("#builder-add-check").click();
+    await page.locator("#builder-save-step").click();
+    await page.getByRole("dialog", { name: "Save Step" }).waitFor();
+    await page.locator("#cancel-save-step").click();
+    await page.locator("#builder-cancel").click();
+
+    await expect(page.locator("#step-builder")).toHaveCount(0);
+    await expect(page.locator("#step-count")).toHaveText("2 steps");
+    expect(await page.locator("#selected-step-id").textContent()).toBe(selected);
+    // The abandoned operation is nowhere in the draft.
+    await expect(steps(page)).toHaveCount(2);
+    await expect(page.locator("#builder-operations")).toHaveCount(0);
+  });
+
+  test("numbers and navigates a fifty-step case by keyboard, and reaches its issue", async ({
+    page,
+  }) => {
+    for (let index = 0; index < 50; index += 1) {
+      await page.getByRole("button", { name: "Add action" }).click();
+      await page.getByLabel("Target element").fill(`Control ${index + 1}`);
+    }
+    await expect(page.locator("#step-count")).toHaveText("50 steps");
+    await expect(steps(page)).toHaveCount(50);
+    await expect(steps(page).nth(49)).toContainText("Control 50");
+
+    // Arrow keys walk the list from wherever focus is.
+    await steps(page).nth(10).focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(steps(page).nth(12)).toBeFocused();
+    await expect(steps(page).nth(12)).toHaveAttribute("aria-selected", "true");
+
+    // EDIT-01: a step that cannot run is flagged where it sits, and arriving at it
+    // by keyboard shows the property that is wrong.
+    await page.getByLabel("Target element").fill("");
+    await expect(steps(page).nth(12)).toContainText("Needs attention");
+
+    await steps(page).nth(20).focus();
+    for (let back = 0; back < 8; back += 1) await page.keyboard.press("ArrowUp");
+    await expect(steps(page).nth(12)).toBeFocused();
+    await expect(page.locator("#step-target")).toHaveAttribute("aria-invalid", "true");
+  });
+});

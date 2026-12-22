@@ -237,7 +237,9 @@ export function PropertiesPanel({
           <h2 id="properties-heading">Properties</h2>
         </div>
         <p className="muted" id="properties-empty">
-          Select a step to edit it.
+          {workspace.selectedStep === undefined
+            ? "Select a step to edit it."
+            : "Select an operation inside this step to edit what it runs."}
         </p>
       </section>
     );

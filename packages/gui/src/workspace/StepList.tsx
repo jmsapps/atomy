@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { instructionFor, type Step } from "@atomy/core";
+import { instructionFor, instructionText, type NumberedStep, type Step } from "@atomy/core";
 import type { Workspace } from "./useWorkspace.js";
 
 const KIND_LABEL: Record<Step["kind"], string> = {
@@ -9,6 +9,13 @@ const KIND_LABEL: Record<Step["kind"], string> = {
   block: "Block",
   manual: "Manual",
 };
+
+/** One row of the list: a numbered step, or one operation inside an open step. */
+interface Row {
+  readonly key: string;
+  readonly instructionId: string;
+  readonly operationId: string | null;
+}
 
 export function StepList({
   workspace,
@@ -25,13 +32,48 @@ export function StepList({
   canRecordOver: boolean;
   onRecordOver: (stepId: string) => void;
 }): ReactNode {
-  const steps = workspace.draft.sections.flatMap((section) => section.steps);
+  const steps = workspace.steps;
   const listRef = useRef<HTMLDivElement>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  // BLK-01: the steps ticked for extraction, separate from the edited selection.
+  // PROJ-02: a step that runs several operations opens to show them.
+  const [opened, setOpened] = useState<readonly string[]>([]);
+  // BLK-01: the operations ticked for extraction, separate from the edited selection.
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const [blockId, setBlockId] = useState("");
   const [blockName, setBlockName] = useState("");
+
+  const selectedStep = workspace.selectedStep;
+  const selectedOperationId = workspace.draft.selectedStepId;
+  const isOpen = (step: NumberedStep): boolean =>
+    step.operations.length === 1 || opened.includes(step.instruction.id);
+
+  const visible = (sectionId: string): readonly NumberedStep[] =>
+    steps.filter((step) => step.sectionId === sectionId);
+
+  // The rows an arrow key walks: every numbered step, plus the operations of the
+  // ones that are open. A step with one operation is a single row.
+  const rows: Row[] = steps.flatMap((step) => {
+    const section = workspace.draft.sections.find((entry) => entry.id === step.sectionId);
+    if (section?.collapsed === true) return [];
+    if (step.operations.length === 1) {
+      const only = step.operations[0]!;
+      return [{ key: only.id, instructionId: step.instruction.id, operationId: only.id }];
+    }
+    const parent: Row = {
+      key: step.instruction.id,
+      instructionId: step.instruction.id,
+      operationId: null,
+    };
+    if (!isOpen(step)) return [parent];
+    return [
+      parent,
+      ...step.operations.map((operation) => ({
+        key: operation.id,
+        instructionId: step.instruction.id,
+        operationId: operation.id,
+      })),
+    ];
+  });
 
   // OPS-02: moving a step reorders the rows, which blurs the one being moved. Focus
   // is restored after the commit that moved it, so the next key press still lands.
@@ -40,32 +82,117 @@ export function StepList({
     const moved = movedRef.current;
     if (moved === null) return;
     movedRef.current = null;
-    listRef.current?.querySelector<HTMLElement>(`[data-step-id="${moved}"]`)?.focus();
+    const row =
+      listRef.current?.querySelector<HTMLElement>(`[data-step-id="${moved}"]`) ??
+      listRef.current?.querySelector<HTMLElement>(`[data-instruction-id="${moved}"]`);
+    row?.focus();
   });
 
+  const focusRow = (row: Row): void => {
+    const selector =
+      row.operationId === null
+        ? `[data-instruction-id="${row.instructionId}"]`
+        : `[data-step-id="${row.operationId}"]`;
+    listRef.current?.querySelector<HTMLElement>(selector)?.focus();
+  };
+
+  // PROJ-02: however the move was asked for, focus stays on the step that moved.
+  const moveSelected = (step: NumberedStep, offset: number): void => {
+    movedRef.current =
+      step.operations.length === 1 ? step.operations[0]!.id : step.instruction.id;
+    workspace.moveStep(step.instruction.id, offset);
+  };
+
+  const selectRow = (row: Row): void => {
+    if (row.operationId === null) workspace.selectInstruction(row.instructionId);
+    else workspace.select(row.operationId);
+  };
+
+  const currentRow = (): number =>
+    rows.findIndex((row) =>
+      row.operationId === null
+        ? selectedOperationId === null && row.instructionId === workspace.selectedInstructionId
+        : row.operationId === selectedOperationId,
+    );
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (steps.length === 0) return;
+    if (rows.length === 0) return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const current = steps.findIndex((step) => step.id === workspace.draft.selectedStepId);
+    const current = currentRow();
     const offset = event.key === "ArrowDown" ? 1 : -1;
 
-    // OPS-02: the keyboard alternative to dragging a step into place.
+    // PROJ-02: the keyboard alternative to dragging a step into place. It carries
+    // the whole numbered step, whichever of its rows is selected.
     if (event.altKey) {
-      const selected = steps[current];
-      if (selected === undefined) return;
+      const step = selectedStep;
+      if (step === undefined) return;
       event.preventDefault();
-      movedRef.current = selected.id;
-      workspace.move(selected.id, offset);
+      moveSelected(step, offset);
       return;
     }
 
     event.preventDefault();
-    const next = offset === 1 ? Math.min(current + 1, steps.length - 1) : Math.max(current - 1, 0);
-    const target = steps[next === -1 ? 0 : next];
+    const next = offset === 1 ? Math.min(current + 1, rows.length - 1) : Math.max(current - 1, 0);
+    const target = rows[next === -1 ? 0 : next];
     if (target !== undefined) {
-      workspace.select(target.id);
-      listRef.current?.querySelector<HTMLElement>(`[data-step-id="${target.id}"]`)?.focus();
+      selectRow(target);
+      focusRow(target);
     }
+  };
+
+  const toggleChosen = (ids: readonly string[], include: boolean): void =>
+    setChosen((current) =>
+      include
+        ? [...current, ...ids.filter((id) => !current.includes(id))]
+        : current.filter((id) => !ids.includes(id)),
+    );
+
+  const operationRow = (
+    step: NumberedStep,
+    operation: Step,
+    sectionEnabled: boolean,
+    label: string,
+    nested: boolean,
+  ): ReactNode => {
+    const selected = operation.id === selectedOperationId;
+    const invalid = workspace.errors.has(operation.id);
+    return (
+      <div
+        key={operation.id}
+        role="option"
+        aria-selected={selected}
+        data-step-id={operation.id}
+        data-instruction-id={nested ? undefined : step.instruction.id}
+        tabIndex={selected ? 0 : -1}
+        className={`step-row${nested ? " operation-row" : ""}${selected ? " selected" : ""}${
+          operation.enabled && sectionEnabled ? "" : " disabled"
+        }`}
+        onClick={() => workspace.select(operation.id)}
+        onFocus={() => workspace.select(operation.id)}
+      >
+        <input
+          type="checkbox"
+          aria-label={`Include ${operation.id} in a block`}
+          checked={chosen.includes(operation.id)}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => toggleChosen([operation.id], event.target.checked)}
+        />
+        <span className="step-index">{label}</span>
+        <span className="step-kind">{KIND_LABEL[operation.kind]}</span>
+        <span className="step-instruction">
+          {/* PROJ-02: a step of one operation is still a numbered step, and the
+              wording the analyst wrote for it is what the list reads. */}
+          {nested ? instructionFor(operation) : instructionText(step.instruction, step.operations)}
+        </span>
+        {invalid && (
+          <span className="error step-flag" aria-label={`${operation.id} needs attention`}>
+            Needs attention
+          </span>
+        )}
+        {operation.unresolved === true && <span className="error step-flag">Needs review</span>}
+        {(!operation.enabled || !sectionEnabled) && <span className="muted step-flag">Disabled</span>}
+      </div>
+    );
   };
 
   return (
@@ -155,51 +282,102 @@ export function StepList({
 
               {section.collapsed === true ? (
                 <p className="muted section-collapsed">
-                  {`${section.steps.length} ${section.steps.length === 1 ? "step" : "steps"} hidden`}
+                  {`${visible(section.id).length} ${
+                    visible(section.id).length === 1 ? "step" : "steps"
+                  } hidden`}
                 </p>
               ) : (
-                section.steps.map((step) => {
-                  const selected = step.id === workspace.draft.selectedStepId;
-                  const invalid = workspace.errors.has(step.id);
-                  const position = steps.findIndex((entry) => entry.id === step.id);
+                visible(section.id).map((step) => {
+                  const sectionEnabled = section.enabled !== false;
+                  if (step.operations.length === 1) {
+                    return operationRow(
+                      step,
+                      step.operations[0]!,
+                      sectionEnabled,
+                      `${step.number}`,
+                      false,
+                    );
+                  }
+
+                  const open = isOpen(step);
+                  const selected =
+                    selectedOperationId === null &&
+                    workspace.selectedInstructionId === step.instruction.id;
+                  const memberIds = step.operations.map((operation) => operation.id);
                   return (
-                    <div
-                      key={step.id}
-                      role="option"
-                      aria-selected={selected}
-                      data-step-id={step.id}
-                      tabIndex={selected ? 0 : -1}
-                      className={`step-row${selected ? " selected" : ""}${
-                        step.enabled && section.enabled !== false ? "" : " disabled"
-                      }`}
-                      onClick={() => workspace.select(step.id)}
-                      onFocus={() => workspace.select(step.id)}
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label={`Include ${step.id} in a block`}
-                        checked={chosen.includes(step.id)}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={(event) =>
-                          setChosen(
-                            event.target.checked
-                              ? [...chosen, step.id]
-                              : chosen.filter((entry) => entry !== step.id),
-                          )
-                        }
-                      />
-                      <span className="step-index">{position + 1}</span>
-                      <span className="step-kind">{KIND_LABEL[step.kind]}</span>
-                      <span className="step-instruction">{instructionFor(step)}</span>
-                      {invalid && (
-                        <span className="error step-flag" aria-label={`${step.id} needs attention`}>
-                          Needs attention
+                    <div key={step.instruction.id} className="step-group">
+                      <div
+                        role="option"
+                        aria-selected={selected}
+                        aria-expanded={open}
+                        data-instruction-id={step.instruction.id}
+                        tabIndex={selected ? 0 : -1}
+                        className={`step-row step-parent${selected ? " selected" : ""}${
+                          sectionEnabled ? "" : " disabled"
+                        }`}
+                        onClick={() => workspace.selectInstruction(step.instruction.id)}
+                        onFocus={() => workspace.selectInstruction(step.instruction.id)}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Include ${step.instruction.id} in a block`}
+                          checked={memberIds.every((id) => chosen.includes(id))}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={(event) => toggleChosen(memberIds, event.target.checked)}
+                        />
+                        <span className="step-index">{step.number}</span>
+                        <span className="step-instruction">
+                          {instructionText(step.instruction, step.operations)}
                         </span>
-                      )}
-                      {step.unresolved === true && <span className="error step-flag">Needs review</span>}
-                      {(!step.enabled || section.enabled === false) && (
-                        <span className="muted step-flag">Disabled</span>
-                      )}
+                        <span className="muted step-flag">
+                          {`${step.operations.length} operations`}
+                        </span>
+                        {/* EDIT-01 / FORM-04: a step carries what its operations
+                            say about themselves, so the list shows what blocks a
+                            save without opening every step. */}
+                        {step.operations.some((operation) =>
+                          workspace.errors.has(operation.id),
+                        ) && (
+                          <span
+                            className="error step-flag"
+                            aria-label={`${step.instruction.id} needs attention`}
+                          >
+                            Needs attention
+                          </span>
+                        )}
+                        {step.operations.some((operation) => operation.unresolved === true) && (
+                          <span className="error step-flag">Needs review</span>
+                        )}
+                        <button
+                          type="button"
+                          className="link"
+                          aria-label={
+                            open
+                              ? `Collapse step ${step.number}`
+                              : `Expand step ${step.number}`
+                          }
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpened((current) =>
+                              open
+                                ? current.filter((id) => id !== step.instruction.id)
+                                : [...current, step.instruction.id],
+                            );
+                          }}
+                        >
+                          {open ? "Collapse" : "Expand"}
+                        </button>
+                      </div>
+                      {open &&
+                        step.operations.map((operation, index) =>
+                          operationRow(
+                            step,
+                            operation,
+                            sectionEnabled,
+                            `${step.number}.${index + 1}`,
+                            true,
+                          ),
+                        )}
                     </div>
                   );
                 })
@@ -212,7 +390,7 @@ export function StepList({
       {onExtractBlock !== undefined && chosen.length > 0 && (
         <div className="panel-notice" id="make-block">
           <p>
-            {`${chosen.length} ${chosen.length === 1 ? "step" : "steps"} selected. A block keeps them in one place, and every case that uses it points at this exact revision.`}
+            {`${chosen.length} ${chosen.length === 1 ? "operation" : "operations"} selected. A block keeps them in one place, and every case that uses it points at this exact revision.`}
           </p>
           <div className="field">
             <label htmlFor="block-id">Block ID</label>
@@ -268,8 +446,8 @@ export function StepList({
       {pendingDelete !== null && (
         <div className="panel-notice" role="alert" id="broken-links">
           <p>
-            {`Deleting ${pendingDelete} would break ${workspace.dependents(pendingDelete).length} linked step(s): ${workspace
-              .dependents(pendingDelete)
+            {`Deleting ${pendingDelete} would break ${workspace.stepDependents(pendingDelete).length} linked step(s): ${workspace
+              .stepDependents(pendingDelete)
               .map((step) => step.id)
               .join(", ")}.`}
           </p>
@@ -277,7 +455,7 @@ export function StepList({
             <button
               type="button"
               onClick={() => {
-                workspace.remove(pendingDelete);
+                workspace.removeNumberedStep(pendingDelete);
                 setPendingDelete(null);
               }}
             >
@@ -291,30 +469,42 @@ export function StepList({
       )}
 
       <p className="muted" id="step-list-keys">
-        Arrow keys move between steps. Hold Alt with an arrow key to move the selected step.
+        Arrow keys move between steps and the operations of an open step. Hold Alt with an
+        arrow key to move the selected step, with everything it runs.
       </p>
 
-      {workspace.selected !== undefined && (
+      {selectedStep !== undefined && (
         <div className="actions">
-          <button type="button" className="secondary" onClick={() => workspace.move(workspace.selected!.id, -1)}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => moveSelected(selectedStep, -1)}
+          >
             Move up
           </button>
-          <button type="button" className="secondary" onClick={() => workspace.move(workspace.selected!.id, 1)}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => moveSelected(selectedStep, 1)}
+          >
             Move down
           </button>
-          <button type="button" className="secondary" onClick={() => workspace.duplicate(workspace.selected!.id)}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => workspace.duplicateNumberedStep(selectedStep.instruction.id)}
+          >
             Duplicate step
           </button>
           <button
             type="button"
             className="secondary"
             onClick={() => {
-              const breaking = workspace.dependents(workspace.selected!.id);
-              if (breaking.length > 0) {
-                setPendingDelete(workspace.selected!.id);
+              if (workspace.stepDependents(selectedStep.instruction.id).length > 0) {
+                setPendingDelete(selectedStep.instruction.id);
                 return;
               }
-              workspace.remove(workspace.selected!.id);
+              workspace.removeNumberedStep(selectedStep.instruction.id);
             }}
           >
             Delete step
@@ -324,7 +514,7 @@ export function StepList({
             value=""
             onChange={(event) => {
               if (event.target.value === "") return;
-              workspace.moveToSection(workspace.selected!.id, event.target.value);
+              workspace.moveStepToSection(selectedStep.instruction.id, event.target.value);
             }}
           >
             <option value="">Move to section…</option>
@@ -334,11 +524,39 @@ export function StepList({
               </option>
             ))}
           </select>
+          {workspace.selected !== undefined && selectedStep.operations.length > 1 && (
+            <>
+              <button
+                id="move-operation-up"
+                type="button"
+                className="secondary"
+                onClick={() => workspace.move(workspace.selected!.id, -1)}
+              >
+                Move operation up
+              </button>
+              <button
+                id="move-operation-down"
+                type="button"
+                className="secondary"
+                onClick={() => workspace.move(workspace.selected!.id, 1)}
+              >
+                Move operation down
+              </button>
+              <button
+                id="delete-operation"
+                type="button"
+                className="secondary"
+                onClick={() => workspace.remove(workspace.selected!.id)}
+              >
+                Delete operation
+              </button>
+            </>
+          )}
           <button
             id="record-over"
             type="button"
             className="secondary"
-            disabled={!canRecordOver}
+            disabled={!canRecordOver || workspace.selected === undefined}
             onClick={() => onRecordOver(workspace.selected!.id)}
           >
             Record over this step
@@ -347,7 +565,7 @@ export function StepList({
             id="run-to-here"
             type="button"
             className="secondary"
-            disabled={!canRun}
+            disabled={!canRun || workspace.selected === undefined}
             onClick={() => onRunToHere(workspace.selected!.id)}
           >
             Run to here

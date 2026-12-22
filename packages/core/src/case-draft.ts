@@ -430,32 +430,33 @@ export function groupIntoInstruction(
 }
 
 export function moveInstruction(draft: CaseDraft, instructionId: string, offset: number): CaseDraft {
-  return {
-    ...draft,
-    dirty: true,
-    sections: draft.sections.map((section) => {
-      const instructions = resolveInstructions(section);
-      const from = instructions.findIndex((instruction) => instruction.id === instructionId);
-      if (from === -1) return section;
+  // PROJ-02: a move that cannot happen leaves the case exactly as it was, so it
+  // never reads as an unsaved change.
+  let reordered = false;
+  const sections = draft.sections.map((section) => {
+    const instructions = resolveInstructions(section);
+    const from = instructions.findIndex((instruction) => instruction.id === instructionId);
+    if (from === -1) return section;
 
-      const to = Math.max(0, Math.min(from + offset, instructions.length - 1));
-      if (to === from) return section;
+    const to = Math.max(0, Math.min(from + offset, instructions.length - 1));
+    if (to === from) return section;
+    reordered = true;
 
-      const reordered = [...instructions];
-      const [moved] = reordered.splice(from, 1);
-      if (moved === undefined) return section;
-      reordered.splice(to, 0, moved);
+    const order = [...instructions];
+    const [moved] = order.splice(from, 1);
+    if (moved === undefined) return section;
+    order.splice(to, 0, moved);
 
-      const byId = new Map(section.steps.map((step) => [step.id, step]));
-      const steps = reordered.flatMap((instruction) =>
-        instruction.operationIds.flatMap((id) => {
-          const step = byId.get(id);
-          return step === undefined ? [] : [step];
-        }),
-      );
-      return { ...section, steps, instructions: reordered };
-    }),
-  };
+    const byId = new Map(section.steps.map((step) => [step.id, step]));
+    const steps = order.flatMap((instruction) =>
+      instruction.operationIds.flatMap((id) => {
+        const step = byId.get(id);
+        return step === undefined ? [] : [step];
+      }),
+    );
+    return { ...section, steps, instructions: order };
+  });
+  return reordered ? { ...draft, dirty: true, sections } : draft;
 }
 
 export function duplicateInstruction(
@@ -706,6 +707,116 @@ export function replaceRange(
     insertedIds,
     brokenLinks,
   };
+}
+
+/** PROJ-02: one numbered step — its instruction and the operations it runs. */
+export interface NumberedStep {
+  readonly sectionId: string;
+  readonly number: number;
+  readonly instruction: Instruction;
+  readonly operations: readonly Step[];
+}
+
+/**
+ * PROJ-02 / PROJ-04: the case as the analyst reads it — numbered steps in order,
+ * each carrying the operations it runs. Operations with no explicit instruction
+ * each stand as their own numbered step.
+ */
+export function numberedSteps(draft: CaseDraft): readonly NumberedStep[] {
+  const out: NumberedStep[] = [];
+  let number = 0;
+  for (const section of draft.sections) {
+    const byId = new Map(section.steps.map((step) => [step.id, step]));
+    for (const instruction of resolveInstructions(section)) {
+      number += 1;
+      out.push({
+        sectionId: section.id,
+        number,
+        instruction,
+        operations: instruction.operationIds.flatMap((id) => {
+          const step = byId.get(id);
+          return step === undefined ? [] : [step];
+        }),
+      });
+    }
+  }
+  return out;
+}
+
+export function findNumberedStep(
+  draft: CaseDraft,
+  instructionId: string,
+): NumberedStep | undefined {
+  return numberedSteps(draft).find((entry) => entry.instruction.id === instructionId);
+}
+
+/** The numbered step an operation belongs to. */
+export function instructionOf(draft: CaseDraft, stepId: string): NumberedStep | undefined {
+  return numberedSteps(draft).find((entry) =>
+    entry.instruction.operationIds.includes(stepId),
+  );
+}
+
+/** PROJ-02: deleting a numbered step deletes every operation it runs. */
+export function removeInstruction(draft: CaseDraft, instructionId: string): CaseDraft {
+  const found = findNumberedStep(draft, instructionId);
+  if (found === undefined) return draft;
+  const removing = new Set(found.operations.map((step) => step.id));
+  const remaining = allSteps(draft).filter((step) => !removing.has(step.id));
+
+  return {
+    ...draft,
+    dirty: true,
+    selectedStepId:
+      draft.selectedStepId !== null && removing.has(draft.selectedStepId)
+        ? (remaining[0]?.id ?? null)
+        : draft.selectedStepId,
+    sections: draft.sections.map((section) =>
+      regroup(section, section.steps.filter((step) => !removing.has(step.id))),
+    ),
+  };
+}
+
+/** PROJ-03: a numbered step moves between sections as one unit. */
+export function moveInstructionToSection(
+  draft: CaseDraft,
+  instructionId: string,
+  sectionId: string,
+): CaseDraft {
+  const found = findNumberedStep(draft, instructionId);
+  if (found === undefined || found.sectionId === sectionId) return draft;
+  if (!draft.sections.some((section) => section.id === sectionId)) return draft;
+
+  const moving = new Set(found.operations.map((step) => step.id));
+  return {
+    ...draft,
+    dirty: true,
+    sections: draft.sections.map((section) => {
+      if (section.id === sectionId) {
+        const groups = resolveInstructions(section);
+        return {
+          ...section,
+          steps: [...section.steps, ...found.operations],
+          instructions: [...groups, found.instruction],
+        };
+      }
+      if (section.id !== found.sectionId) return section;
+      return regroup(section, section.steps.filter((step) => !moving.has(step.id)));
+    }),
+  };
+}
+
+/** EDIT-01: what would break if this whole numbered step were deleted. */
+export function instructionDependents(
+  draft: CaseDraft,
+  instructionId: string,
+): readonly Step[] {
+  const found = findNumberedStep(draft, instructionId);
+  if (found === undefined) return [];
+  const removing = new Set(found.operations.map((step) => step.id));
+  return allSteps(draft).filter(
+    (step) => step.after !== undefined && removing.has(step.after) && !removing.has(step.id),
+  );
 }
 
 /** EDIT-01: what would break if this step were deleted. */

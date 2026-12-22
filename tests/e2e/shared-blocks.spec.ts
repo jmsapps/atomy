@@ -54,6 +54,23 @@ async function recordLogin(page: Page, targetUrl: string): Promise<void> {
   await expect(page.getByText("Unsaved changes")).toHaveCount(0);
 }
 
+/**
+ * PROJ-02: the list reads as numbered steps, so a block is made from whole steps.
+ * Ticking a step includes every operation it runs.
+ */
+async function chooseEveryStep(page: Page): Promise<number> {
+  const rows = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+  const ids = await rows.evaluateAll((nodes) =>
+    nodes.map(
+      (node) => node.getAttribute("data-step-id") ?? node.getAttribute("data-instruction-id")!,
+    ),
+  );
+  for (const id of ids) {
+    await page.getByRole("checkbox", { name: `Include ${id} in a block` }).check();
+  }
+  return ids.length;
+}
+
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-blocks-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
@@ -73,13 +90,14 @@ for (const target of TARGETS) {
 
       // --- the recorded sign-in becomes one named block -----------------------
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      const recorded = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-step-id")!),
-      );
-      expect(recorded.length).toBeGreaterThan(2);
-      for (const id of recorded) {
-        await page.getByRole("checkbox", { name: `Include ${id} in a block` }).check();
-      }
+      // REC-03: the recording confirmed one numbered step, and it runs several
+      // operations. Opening it shows them.
+      await expect(steps).toHaveCount(1);
+      await page.getByRole("button", { name: "Expand step 1" }).click();
+      expect(await steps.count()).toBeGreaterThan(3);
+      await page.getByRole("button", { name: "Collapse step 1" }).click();
+
+      expect(await chooseEveryStep(page)).toBe(1);
       await page.getByLabel("Block ID").fill("BLK-LOGIN");
       await page.getByLabel("Block name").fill("Sign in");
       await page.getByRole("button", { name: "Make a block" }).click();
@@ -161,12 +179,7 @@ for (const target of TARGETS) {
 
       // --- one block, bound twice in one case --------------------------------
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      const recorded = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-step-id")!),
-      );
-      for (const id of recorded) {
-        await page.getByRole("checkbox", { name: `Include ${id} in a block` }).check();
-      }
+      await chooseEveryStep(page);
       await page.getByLabel("Block ID").fill("BLK-LOGIN");
       await page.getByLabel("Block name").fill("Sign in");
       await page.getByRole("button", { name: "Make a block" }).click();
@@ -191,6 +204,8 @@ for (const target of TARGETS) {
       const workspaceId = store.listWorkspaces()[0]!.id;
       const blockUuid = store.listCases(workspaceId, { kind: "block" })[0]!.uuid;
       const firstRevision = store.readActiveBlock(blockUuid)!.revisionId;
+      // What a detached copy of this revision is made of.
+      const blockOperations = store.readActiveBlock(blockUuid)!.steps.length;
 
       // --- detach the first occurrence of LOGIN-001 --------------------------
       await go(page, "Library");
@@ -199,12 +214,20 @@ for (const target of TARGETS) {
       await expect(page.locator("#block-expanded")).toBeVisible();
       await page.getByRole("button", { name: "Detach this occurrence" }).click();
 
-      // BLK-02: the copy is independent steps; the other occurrence is untouched.
-      await expect(steps).toHaveCount(recorded.length + 1);
-      const afterDetach = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.querySelector(".step-kind")!.textContent),
+      // BLK-02: the copy is independent operations in the step the reference stood
+      // in; the other occurrence is untouched.
+      await expect(steps).toHaveCount(2);
+      await page.getByRole("button", { name: "Expand step 1" }).click();
+      const detachedRows = await steps.evaluateAll((nodes) =>
+        nodes
+          .filter((node) => node.classList.contains("operation-row"))
+          .map((node) => node.querySelector(".step-kind")!.textContent),
       );
-      expect(afterDetach.filter((kind) => kind === "Block")).toHaveLength(1);
+      expect(detachedRows).toHaveLength(blockOperations);
+      expect(detachedRows).not.toContain("Block");
+      await page.getByRole("button", { name: "Collapse step 1" }).click();
+      // The second step is still the shared block, exactly as it was.
+      await expect(steps.nth(1)).toContainText("Block");
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await expect(page.getByText("Unsaved changes")).toHaveCount(0);
 
@@ -260,7 +283,7 @@ for (const target of TARGETS) {
       const copies = detached.sections
         .flatMap((section) => section.steps)
         .filter((step) => step.detachedFrom !== undefined);
-      expect(copies).toHaveLength(recorded.length);
+      expect(copies).toHaveLength(blockOperations);
       // The copy stayed where it was: the block's new step is not in it.
       expect(copies.some((step) => step.id === "confirm-landing")).toBe(false);
     });
@@ -271,12 +294,7 @@ for (const target of TARGETS) {
       await recordLogin(page, target.url);
 
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      const recorded = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-step-id")!),
-      );
-      for (const id of recorded) {
-        await page.getByRole("checkbox", { name: `Include ${id} in a block` }).check();
-      }
+      await chooseEveryStep(page);
       await page.getByLabel("Block ID").fill("BLK-LOGIN");
       await page.getByLabel("Block name").fill("Sign in");
       await page.getByRole("button", { name: "Make a block" }).click();
@@ -320,12 +338,7 @@ for (const target of TARGETS) {
       await recordLogin(page, target.url);
 
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      const recorded = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-step-id")!),
-      );
-      for (const id of recorded) {
-        await page.getByRole("checkbox", { name: `Include ${id} in a block` }).check();
-      }
+      await chooseEveryStep(page);
       await page.getByLabel("Block ID").fill("BLK-LOGIN");
       await page.getByLabel("Block name").fill("Sign in");
       await page.getByRole("button", { name: "Make a block" }).click();
@@ -393,12 +406,7 @@ for (const target of TARGETS) {
       await recordLogin(page, target.url);
 
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      const recorded = await steps.evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-step-id")!),
-      );
-      for (const id of recorded) {
-        await page.getByRole("checkbox", { name: `Include ${id} in a block` }).check();
-      }
+      await chooseEveryStep(page);
       await page.getByLabel("Block ID").fill("BLK-LOGIN");
       await page.getByLabel("Block name").fill("Sign in");
       await page.getByRole("button", { name: "Make a block" }).click();
@@ -651,5 +659,58 @@ test.describe("inserting a block into a live recording (ST-9.1, MVP-26)", () => 
     // Nothing ran, so the recording is exactly as it was.
     expect(editor.recorder.pendingOperations).toBe(0);
     expect(editor.recorder.mode).toBe("recording");
+  });
+});
+
+test.describe("Save as Block from the editor (ST-10.2, PROJ-05)", () => {
+  test("stages a block built in the editor, drops it on undo and publishes it once", async ({
+    page,
+  }) => {
+    await page.goto(editor.url);
+
+    // A first ordinary step, so the case still exists once the block step is undone.
+    await page.locator("#add-after").click();
+    await page.locator("#builder-add-action").click();
+    await page.locator("#builder-save-step").click();
+    await page.getByRole("dialog", { name: "Save Step" }).waitFor();
+    await page.locator("#step-instruction").fill("Open the customer list.");
+    await page.locator("#confirm-save-step").click();
+
+    await page.locator("#add-after").click();
+    await page.locator("#builder-add-action").click();
+    await page.locator("#builder-add-check").click();
+    await page.locator("#builder-save-step").click();
+    await page.getByRole("dialog", { name: "Save Step" }).waitFor();
+    await page.locator("#step-instruction").fill("Open the customer form.");
+    await page.locator("#save-as-block").check();
+    await page.locator("#block-name").fill("Open the form");
+    await page.locator("#confirm-save-step").click();
+
+    // PROJ-05: the second step is now one reference, and the definition is staged.
+    const rows = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText("Block");
+    await expect(page.locator("#publish-count")).toContainText("1 case and 1 new block");
+
+    // Undoing takes the staged definition with it: nothing is published for a step
+    // that is no longer there.
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.locator("#publish-count")).not.toContainText("new block");
+    await page.getByRole("button", { name: "Redo" }).click();
+    await expect(page.locator("#publish-count")).toContainText("1 case and 1 new block");
+
+    await page.locator("#publish-title").fill("Open and check the form");
+    await page.locator("#publish-tcid").fill("M4-001");
+    await page.locator("#publish-recording").click();
+
+    await expect.poll(() => store.listCases(editor.workspaceId, {}).length).toBe(1);
+    const blocks = store.listCases(editor.workspaceId, { kind: "block" });
+    expect(blocks.map((row) => row.name)).toEqual(["Open the form"]);
+    expect(store.readActiveBlock(blocks[0]!.uuid)?.steps).toHaveLength(2);
+    // The published case keeps the reference and the step it was built from.
+    const saved = store.readActive(store.listCases(editor.workspaceId, {})[0]!.uuid)!;
+    const steps = saved.sections.flatMap((section) => section.steps);
+    expect(steps.filter((step) => step.kind === "block")).toHaveLength(1);
   });
 });

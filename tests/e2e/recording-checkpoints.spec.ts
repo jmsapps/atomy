@@ -149,7 +149,13 @@ test.describe("recovering after losing the editor (ST-8.2, REC-05)", () => {
 
     // REC-05: recovery opens the review. Nothing ran and no target was opened.
     await expect(page.locator("[data-step-id]")).toHaveCount(1);
-    await expect(page.locator("[data-step-id]").first()).toContainText("Email");
+    // PROJ-02: one numbered step, reading as the instruction that was confirmed,
+    // and the fill it recovered is the operation inside it.
+    await expect(page.locator("[data-step-id]").first()).toContainText(
+      "Enter the administrator email.",
+    );
+    await page.locator("[data-step-id]").first().click();
+    await expect(page.locator("#step-operations")).toContainText("Email");
     expect(editor.controller.page).toBeNull();
     expect(editor.recorder.mode).toBe("idle");
   });

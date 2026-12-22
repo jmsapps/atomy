@@ -4,6 +4,15 @@ import {
   createDraft,
   dependentSteps,
   dropProvisionalStart,
+  duplicateInstruction,
+  groupIntoInstruction,
+  stageBlock,
+  instructionDependents,
+  moveInstruction,
+  moveInstructionToSection,
+  numberedSteps,
+  removeInstruction,
+  updateInstruction,
   moveSection,
   moveStepToSection,
   removeSection,
@@ -18,12 +27,15 @@ import {
   selfStarting,
   updateStep,
   type CaseDraft,
+  type InstructionChange,
   type NewStep,
+  type NumberedStep,
   type RecordedDraft,
   type Step,
 } from "@atomy/core";
 import {
   EMPTY_RUN,
+  type BlockDefinition,
   type BlockSummary,
   type DatasetBinding,
   type RunResult,
@@ -40,6 +52,38 @@ export interface Workspace {
   readonly run: RunResult;
   readonly errors: ReadonlyMap<string, readonly { field: string; message: string }[]>;
   readonly selected: Step | undefined;
+  /** PROJ-02: the numbered steps the analyst reads, each with its operations. */
+  readonly steps: readonly NumberedStep[];
+  /** PROJ-02: the numbered step under edit, which may hold several operations. */
+  readonly selectedInstructionId: string | null;
+  readonly selectedStep: NumberedStep | undefined;
+  selectInstruction(instructionId: string | null): void;
+  updateInstruction(instructionId: string, change: InstructionChange): void;
+  moveStep(instructionId: string, offset: number): void;
+  duplicateNumberedStep(instructionId: string): void;
+  removeNumberedStep(instructionId: string): void;
+  moveStepToSection(instructionId: string, sectionId: string): void;
+  stepDependents(instructionId: string): readonly Step[];
+  /**
+   * PROJ-02: assemble one numbered step in the editor and put it at an explicit
+   * position. Nothing runs: the operations are written, not executed.
+   */
+  insertNumberedStep(
+    operations: readonly NewStep[],
+    placement: {
+      sectionId: string;
+      index?: number;
+      text?: string;
+      expectedResult?: string;
+      /** PROJ-05: stage these operations as a block and leave one reference. */
+      block?: { uuid: string; id: string; name: string };
+    },
+  ): {
+    draft: CaseDraft;
+    instructionId: string | null;
+    operationIds: readonly string[];
+    block: BlockDefinition | null;
+  };
   setTitle(title: string): void;
   /** LIB-05: the workbook requirement this case proves. */
   setReqId(reqId: string): void;
@@ -95,7 +139,10 @@ export function useWorkspace(): Workspace {
   const [mode, setModeState] = useState<RecordingMode>("idle");
   const [run, setRun] = useState<RunResult>(EMPTY_RUN);
 
+  const [selectedInstruction, setSelectedInstruction] = useState<string | null>(null);
+
   const errors = useMemo(() => draftErrors(draft), [draft]);
+  const steps = useMemo(() => numberedSteps(draft), [draft]);
   const selected = useMemo(
     () => draft.sections.flatMap((section) => section.steps).find((step) => step.id === draft.selectedStepId),
     [draft],
@@ -115,16 +162,126 @@ export function useWorkspace(): Workspace {
     });
   }, []);
 
+  // PROJ-02: an operation is always read inside the numbered step that owns it, so
+  // selecting either one settles both.
+  const owner =
+    draft.selectedStepId === null
+      ? undefined
+      : steps.find((entry) => entry.instruction.operationIds.includes(draft.selectedStepId!));
+  const selectedInstructionId =
+    owner?.instruction.id ??
+    (steps.some((entry) => entry.instruction.id === selectedInstruction)
+      ? selectedInstruction
+      : null);
+  const selectedStep = steps.find((entry) => entry.instruction.id === selectedInstructionId);
+
   return {
     draft,
     mode,
     run,
     errors,
     selected,
+    steps,
+    selectedInstructionId,
+    selectedStep,
+    selectInstruction: (instructionId) => {
+      setSelectedInstruction(instructionId);
+      setDraft((current) => selectStep(current, null));
+    },
+    updateInstruction: (instructionId, instructionChange) =>
+      change((current) => updateInstruction(current, instructionId, instructionChange)),
+    moveStep: (instructionId, offset) => {
+      setSelectedInstruction(instructionId);
+      change((current) => moveInstruction(current, instructionId, offset));
+    },
+    duplicateNumberedStep: (instructionId) =>
+      change((current) => {
+        const copy = duplicateInstruction(current, instructionId);
+        if (copy.instructionId !== null) setSelectedInstruction(copy.instructionId);
+        return copy.draft;
+      }),
+    removeNumberedStep: (instructionId) => {
+      setSelectedInstruction(null);
+      change((current) => removeInstruction(current, instructionId));
+    },
+    moveStepToSection: (instructionId, sectionId) => {
+      setSelectedInstruction(instructionId);
+      change((current) => moveInstructionToSection(current, instructionId, sectionId));
+    },
+    stepDependents: (instructionId) => instructionDependents(draft, instructionId),
+    insertNumberedStep: (operations, placement) => {
+      let next = draft;
+      const operationIds: string[] = [];
+      for (const [offset, operation] of operations.entries()) {
+        const inserted = insertStep(
+          next,
+          placement.sectionId,
+          operation,
+          placement.index === undefined ? undefined : placement.index + offset,
+        );
+        next = inserted.draft;
+        operationIds.push(inserted.stepId);
+      }
+      const grouped = groupIntoInstruction(next, placement.sectionId, operationIds, {
+        ...(placement.text === undefined ? {} : { text: placement.text }),
+        ...(placement.expectedResult === undefined
+          ? {}
+          : { expectedResult: placement.expectedResult }),
+      });
+
+      let result: CaseDraft = { ...grouped.draft, selectedStepId: operationIds[0] ?? null };
+      let staged: BlockDefinition | null = null;
+
+      if (placement.block !== undefined) {
+        // PROJ-05: the operations become the block and one reference stands where
+        // they were. Nothing is published until the case is saved.
+        const section = result.sections.find((entry) => entry.id === placement.sectionId);
+        const block = stageBlock(section?.steps ?? [], operationIds, {
+          ...placement.block,
+          revisionId: "staged",
+        });
+        staged = block.block;
+        const chosen = new Set(operationIds);
+        const at = (section?.steps ?? []).findIndex((step) => chosen.has(step.id));
+        result = {
+          ...result,
+          selectedStepId: block.reference.id,
+          sections: result.sections.map((entry) =>
+            entry.id !== placement.sectionId
+              ? entry
+              : {
+                  ...entry,
+                  steps: [
+                    ...entry.steps.slice(0, at).filter((step) => !chosen.has(step.id)),
+                    block.reference,
+                    ...entry.steps.slice(at).filter((step) => !chosen.has(step.id)),
+                  ],
+                  instructions: (entry.instructions ?? []).map((instruction) =>
+                    instruction.id === grouped.instructionId
+                      ? { ...instruction, operationIds: [block.reference.id] }
+                      : instruction,
+                  ),
+                },
+          ),
+        };
+      }
+
+      change(() => result);
+      if (grouped.instructionId !== null) setSelectedInstruction(grouped.instructionId);
+      return {
+        draft: result,
+        instructionId: grouped.instructionId,
+        operationIds: staged === null ? operationIds : [result.selectedStepId!],
+        block: staged,
+      };
+    },
     setTitle: (title) => change((current) => ({ ...current, title, dirty: true })),
     setReqId: (reqId) => change((current) => ({ ...current, reqId, dirty: true })),
     // Selection is not an edit, so it never enters the history.
-    select: (stepId) => setDraft((current) => selectStep(current, stepId)),
+    select: (stepId) => {
+      if (stepId !== null) setSelectedInstruction(null);
+      setDraft((current) => selectStep(current, stepId));
+    },
     add: (step, index) =>
       change((current) =>
         insertStep(current, current.sections.at(-1)?.id ?? "steps", step, index).draft,

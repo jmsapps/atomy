@@ -100,6 +100,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .status-recording { color: #b4252d; font-weight: 700; }
 
 .workspace-columns { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
+.step-side { display: flex; flex-direction: column; gap: 16px; }
+.step-group { display: contents; }
+.operation-row { padding-left: 24px; }
 @media (max-width: 1100px) {
   .workspace-columns { grid-template-columns: 1fr; }
   .editor-main { grid-template-columns: 140px 1fr; }

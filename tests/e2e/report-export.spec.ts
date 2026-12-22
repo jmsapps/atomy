@@ -183,7 +183,12 @@ for (const target of TARGETS) {
       await stopRecording(page, "Record the customer journey.");
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
+      // PROJ-02: the recording confirmed one numbered step, so the fill under
+      // review is an operation inside it.
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+      const journey = steps.filter({ hasText: "Record the customer journey." }).first();
+      await journey.click();
+      await journey.getByRole("button", { name: /^Expand step/ }).click();
       await steps.filter({ hasText: "Search customers" }).first().click();
       const confirm = page.getByRole("button", { name: "Keep this value as test data" });
       if (await confirm.isVisible()) await confirm.click();

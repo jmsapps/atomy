@@ -35,6 +35,18 @@ test.afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/**
+ * PROJ-02: the list flags the numbered step that needs review. Opening it selects
+ * the operation that carries the unreviewed value.
+ */
+async function openForReview(page: Page): Promise<void> {
+  const rows = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+  await rows.filter({ hasText: "Needs review" }).first().click();
+  const expand = page.getByRole("button", { name: /^Expand step/ });
+  if ((await expand.count()) > 0) await expand.first().click();
+  await rows.filter({ hasText: "Needs review" }).last().click();
+}
+
 for (const target of TARGETS) {
   test.describe(`${target.name} reviewing captured data (ST-8.3, AT-22)`, () => {
     async function recordATypedValue(page: Page): Promise<Page> {
@@ -77,7 +89,7 @@ for (const target of TARGETS) {
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
       await expect(steps.filter({ hasText: "Needs review" })).toHaveCount(1);
 
-      await steps.filter({ hasText: "Needs review" }).click();
+      await openForReview(page);
       await expect(page.locator("#unresolved-value")).toBeVisible();
 
       // Saving is refused while the marker stands.
@@ -100,7 +112,7 @@ for (const target of TARGETS) {
       await recordATypedValue(page);
 
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      await steps.filter({ hasText: "Needs review" }).click();
+      await openForReview(page);
       await page.getByRole("button", { name: "Use session username" }).click();
 
       await expect(page.locator("#unresolved-value")).toHaveCount(0);
@@ -144,7 +156,7 @@ for (const target of TARGETS) {
       await recordATypedValue(page);
 
       const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      await steps.filter({ hasText: "Needs review" }).click();
+      await openForReview(page);
       await page.getByRole("button", { name: "Discard value" }).click();
 
       await page.getByRole("button", { name: "Save", exact: true }).click();

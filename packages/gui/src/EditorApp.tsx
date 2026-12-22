@@ -32,6 +32,8 @@ import {
   freezePlan,
   newUuid,
   removeStep,
+  slugify,
+  stageBlock,
 } from "@atomy/core";
 import { connect, type Connection, type ConnectionState } from "./connection.js";
 import { useWorkspace, type RecordingMode } from "./workspace/useWorkspace.js";
@@ -45,6 +47,8 @@ import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
 import { BrowserPanel } from "./workspace/BrowserPanel.js";
 import { SaveStepDialog, type PendingStepReview } from "./workspace/SaveStepDialog.js";
+import { StepProperties } from "./workspace/StepProperties.js";
+import { StepBuilder } from "./workspace/StepBuilder.js";
 import { RecoveryPanel } from "./workspace/RecoveryPanel.js";
 import { PublishPanel } from "./workspace/PublishPanel.js";
 import {
@@ -500,6 +504,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   }, []);
 
   const connected = connection === "open";
+
+  // PROJ-05: a staged block only exists because a step references it. If that step
+  // is undone or deleted, the definition goes with it rather than being published.
+  const liveStagedBlocks = stagedBlocks.filter((block) =>
+    workspace.draft.sections.some((section) =>
+      section.steps.some((step) => step.blockRef?.uuid === block.uuid),
+    ),
+  );
 
   const selectedOccurrence =
     workspace.selected?.kind === "block"
@@ -1243,7 +1255,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
               {openCaseUuid === null && (
               <PublishPanel
                 draft={workspace.draft}
-                blocks={stagedBlocks}
+                blocks={liveStagedBlocks}
                 groups={groups}
                 kind={recordingKind}
                 busy={busy}
@@ -1264,7 +1276,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                         { ...workspace.draft, title: details.name },
                         { uuid: workspace.draft.uuid, id: details.tcid, revisionId: newUuid() },
                       ),
-                      blocks: stagedBlocks,
+                      blocks: liveStagedBlocks,
                     });
                     if (published?.ok === false) {
                       setPublishing(false);
@@ -1542,7 +1554,41 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     });
                   }}
                 />
-                <PropertiesPanel
+                <div className="step-side">
+                  {/* PROJ-02: Insert step in the editor. Record before and Record
+                      after belong to the browser and are offered while recording. */}
+                  {mode !== "recording" && mode !== "paused" && (
+                    <StepBuilder
+                      workspace={workspace}
+                      blocks={blocks}
+                      kind={recordingKind}
+                      busy={busy}
+                      stageBlocks={openCaseUuid === null}
+                      newBlockIdentity={(name) => ({
+                        uuid: newUuid(),
+                        id: slugify(name),
+                        name,
+                      })}
+                      onStaged={(block) => setStagedBlocks((current) => [...current, block])}
+                      onExtract={(name, operationIds, next) => {
+                        // PROJ-05: the same Save as Block the recorder offers. In an
+                        // open case it publishes the block and leaves one reference.
+                        void send({
+                          type: "extract-block",
+                          blockId: slugify(name),
+                          name,
+                          stepIds: operationIds,
+                          definition: draftToDefinition(next, {
+                            uuid: next.uuid,
+                            id: openTcid ?? next.uuid,
+                            revisionId: activeRevisionId ?? newUuid(),
+                          }),
+                        });
+                      }}
+                    />
+                  )}
+                  <StepProperties workspace={workspace} />
+                  <PropertiesPanel
                 blocks={blocks}
                 expansion={
                   expansion !== null && expansion.occurrenceId === selectedOccurrence
@@ -1582,7 +1628,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   onRecapture={(checkpoint) =>
                     void send({ type: "recapture-checkpoint", checkpoint })
                   }
-                />
+                  />
+                </div>
               </div>
 
               {rangePreview !== null && (
