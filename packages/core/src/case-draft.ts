@@ -72,6 +72,12 @@ export interface Step {
   readonly unresolved?: boolean;
   /** REC-02: the proposed locator matched more than one element when recorded. */
   readonly ambiguous?: boolean;
+  /**
+   * NAV-01: an opening navigation suggested by where recording began. It stands
+   * until the case's real start is known — a self-starting block inserted first
+   * supplies its own, and this one gives way.
+   */
+  readonly provisional?: boolean;
   /** A containing region that disambiguates the target. */
   readonly scope?: StepTarget;
   /** SHOT-02: the saved framing settings for a screenshot step. */
@@ -146,6 +152,38 @@ export function createDraft(title = "Untitled case"): CaseDraft {
     sections: [section],
     selectedStepId: null,
     dirty: false,
+  };
+}
+
+/**
+ * NAV-01: a self-starting block supplies the case's opening navigation, so the
+ * suggestion made when recording began gives way to it. Only a provisional step
+ * is ever dropped, and only while it is still the case's first operation.
+ */
+/** NAV-01: a sequence that opens its own absolute page starts itself. */
+export function selfStarting(steps: readonly Step[]): boolean {
+  const first = steps.find((step) => step.enabled !== false);
+  if (first === undefined || first.kind !== "action" || first.action !== "goto") return false;
+  return /^https?:\/\//i.test((first.value ?? "").trim());
+}
+
+export function dropProvisionalStart(draft: CaseDraft): CaseDraft {
+  const first = draft.sections.flatMap((section) => section.steps)[0];
+  if (first === undefined || first.provisional !== true) return draft;
+  return {
+    ...draft,
+    sections: draft.sections.map((section) => ({
+      ...section,
+      steps: section.steps.filter((step) => step.id !== first.id),
+      ...(section.instructions === undefined
+        ? {}
+        : {
+            instructions: section.instructions.map((instruction) => ({
+              ...instruction,
+              operationIds: instruction.operationIds.filter((id) => id !== first.id),
+            })).filter((instruction) => instruction.operationIds.length > 0),
+          }),
+    })),
   };
 }
 
@@ -827,7 +865,9 @@ export function draftToDefinition(draft: CaseDraft, identity: DefinitionIdentity
     sections: draft.sections.map((section) => ({
       id: section.id,
       name: section.name,
-      steps: section.steps,
+      // NAV-01: by the time a case is published its start is settled, so the
+      // suggestion marker does not travel with it.
+      steps: section.steps.map(({ provisional: _provisional, ...step }) => step),
       instructions: resolveInstructions(section),
     })),
   };

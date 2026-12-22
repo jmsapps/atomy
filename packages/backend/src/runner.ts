@@ -10,7 +10,7 @@ import {
   type RunPlan,
 } from "@atomy/core";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { BrowserService } from "./browser-service.js";
 import { restoreAndCapture } from "./framing-runtime.js";
 import {
   executeAction,
@@ -56,6 +56,7 @@ export interface RunRecord {
   /** REPORT-01: the row, profile and block pins this run was frozen against. */
   readonly datasetRowId: string | null;
   readonly profile: string | null;
+  readonly browser: string | null;
   readonly blockPins: readonly string[];
   readonly steps: readonly RunStepRecord[];
 }
@@ -63,6 +64,7 @@ export interface RunRecord {
 export interface RunOptions {
   readonly credentials?: CredentialPair;
   readonly headless?: boolean;
+  readonly browsers?: BrowserService;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly startedAt?: string;
@@ -103,11 +105,13 @@ function aliasesFor(credentials: CredentialPair | undefined): readonly string[] 
 function provenance(plan: RunPlan): {
   datasetRowId: string | null;
   profile: string | null;
+  browser: string | null;
   blockPins: readonly string[];
 } {
   return {
     datasetRowId: plan.datasetRowId,
     profile: plan.environmentLabel,
+    browser: null,
     blockPins: [
       ...new Set(
         plan.steps
@@ -275,13 +279,15 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   const timeoutMs = options.timeoutMs ?? 10_000;
   const began = Date.now();
   const steps: RunStepRecord[] = [];
+  let blocked: string | null = null;
 
-  const headless = options.headless ?? true;
-  const browser = await chromium.launch(
-    headless ? { headless } : { headless, channel: "chrome" },
-  );
+  const browsers =
+    options.browsers ??
+    new BrowserService({ settings: { replay: options.headless === false ? "headed" : "headless" } });
+  const { browser, plan: launch } = await browsers.launch("run");
+  const renderingProfile = browsers.profileFor(launch);
   try {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ viewport: launch.viewport });
     const page = await context.newPage();
     const execution: ExecutionContext = {
       page,
@@ -291,6 +297,19 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     };
 
     let stopped: string | null = null;
+
+    // NAV-01: a run that lands outside the origins it was frozen against stops at
+    // once and names where it went. Credentials and capture never follow it there.
+    const unexpectedOrigin = (): string | null => {
+      if (plan.approvedOrigins.length === 0) return null;
+      let origin: string;
+      try {
+        origin = new URL(page.url()).origin;
+      } catch {
+        return null;
+      }
+      return plan.approvedOrigins.includes(origin) ? null : origin;
+    };
 
     for (const [index, planned] of plan.steps.entries()) {
       if (stopped !== null) {
@@ -421,6 +440,14 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
       }
 
       options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+
+      if (stopped === null) {
+        const strayed = unexpectedOrigin();
+        if (strayed !== null) {
+          blocked = `the run reached ${strayed}, which is not an approved origin for this case`;
+          stopped = blocked;
+        }
+      }
     }
 
     await settle(page, Math.min(timeoutMs, 2000));
@@ -431,7 +458,10 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
 
   const redact = redactor(options.credentials);
   const sanitized = steps.map((step) => redactStep(step, redact));
-  const { outcome, reason } = classifyRun(plan, sanitized);
+  const { outcome, reason } =
+    blocked === null
+      ? classifyRun(plan, sanitized)
+      : { outcome: "blocked" as RunOutcome, reason: blocked };
   return {
     ...provenance(plan),
     runId: newUuid(),
@@ -444,6 +474,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     startedAt,
     durationMs: Date.now() - began,
     outcome,
+    browser: renderingProfile,
     reason: reason === null ? null : redact(reason),
     steps: sanitized,
   };

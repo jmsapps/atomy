@@ -1,4 +1,10 @@
-import { EditorServer, RecorderSession, TargetController, WorkspaceStore } from "@atomy/backend";
+import {
+  BrowserService,
+  EditorServer,
+  RecorderSession,
+  TargetController,
+  WorkspaceStore,
+} from "@atomy/backend";
 import { resolve } from "node:path";
 
 export interface RunningEditor {
@@ -10,6 +16,7 @@ export interface RunningEditor {
   readonly store: WorkspaceStore;
   readonly workspaceId: string;
   readonly server: EditorServer;
+  readonly browsers: BrowserService;
   stop(): Promise<void>;
 }
 
@@ -18,6 +25,8 @@ export interface StartEditorOptions {
   readonly port?: number;
   /** Supply a persistent store to survive an editor restart in a test. */
   readonly store?: WorkspaceStore;
+  /** BROWSER-01: supply a configured service to exercise selection and availability. */
+  readonly browsers?: BrowserService;
 }
 
 const GUI_ROOT = resolve(process.cwd(), "packages/gui/dist");
@@ -27,12 +36,16 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
   const recorder = new RecorderSession();
   const store = options.store ?? new WorkspaceStore(":memory:");
   const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Practice");
-  const controller = new TargetController({ headless: true, navigationTimeoutMs: 5000, recorder });
+  const browsers =
+    options.browsers ??
+    new BrowserService({ settings: { authoring: "headless", replay: "headless" } });
+  const controller = new TargetController({ navigationTimeoutMs: 5000, recorder, browsers });
   const server = new EditorServer({
     guiRoot: GUI_ROOT,
     controller,
     recorder,
     store,
+    browsers,
     workspaceId: workspace.id,
     runHeadless: true,
     ...(options.port === undefined ? {} : { port: options.port }),
@@ -48,6 +61,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     store,
     workspaceId: workspace.id,
     server,
+    browsers,
     async stop() {
       await server.stop();
     },

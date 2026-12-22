@@ -165,7 +165,7 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
   await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
   await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
   await page.getByRole("button", { name: "Use these credentials" }).click();
-  await page.getByRole("button", { name: "Open target" }).click();
+  await page.getByRole("button", { name: "Open browser" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Run", exact: true }).click();

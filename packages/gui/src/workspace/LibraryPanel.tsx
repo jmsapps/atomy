@@ -1,5 +1,11 @@
-import type { LibraryCaseRow, RevisionSummary, RunSummaryMessage } from "@atomy/core";
-import { useRef, useState, type ReactNode } from "react";
+import type {
+  LibraryCaseRow,
+  LibraryGroupRow,
+  ProjectRow,
+  RevisionSummary,
+  RunSummaryMessage,
+} from "@atomy/core";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export interface ImportPreviewMessage {
   readonly sheets: readonly { name: string; rowCount: number; included: boolean; reason: string | null }[];
@@ -20,12 +26,26 @@ export interface LibraryPanelProps {
   /** REPORT-02: ask the library for the runs matching these filters. */
   onFindRuns?(filter: { outcome: string; from: string; scope: "case" | "active" }): void;
   onSearch(query: string, includeArchived: boolean): void;
-  onCreate(tcid: string, name: string): void;
+  /** PROJ-02: answers false when the ID is refused, so the input survives. */
+  onCreate(tcid: string, name: string): void | Promise<boolean>;
   onOpen(caseUuid: string): void;
   onArchive(caseUuid: string, archived: boolean): void;
   onDuplicate(caseUuid: string, tcid: string): void;
   onRestore(revisionId: string): void;
   onOpenRun(runId: string): void;
+  /** PROJ-01: the projects in this workspace, and which one is open. */
+  readonly projects: readonly ProjectRow[];
+  /** PROJ-03: the open project's groups, Ungrouped excluded. */
+  readonly groups: readonly LibraryGroupRow[];
+  readonly ungrouped: number;
+  readonly projectError: string;
+  onCreateProject(name: string): void;
+  onSwitchProject(projectId: string): void;
+  /** NAV-01: the optional project URL offered on the start page. */
+  onSetProjectUrl(url: string): void;
+  onCreateGroup(name: string): void;
+  onMoveCase(caseUuid: string, groupId: string | null): void;
+  onRemoveGroup(groupId: string, destinationGroupId: string | null): void;
   readonly importPreview: ImportPreviewMessage | null;
   readonly importError: string;
   onUploadWorkbook(file: File): void;
@@ -42,6 +62,16 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
   const fileInput = useRef<HTMLInputElement>(null);
   const [tcid, setTcid] = useState("");
   const [name, setName] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [projectUrl, setProjectUrl] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [destination, setDestination] = useState("");
+  const current = props.projects.find((project) => project.current) ?? null;
+  const savedProjectUrl = current?.startUrl ?? "";
+  useEffect(() => {
+    setProjectUrl(savedProjectUrl);
+  }, [savedProjectUrl]);
 
   const search = (nextQuery: string, nextArchived: boolean): void => {
     setQuery(nextQuery);
@@ -272,6 +302,160 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
         )}
       </section>
 
+      <section className="panel" role="region" aria-labelledby="project-heading">
+        <div className="panel-head">
+          <h2 id="project-heading">Project</h2>
+        </div>
+        <div className="field">
+          <label htmlFor="project-select">Current project</label>
+          <select
+            id="project-select"
+            value={current?.id ?? ""}
+            disabled={props.busy}
+            onChange={(event) => props.onSwitchProject(event.target.value)}
+          >
+            {props.projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        {props.projectError !== "" && <p role="alert">{props.projectError}</p>}
+        <div className="field">
+          <label htmlFor="project-url">Project URL</label>
+          <input
+            id="project-url"
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="optional"
+            value={projectUrl}
+            onChange={(event) => setProjectUrl(event.target.value)}
+          />
+        </div>
+        <div className="actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={props.busy || projectUrl.trim() === savedProjectUrl}
+            onClick={() => props.onSetProjectUrl(projectUrl.trim())}
+          >
+            Save project URL
+          </button>
+        </div>
+        <p className="muted" id="project-url-note">
+          Offered on the start page. It never overrides a saved test destination.
+        </p>
+        <div className="field">
+          <label htmlFor="new-project">New project</label>
+          <input
+            id="new-project"
+            type="text"
+            value={projectName}
+            onChange={(event) => setProjectName(event.target.value)}
+          />
+        </div>
+        <div className="actions">
+          <button
+            type="button"
+            disabled={props.busy || projectName.trim() === ""}
+            onClick={() => {
+              props.onCreateProject(projectName.trim());
+              setProjectName("");
+            }}
+          >
+            Create project
+          </button>
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="groups-heading">
+        <div className="panel-head">
+          <h2 id="groups-heading">Groups</h2>
+        </div>
+        <ul className="group-list">
+          <li>Ungrouped · {props.ungrouped}</li>
+          {props.groups.map((group) => (
+            <li key={group.id}>
+              <span>
+                {group.name} · {group.cases}
+              </span>
+              <button
+                type="button"
+                disabled={props.busy}
+                aria-label={`Remove group ${group.name}`}
+                onClick={() => {
+                  setRemoving(group.id);
+                  setDestination("");
+                }}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+        {removing !== null && (
+          <div className="field" role="group" aria-label="Remove group">
+            {/* PROJ-03: say how many cases move, and where, before removing. */}
+            <p>
+              {props.groups.find((group) => group.id === removing)?.cases ?? 0} case(s) will move.
+            </p>
+            <label htmlFor="group-destination">Move them to</label>
+            <select
+              id="group-destination"
+              value={destination}
+              onChange={(event) => setDestination(event.target.value)}
+            >
+              <option value="">Ungrouped</option>
+              {props.groups
+                .filter((group) => group.id !== removing)
+                .map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name}
+                  </option>
+                ))}
+            </select>
+            <div className="actions">
+              <button
+                type="button"
+                disabled={props.busy}
+                onClick={() => {
+                  props.onRemoveGroup(removing, destination === "" ? null : destination);
+                  setRemoving(null);
+                }}
+              >
+                Remove group
+              </button>
+              <button type="button" onClick={() => setRemoving(null)}>
+                Keep group
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="field">
+          <label htmlFor="new-group">New group</label>
+          <input
+            id="new-group"
+            type="text"
+            value={groupName}
+            onChange={(event) => setGroupName(event.target.value)}
+          />
+        </div>
+        <div className="actions">
+          <button
+            type="button"
+            disabled={props.busy || groupName.trim() === ""}
+            onClick={() => {
+              props.onCreateGroup(groupName.trim());
+              setGroupName("");
+            }}
+          >
+            Create group
+          </button>
+        </div>
+      </section>
+
       <section className="panel" aria-labelledby="new-case-heading">
         <div className="panel-head">
           <h2 id="new-case-heading">New case</h2>
@@ -289,9 +473,14 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
             type="button"
             disabled={props.busy || tcid === ""}
             onClick={() => {
-              props.onCreate(tcid, name === "" ? tcid : name);
-              setTcid("");
-              setName("");
+              void Promise.resolve(props.onCreate(tcid, name === "" ? tcid : name)).then(
+                (created) => {
+                  // A refused ID keeps what the analyst typed, so one edit fixes it.
+                  if (created === false) return;
+                  setTcid("");
+                  setName("");
+                },
+              );
             }}
           >
             Create case

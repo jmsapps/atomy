@@ -1,3 +1,11 @@
+import {
+  BROWSER_CHANNELS,
+  type BrowserChannel,
+  type BrowserInstallation,
+  type BrowserSettings,
+  type Viewport,
+} from "./browsers.js";
+
 /** GUI-07: typed commands, acknowledgements and status events over one authenticated channel. */
 
 export const PROTOCOL_VERSION = 1;
@@ -11,6 +19,33 @@ export interface OpenTargetCommand {
 
 export interface CloseTargetCommand {
   readonly type: "close-target";
+}
+
+export type RecordingKind = "case" | "block";
+
+export interface SetRecordingKindCommand {
+  readonly type: "set-recording-kind";
+  readonly kind: RecordingKind;
+}
+
+export interface OpenStartPageCommand {
+  readonly type: "open-start-page";
+}
+
+export interface RefreshBrowsersCommand {
+  readonly type: "refresh-browsers";
+}
+
+export interface SelectBrowserCommand {
+  readonly type: "select-browser";
+  readonly channel: BrowserChannel;
+  readonly viewport: Viewport;
+  readonly replay: "headed" | "headless";
+}
+
+export interface SetProjectUrlCommand {
+  readonly type: "set-project-url";
+  readonly url: string;
 }
 
 export interface PingCommand {
@@ -208,6 +243,11 @@ export interface FillFieldsCommand {
 export type CommandBody =
   | OpenTargetCommand
   | CloseTargetCommand
+  | OpenStartPageCommand
+  | SetRecordingKindCommand
+  | RefreshBrowsersCommand
+  | SelectBrowserCommand
+  | SetProjectUrlCommand
   | PingCommand
   | SetCredentialsCommand
   | ClearCredentialsCommand
@@ -236,7 +276,15 @@ export type CommandBody =
   | CaptureCheckpointCommand
   | RecaptureCheckpointCommand
   | CommitImportCommand
-  | ExportReportCommand;
+  | ExportReportCommand
+  | ProjectCommand
+  | CreateProjectCommand
+  | SwitchProjectCommand
+  | RenameProjectCommand
+  | CreateGroupCommand
+  | RenameGroupCommand
+  | MoveCaseCommand
+  | RemoveGroupCommand;
 
 export interface Command {
   readonly id: string;
@@ -274,11 +322,18 @@ export interface RecorderStep {
   readonly value?: string;
   /** FORM-04: this captured value still needs review. */
   readonly unresolved?: boolean;
+  /** NAV-01: the opening navigation suggested by where recording began. */
+  readonly provisional?: boolean;
+  /** SHOT-01: which checkpoint this screenshot step carries, in stream order. */
+  readonly checkpointId?: string;
+  readonly caption?: string;
 }
 
 export interface RecorderEventMessage {
   readonly type: "recorder";
   readonly mode: "idle" | "recording" | "paused" | "stopped";
+  readonly kind: RecordingKind;
+  readonly kindLocked: boolean;
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
@@ -394,9 +449,83 @@ export interface LibraryCaseRow {
   readonly lastRun: RunSummaryMessage | null;
 }
 
+export interface LibraryGroupRow {
+  readonly id: string;
+  readonly name: string;
+  readonly cases: number;
+}
+
 export interface LibraryEvent {
   readonly type: "library";
   readonly cases: readonly LibraryCaseRow[];
+  /** PROJ-03: the project's flat ordered groups, Ungrouped excluded. */
+  readonly groups?: readonly LibraryGroupRow[];
+  readonly ungrouped?: number;
+}
+
+export interface ProjectRow {
+  readonly id: string;
+  readonly name: string;
+  readonly current: boolean;
+  readonly startUrl: string | null;
+}
+
+export interface BrowsersEvent {
+  readonly type: "browsers";
+  readonly installations: readonly BrowserInstallation[];
+  readonly settings: BrowserSettings;
+  readonly platform: string;
+  readonly problem: { readonly reason: string; readonly remedy: string } | null;
+}
+
+export interface ProjectsEvent {
+  readonly type: "projects";
+  readonly projects: readonly ProjectRow[];
+}
+
+/** PROJ-01: create, open, rename and switch, all inside one workspace file. */
+export interface ProjectCommand {
+  readonly type: "list-projects";
+}
+
+export interface CreateProjectCommand {
+  readonly type: "create-project";
+  readonly name: string;
+}
+
+export interface SwitchProjectCommand {
+  readonly type: "switch-project";
+  readonly projectId: string;
+}
+
+export interface RenameProjectCommand {
+  readonly type: "rename-project";
+  readonly projectId: string;
+  readonly name: string;
+}
+
+/** PROJ-03: group lifecycle and membership. */
+export interface CreateGroupCommand {
+  readonly type: "create-group";
+  readonly name: string;
+}
+
+export interface RenameGroupCommand {
+  readonly type: "rename-group";
+  readonly groupId: string;
+  readonly name: string;
+}
+
+export interface MoveCaseCommand {
+  readonly type: "move-case";
+  readonly caseUuid: string;
+  readonly groupId: string | null;
+}
+
+export interface RemoveGroupCommand {
+  readonly type: "remove-group";
+  readonly groupId: string;
+  readonly destinationGroupId: string | null;
 }
 
 export interface BlockInputSummary {
@@ -545,10 +674,15 @@ export type ServerEvent =
   | DatasetsEvent
   | RunsFoundEvent
   | BlockExtractedEvent
-  | ExportFinishedEvent;
+  | ExportFinishedEvent
+  | ProjectsEvent
+  | BrowsersEvent;
 
 const SIMPLE_TYPES = new Set([
+  "list-projects",
   "close-target",
+  "open-start-page",
+  "refresh-browsers",
   "ping",
   "clear-credentials",
   "start-recording",
@@ -578,6 +712,8 @@ export const STRIP_COMMANDS = [
   "take-screenshot",
   "save-step",
   "cancel-recording",
+  "kind-case",
+  "kind-block",
 ] as const;
 
 export type StripCommandType = (typeof STRIP_COMMANDS)[number];
@@ -615,9 +751,83 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type } as RecorderCommand };
   }
 
+  if (type === "set-recording-kind") {
+    const kind = record["kind"];
+    if (kind !== "case" && kind !== "block") return null;
+    return { id, body: { type: "set-recording-kind", kind } };
+  }
+
+  if (type === "set-project-url") {
+    if (typeof record["url"] !== "string") return null;
+    return { id, body: { type: "set-project-url", url: record["url"] } };
+  }
+
+  if (type === "select-browser") {
+    const channel = record["channel"];
+    const viewport = record["viewport"] as Record<string, unknown> | undefined;
+    const replay = record["replay"];
+    if (!(BROWSER_CHANNELS as readonly unknown[]).includes(channel)) return null;
+    if (typeof viewport !== "object" || viewport === null) return null;
+    if (typeof viewport["width"] !== "number" || typeof viewport["height"] !== "number") return null;
+    if (replay !== "headed" && replay !== "headless") return null;
+    return {
+      id,
+      body: {
+        type: "select-browser",
+        channel: channel as BrowserChannel,
+        viewport: { width: viewport["width"], height: viewport["height"] },
+        replay,
+      },
+    };
+  }
+
   if (type === "open-target") {
     if (typeof record["url"] !== "string") return null;
     return { id, body: { type: "open-target", url: record["url"] } };
+  }
+
+  if (type === "create-project" || type === "create-group") {
+    if (typeof record["name"] !== "string") return null;
+    return { id, body: { type, name: record["name"] } as CreateProjectCommand | CreateGroupCommand };
+  }
+
+  if (type === "switch-project") {
+    if (typeof record["projectId"] !== "string") return null;
+    return { id, body: { type: "switch-project", projectId: record["projectId"] } };
+  }
+
+  if (type === "rename-project") {
+    if (typeof record["projectId"] !== "string" || typeof record["name"] !== "string") return null;
+    return {
+      id,
+      body: { type: "rename-project", projectId: record["projectId"], name: record["name"] },
+    };
+  }
+
+  if (type === "rename-group") {
+    if (typeof record["groupId"] !== "string" || typeof record["name"] !== "string") return null;
+    return { id, body: { type: "rename-group", groupId: record["groupId"], name: record["name"] } };
+  }
+
+  if (type === "move-case") {
+    const group = record["groupId"];
+    if (typeof record["caseUuid"] !== "string") return null;
+    if (group !== null && typeof group !== "string") return null;
+    return { id, body: { type: "move-case", caseUuid: record["caseUuid"], groupId: group } };
+  }
+
+  if (type === "remove-group") {
+    const destination = record["destinationGroupId"];
+    if (typeof record["groupId"] !== "string") return null;
+    if (destination !== null && typeof destination !== "string") return null;
+    return {
+      id,
+      body: {
+        type: "remove-group",
+        groupId: record["groupId"],
+        destinationGroupId: destination,
+      },
+    };
   }
 
   if (type === "set-credentials") {

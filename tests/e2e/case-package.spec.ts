@@ -56,7 +56,7 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await page.getByLabel("Username / Email").fill("reviewer@example.test");
       await page.getByLabel("Password", { exact: true }).fill("reviewer-practice-password");
       await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByRole("button", { name: "Open target" }).click();
+      await page.getByRole("button", { name: "Open browser" }).click();
       await expect(page.getByText("Target open", { exact: true })).toBeVisible();
       page.once("dialog", async (dialog) => {
         expect(dialog.message()).toContain(targetUrl);

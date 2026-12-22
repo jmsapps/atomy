@@ -130,7 +130,7 @@ test.describe("editor service security", () => {
   }) => {
     await page.goto(editor.url);
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
     const target = editor.controller.page!;
@@ -187,7 +187,7 @@ test.describe("editor service security", () => {
   }) => {
     await page.goto(editor.url);
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
     const target = editor.controller.page!;
@@ -226,7 +226,7 @@ test.describe("editor service security", () => {
   test("the application under test cannot command the editor or see its token", async ({ page }) => {
     await page.goto(editor.url);
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
     const target = editor.controller.page;

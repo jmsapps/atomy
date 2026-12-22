@@ -3,7 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { DuplicateTcidError, StaleWriteError, WorkspaceStore } from "@atomy/backend";
+import {
+  DuplicateGroupError,
+  DuplicateTcidError,
+  ForeignToProjectError,
+  StaleWriteError,
+  WorkspaceStore,
+} from "@atomy/backend";
 import { newUuid, type BlockDefinition, type CaseDefinition } from "@atomy/core";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
@@ -888,5 +894,243 @@ describe("portable revision history from the first save (ST-1.2)", () => {
     } finally {
       upgraded.close();
     }
+  });
+});
+
+describe("one project's view of the library (ST-4.1)", () => {
+  function twoProjects(): {
+    alice: ReturnType<WorkspaceStore["project"]>;
+    bob: ReturnType<WorkspaceStore["project"]>;
+    aliceCase: string;
+    bobCase: string;
+  } {
+    const second = store.createWorkspace("Bob").id;
+    const alice = store.project(workspace);
+    const bob = store.project(second);
+
+    // PROJ-04: separate projects can each own 0007.
+    const aliceCase = alice.createCase("0007", "Alice's seven");
+    const bobCase = bob.createCase("0007", "Bob's seven");
+    alice.saveSnapshot(aliceCase, definitionFor(aliceCase, "0007", "Alice's seven"), {
+      expectedActiveRevisionId: null,
+    });
+    bob.saveSnapshot(bobCase, definitionFor(bobCase, "0007", "Bob's seven"), {
+      expectedActiveRevisionId: null,
+    });
+    return { alice, bob, aliceCase, bobCase };
+  }
+
+  it("lets two projects own the same business ID independently", () => {
+    const { alice, bob, aliceCase, bobCase } = twoProjects();
+
+    expect(aliceCase).not.toBe(bobCase);
+    expect(alice.findByTcid("0007")?.uuid).toBe(aliceCase);
+    expect(bob.findByTcid("0007")?.uuid).toBe(bobCase);
+    expect(alice.readActive(aliceCase)?.name).toBe("Alice's seven");
+    expect(bob.readActive(bobCase)?.name).toBe("Bob's seven");
+    expect(alice.listCases().map((row) => row.uuid)).toEqual([aliceCase]);
+    expect(bob.listCases().map((row) => row.uuid)).toEqual([bobCase]);
+  });
+
+  it("reads nothing of another project through a foreign identity", () => {
+    const { alice, bobCase } = twoProjects();
+
+    expect(alice.owns(bobCase)).toBe(false);
+    expect(alice.getCase(bobCase)).toBeNull();
+    expect(alice.readActive(bobCase)).toBeNull();
+    expect(alice.history(bobCase)).toEqual([]);
+    expect(alice.listRuns(bobCase)).toEqual([]);
+    expect(alice.readDraft(bobCase)).toBeNull();
+  });
+
+  it("refuses to mutate another project through a foreign identity", () => {
+    const { alice, bob, bobCase } = twoProjects();
+    const before = bob.readActive(bobCase)!;
+
+    const attempts = [
+      () => alice.saveSnapshot(bobCase, { ...before, name: "Taken over" }),
+      () => alice.restoreRevision(bobCase, before.revisionId),
+      () => alice.duplicateCase(bobCase, "0008"),
+      () => alice.setArchived(bobCase, true),
+      () => alice.setMetadata(bobCase, { name: "Renamed" }),
+      () => alice.saveDraft(bobCase, "{}", null),
+      () => alice.discardDraft(bobCase),
+    ];
+    for (const attempt of attempts) expect(attempt).toThrow(ForeignToProjectError);
+
+    // Nothing moved in the other project.
+    expect(bob.readActive(bobCase)).toEqual(before);
+    expect(bob.history(bobCase)).toHaveLength(1);
+    expect(bob.getCase(bobCase)?.archived).toBe(false);
+  });
+
+  it("keeps restore ancestry and duplicates inside the project, across a restart", () => {
+    const { alice, aliceCase } = twoProjects();
+    const first = alice.history(aliceCase)[0]!;
+    const second = alice.saveSnapshot(
+      aliceCase,
+      { ...alice.readActive(aliceCase)!, name: "Renamed" },
+      { expectedActiveRevisionId: first.revisionId },
+    );
+    const restored = alice.restoreRevision(aliceCase, first.revisionId);
+    const copy = alice.duplicateCase(aliceCase, "0009", "A copy");
+
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+    const reopened = store.project(workspace);
+
+    expect(restored.parents).toEqual([second.revisionId]);
+    expect(restored.restoredFrom).toBe(first.revisionId);
+    expect(reopened.history(aliceCase)).toHaveLength(3);
+
+    // A duplicate starts its own history and is owned by the same project.
+    expect(reopened.owns(copy)).toBe(true);
+    expect(reopened.history(copy)).toHaveLength(1);
+    expect(reopened.history(copy)[0]?.parents).toEqual([]);
+  });
+
+  it("keeps an archived business ID reserved in its own project only", () => {
+    const { alice, bob, aliceCase } = twoProjects();
+    alice.setArchived(aliceCase, true);
+
+    expect(alice.listCases().map((row) => row.uuid)).toEqual([]);
+    expect(alice.listCases({ includeArchived: true }).map((row) => row.uuid)).toEqual([aliceCase]);
+    expect(() => alice.createCase("0007", "Another seven")).toThrow(DuplicateTcidError);
+
+    // The reservation is this project's; the other keeps its own 0007 untouched.
+    expect(bob.findByTcid("0007")?.name).toBe("Bob's seven");
+    expect(bob.getCase(bob.findByTcid("0007")!.uuid)?.archived).toBe(false);
+  });
+});
+
+describe("flat ordered groups inside a project (ST-4.2)", () => {
+  it("creates, renames and reorders groups, with Ungrouped always present", () => {
+    const project = store.project(workspace);
+    const accounts = project.createGroup("Accounts");
+    const customers = project.createGroup("Customers");
+
+    expect(project.listGroups().map((group) => group.name)).toEqual(["Accounts", "Customers"]);
+    expect(() => project.createGroup("Accounts")).toThrow(DuplicateGroupError);
+    expect(() => project.createGroup("   ")).toThrow();
+
+    project.renameGroup(accounts, "Account types");
+    expect(project.listGroups().map((group) => group.name)).toEqual([
+      "Account types",
+      "Customers",
+    ]);
+    expect(() => project.renameGroup(customers, "Account types")).toThrow(DuplicateGroupError);
+
+    project.reorderGroups([customers, accounts]);
+    expect(project.listGroups().map((group) => group.name)).toEqual([
+      "Customers",
+      "Account types",
+    ]);
+  });
+
+  it("moves a case between groups without disturbing its revisions or history", () => {
+    const project = store.project(workspace);
+    const accounts = project.createGroup("Accounts");
+    const customers = project.createGroup("Customers");
+
+    const uuid = project.createCase("ACC-001", "Check account types");
+    const first = project.saveSnapshot(uuid, definitionFor(uuid, "ACC-001"), {
+      expectedActiveRevisionId: null,
+    });
+    const second = project.saveSnapshot(
+      uuid,
+      { ...project.readActive(uuid)!, name: "Renamed" },
+      { expectedActiveRevisionId: first.revisionId },
+    );
+
+    expect(project.groupOf(uuid)).toBeNull();
+    expect(project.ungroupedCount()).toBe(1);
+
+    project.moveCase(uuid, accounts);
+    expect(project.groupOf(uuid)).toBe(accounts);
+    expect(project.listGroups().find((group) => group.id === accounts)?.cases).toBe(1);
+    expect(project.ungroupedCount()).toBe(0);
+
+    project.moveCase(uuid, customers);
+    expect(project.groupOf(uuid)).toBe(customers);
+
+    // The move changed membership and nothing else.
+    expect(project.history(uuid).map((row) => row.revisionId)).toEqual([
+      first.revisionId,
+      second.revisionId,
+    ]);
+    expect(project.getCase(uuid)?.activeRevisionId).toBe(second.revisionId);
+    expect(project.readActive(uuid)?.name).toBe("Renamed");
+  });
+
+  it("shows what a removal would move and sends the cases to the chosen destination", () => {
+    const project = store.project(workspace);
+    const accounts = project.createGroup("Accounts");
+    const customers = project.createGroup("Customers");
+
+    const first = project.createCase("ACC-001", "One");
+    const second = project.createCase("ACC-002", "Two");
+    project.moveCase(first, accounts);
+    project.moveCase(second, accounts);
+
+    expect(project.groupRemovalPreview(accounts)).toEqual({ moving: 2 });
+
+    project.removeGroup(accounts, customers);
+    expect(project.listGroups().map((group) => group.name)).toEqual(["Customers"]);
+    expect(project.groupOf(first)).toBe(customers);
+    expect(project.groupOf(second)).toBe(customers);
+  });
+
+  it("defaults a removal to Ungrouped and refuses a destination that is not a group here", () => {
+    const project = store.project(workspace);
+    const other = store.project(store.createWorkspace("Second").id);
+    const accounts = project.createGroup("Accounts");
+    const elsewhere = other.createGroup("Elsewhere");
+
+    const uuid = project.createCase("ACC-001", "One");
+    project.moveCase(uuid, accounts);
+
+    expect(() => project.removeGroup(accounts, elsewhere)).toThrow();
+    expect(() => project.removeGroup(accounts, accounts)).toThrow();
+    expect(project.groupOf(uuid)).toBe(accounts);
+
+    project.removeGroup(accounts);
+    expect(project.groupOf(uuid)).toBeNull();
+    expect(project.ungroupedCount()).toBe(1);
+    expect(project.listGroups()).toEqual([]);
+  });
+
+  it("keeps groups and membership inside their own project", () => {
+    const project = store.project(workspace);
+    const other = store.project(store.createWorkspace("Second").id);
+
+    const mine = project.createGroup("Accounts");
+    other.createGroup("Accounts");
+    const theirs = other.createCase("ACC-001", "Theirs");
+
+    expect(project.listGroups()).toHaveLength(1);
+    expect(other.listGroups()).toHaveLength(1);
+    expect(project.listGroups()[0]?.id).not.toBe(other.listGroups()[0]?.id);
+
+    expect(() => project.moveCase(theirs, mine)).toThrow(ForeignToProjectError);
+    expect(other.groupOf(theirs)).toBeNull();
+  });
+
+  it("survives a restart and reads a pre-groups workspace as Ungrouped", () => {
+    const project = store.project(workspace);
+    const accounts = project.createGroup("Accounts");
+    const uuid = project.createCase("ACC-001", "One");
+    project.moveCase(uuid, accounts);
+
+    const file = join(root, "workspace.sqlite");
+    store.close();
+    store = new WorkspaceStore(file);
+    const reopened = store.project(workspace);
+
+    expect(reopened.listGroups().map((group) => group.name)).toEqual(["Accounts"]);
+    expect(reopened.groupOf(uuid)).toBe(accounts);
+
+    const fresh = reopened.createCase("ACC-002", "Two");
+    expect(reopened.groupOf(fresh)).toBeNull();
   });
 });

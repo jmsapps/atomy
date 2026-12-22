@@ -5,9 +5,11 @@ import {
   newUuid,
   parseStripCommand,
   reduceEvents,
+  type RecordedBoundary,
   type AdmissionState,
   type EventSource,
   type RecorderEvent,
+  type RecordingKind,
   type ReducedStep,
   type RejectionReason,
 } from "@atomy/core";
@@ -75,9 +77,17 @@ export interface FillMapping {
  * Credentials live here, in memory, and are applied only through Playwright on a
  * confirmed origin. They are never sent through the page binding (FORM-03).
  */
+/** NAV-01: how long after a navigation its redirects are still the same action. */
+const REDIRECT_WINDOW_MS = 1000;
+
 export class RecorderSession {
   readonly sessionId = newUuid();
   #mode: RecorderMode = "idle";
+  #kind: RecordingKind = "case";
+  readonly #now: () => number;
+  #causeAvailable = false;
+  #navigatedAt: number | null = null;
+  #chainKind: "caused" | "deliberate" = "caused";
   #events: RecorderEvent[] = [];
   #admission: AdmissionState;
   #approvedOrigins: readonly string[] = [];
@@ -91,12 +101,16 @@ export class RecorderSession {
   #recorded = false;
   #credentials: CredentialPair | null = null;
   #sawInitialNavigation = false;
+  /** REC-03: the confirmed step boundaries, in order, over this recording. */
+  #boundaries: RecordedBoundary[] = [];
+  #confirmedThrough = 0;
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
   /** SHOT-01: previews stay local and never enter a definition. */
   readonly #previews = new Map<string, string>();
   #artifactsRoot = join(process.cwd(), "artifacts", "previews");
 
-  constructor() {
+  constructor(options: { now?: () => number } = {}) {
+    this.#now = options.now ?? Date.now;
     this.#admission = createAdmissionState(this.sessionId, []);
   }
 
@@ -121,6 +135,22 @@ export class RecorderSession {
 
   get mode(): RecorderMode {
     return this.#mode;
+  }
+
+  /** REC-01: what this recording becomes. Locked from Record until save or discard. */
+  get kind(): RecordingKind {
+    return this.#kind;
+  }
+
+  get kindLocked(): boolean {
+    return this.#mode !== "idle";
+  }
+
+  setKind(kind: RecordingKind): boolean {
+    if (this.kindLocked) return false;
+    this.#kind = kind;
+    this.#publish();
+    return true;
   }
 
   get hasCredentials(): boolean {
@@ -163,6 +193,10 @@ export class RecorderSession {
     const resumeTo = this.#mode;
     // SHOT-01: a recapture refreshes the same checkpoint and keeps its ID.
     const id = options.preserve?.id ?? options.checkpointId ?? `shot-${this.#previews.size + 1}`;
+    // REC-03: the checkpoint's position is reserved when the analyst asks for it.
+    // Capture is asynchronous, so anything the page does while it runs must land
+    // after this screenshot, not before it.
+    const reserved = this.#mode === "recording" ? ++this.#ordinal : null;
     const path = join(this.#artifactsRoot, `${id}.png`);
 
     const echoes = [this.#credentials?.username ?? "", this.#credentials?.password ?? ""].filter(
@@ -206,17 +240,20 @@ export class RecorderSession {
       };
       this.#previews.set(id, result.path);
 
-      if (this.#mode === "recording") {
-        this.#ordinal += 1;
+      if (reserved !== null) {
         this.#events.push({
           sessionId: this.sessionId,
           documentId: `shot:${id}`,
           frameUrl: page.url(),
-          sequence: this.#ordinal,
+          sequence: reserved,
           type: "screenshot",
           checkpoint,
         });
       }
+      await page
+        .mainFrame()
+        .evaluate((caption) => window.__atomyCaptureFeedback?.(caption), checkpoint.caption)
+        .catch(() => undefined);
       this.#publish();
       return checkpoint;
     } finally {
@@ -224,6 +261,7 @@ export class RecorderSession {
       this.#mode = resumeTo;
       await this.#applyMode(page).catch(() => undefined);
     }
+
   }
 
   configure(approvedOrigins: readonly string[], startPath: string): void {
@@ -246,12 +284,18 @@ export class RecorderSession {
     if (this.#mode === "stopped" || this.#mode === "idle") {
       this.#events = [];
       this.#acknowledged = 0;
+      this.#boundaries = [];
+      this.#confirmedThrough = 0;
+      this.#ordinal = 0;
       if (this.#recorded) this.#startPath = undefined;
       this.#recorded = true;
     }
     this.#mode = "recording";
     this.#pauseReason = null;
     this.#gapFlagged = false;
+    this.#causeAvailable = false;
+    this.#navigatedAt = null;
+    this.#chainKind = "caused";
     await this.#install(page);
     await this.#applyMode(page);
     this.#publish();
@@ -366,6 +410,38 @@ export class RecorderSession {
    * can attest. Anything that binds a value or publishes an edit stays on the
    * manager's authenticated channel and is not reachable from here.
    */
+  /**
+   * REC-03: Save Step collects every operation since the last confirmed boundary
+   * into one numbered instruction and keeps the recording going on the same page.
+   * Nothing is published here: the boundary travels with the draft to final Save.
+   */
+  saveStep(details: { text?: string; expectedResult?: string } = {}): RecordedBoundary | null {
+    if (this.#mode !== "recording") return null;
+    const from = this.#confirmedThrough + 1;
+    const to = this.#ordinal;
+    if (to < from) return null;
+
+    const boundary: RecordedBoundary = {
+      from,
+      to,
+      ...(details.text === undefined ? {} : { text: details.text }),
+      ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
+    };
+    this.#boundaries.push(boundary);
+    this.#confirmedThrough = to;
+    this.#publish();
+    return boundary;
+  }
+
+  /** REC-03: operations captured since the last confirmed boundary. */
+  get pendingOperations(): number {
+    return Math.max(0, this.#ordinal - this.#confirmedThrough);
+  }
+
+  get boundaries(): readonly RecordedBoundary[] {
+    return [...this.#boundaries];
+  }
+
   async handleStripCommand(raw: unknown, source: EventSource, page: Page): Promise<boolean> {
     if (!source.current || !source.mainFrame) return false;
     const origin = (() => {
@@ -384,8 +460,9 @@ export class RecorderSession {
       case "start-recording":
         await this.start(page);
         return true;
-      case "stop-recording":
       case "save-step":
+        return this.saveStep() !== null;
+      case "stop-recording":
         await this.finish(page);
         return true;
       case "pause-recording":
@@ -400,6 +477,10 @@ export class RecorderSession {
       case "cancel-recording":
         await this.cancel(page);
         return true;
+      case "kind-case":
+        return this.setKind("case");
+      case "kind-block":
+        return this.setKind("block");
     }
   }
 
@@ -421,22 +502,36 @@ export class RecorderSession {
     this.#ordinal += 1;
     this.#events.push({ ...result.event, sequence: this.#ordinal });
     this.#acknowledged = result.event.sequence;
+    // NAV-01: this gesture is what any navigation that follows it is caused by.
+    this.#causeAvailable = true;
+    this.#navigatedAt = null;
     this.#publish();
   }
 
   /**
    * Navigation is observed by the controller, not reported by the page.
    *
-   * The first navigation opened the recording; every later observed navigation is
-   * the result of a recorded gesture. Neither becomes a step. A URL the analyst
-   * enters deliberately comes through `noteDeliberateNavigation` instead, because
-   * the target window has no address bar of its own.
+   * NAV-01: a click or submission and the redirects it causes are one action, so
+   * they are not operations of their own. A navigation with no gesture behind it
+   * was entered deliberately, and that is a step the case has to carry.
    */
   noteNavigation(url: string, documentId: string): void {
-    const kind = this.#sawInitialNavigation ? "caused" : "initial";
+    const kind = this.#sawInitialNavigation ? this.#navigationKind() : "initial";
     this.#sawInitialNavigation = true;
+    this.#navigatedAt = this.#now();
     forgetDocument(this.#admission, documentId);
     this.#pushNavigation(url, documentId, kind);
+  }
+
+  #navigationKind(): "caused" | "deliberate" {
+    const since = this.#navigatedAt;
+    // Redirects arrive immediately after the navigation they continue, and belong
+    // to the same gesture as the one that started the chain.
+    if (since !== null && this.#now() - since <= REDIRECT_WINDOW_MS) return this.#chainKind;
+    const kind = this.#causeAvailable ? "caused" : "deliberate";
+    this.#causeAvailable = false;
+    this.#chainKind = kind;
+    return kind;
   }
 
   noteDeliberateNavigation(url: string, documentId: string): void {
@@ -744,6 +839,20 @@ declare global {
     __atomyCommand?: (payload: unknown) => Promise<boolean>;
     __atomyMountChrome?: (visible?: boolean) => boolean;
     __atomyChromeVisible?: (visible: boolean) => boolean;
+    __atomyCaptureFeedback?: (caption: string) => boolean;
+    __atomyCaptureStatus?: () => string | null;
+    __atomySetPickModifier?: (modifier: string) => string;
+    __atomyConfirmCheck?: () => boolean;
+    __atomyCancelMenu?: () => boolean;
+    __atomyMenuState?: () => {
+      open: boolean;
+      head: string;
+      target: { role?: string; name?: string; matchCount: number } | null;
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+    } | null;
     __atomyChromeState?: () => {
       mounted: boolean;
       hosts: number;

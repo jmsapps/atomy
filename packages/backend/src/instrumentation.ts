@@ -231,6 +231,7 @@ const SOURCE = String.raw`
     const strip = chromeRoot.querySelector(".strip");
     if (!strip) return;
     strip.style.cssText = DOCK_STYLE[dock] || DOCK_STYLE.top;
+    const status = strip.querySelector("[data-atomy-status]");
     while (strip.firstChild) strip.removeChild(strip.firstChild);
 
     const selector = document.createElement("select");
@@ -246,6 +247,7 @@ const SOURCE = String.raw`
     selector.disabled = mode !== "idle";
     selector.addEventListener("change", () => {
       kind = selector.value;
+      send(kind === "Block" ? "kind-block" : "kind-case");
     });
     strip.appendChild(selector);
 
@@ -274,6 +276,8 @@ const SOURCE = String.raw`
       focusChrome();
     });
     strip.appendChild(toggle);
+
+    if (status) strip.appendChild(status);
 
     if (expanded) {
       const more = document.createElement("div");
@@ -335,6 +339,194 @@ const SOURCE = String.raw`
     chromeRoot = null;
   };
 
+  // ---------------------------------------------------------------- element menu
+  // REC-02: Ctrl+hover outlines the candidate and names it; Ctrl+click opens the
+  // menu for that target without activating it. The modifier is configurable for
+  // platforms that reserve Ctrl.
+  let pickModifier = "ctrlKey";
+  let menuHost = null;
+  let menuRoot = null;
+  let menuTarget = null;
+  let picked = null;
+
+  const modifierHeld = (event) => !!event[pickModifier];
+
+  const labelFor = (description) => {
+    if (!description) return "";
+    const role = description.role || description.tag;
+    const name = description.name || description.label || "";
+    const head = name ? role + ' · "' + name + '"' : role;
+    return head + "  " + description.matchCount + " match" + (description.matchCount === 1 ? "" : "es");
+  };
+
+  let hint = null;
+
+  const showHint = (element, description) => {
+    if (!hint || !hint.isConnected) {
+      hint = document.createElement("div");
+      hint.setAttribute("data-atomy-ui", "");
+      hint.style.cssText =
+        "position:fixed;z-index:2147483647;pointer-events:none;font:12px/1.4 system-ui,sans-serif;" +
+        "background:#111827;color:#f9fafb;padding:2px 6px;border-radius:4px;max-width:60vw;" +
+        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      document.documentElement.appendChild(hint);
+    }
+    const box = element.getBoundingClientRect();
+    hint.textContent = labelFor(description);
+    hint.style.display = "block";
+    hint.style.left = Math.max(0, box.left) + "px";
+    hint.style.top = Math.max(0, box.top - 22) + "px";
+  };
+
+  const hideHint = () => {
+    if (hint && hint.isConnected) hint.style.display = "none";
+  };
+
+  const closeMenu = () => {
+    if (menuHost && menuHost.isConnected) menuHost.remove();
+    menuHost = null;
+    menuRoot = null;
+    menuTarget = null;
+  };
+
+  const MENU_STYLES =
+    ":host{all:initial;}" +
+    ".menu{position:fixed;z-index:2147483647;background:#111827;color:#f9fafb;padding:8px;" +
+    "border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,0.35);font:13px/1.4 system-ui,sans-serif;" +
+    "display:flex;flex-direction:column;gap:6px;min-width:220px;max-width:280px;}" +
+    ".head{font-weight:600;}" +
+    "select,input,button{font:inherit;background:#1f2937;color:#f9fafb;border:1px solid #374151;" +
+    "border-radius:4px;padding:3px 6px;}" +
+    "button{cursor:pointer;}" +
+    "button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #60a5fa;" +
+    "outline-offset:1px;}" +
+    ".row{display:flex;gap:6px;justify-content:flex-end;}";
+
+  // REC-02: the panel opens beside the element and flips when it is close to an
+  // edge, so its confirmation stays on screen and the page never scrolls.
+  const placeMenu = (menu, box) => {
+    const width = 280;
+    const height = 150;
+    const margin = 8;
+    const room = window.innerWidth - box.right;
+    const left = room < width + margin ? Math.max(margin, box.left - width - margin) : box.right + margin;
+    const below = window.innerHeight - box.bottom;
+    const top = below < height + margin ? Math.max(margin, box.top - height - margin) : box.bottom + margin;
+    menu.style.left = Math.min(left, Math.max(margin, window.innerWidth - width - margin)) + "px";
+    menu.style.top = Math.min(top, Math.max(margin, window.innerHeight - height - margin)) + "px";
+  };
+
+  const openMenu = (element, description) => {
+    closeMenu();
+    if (!description) return;
+    menuTarget = element;
+    picked = description;
+
+    const host = document.createElement("div");
+    host.setAttribute("data-atomy-ui", "");
+    const root = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = MENU_STYLES;
+    const menu = document.createElement("div");
+    menu.className = "menu";
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", "Element actions");
+
+    const head = document.createElement("div");
+    head.className = "head";
+    head.textContent = labelFor(description);
+    menu.appendChild(head);
+
+    const property = document.createElement("select");
+    property.setAttribute("aria-label", "Check property");
+    for (const option of ["visibility", "text", "state"]) {
+      const entry = document.createElement("option");
+      entry.value = option;
+      entry.textContent = option;
+      property.appendChild(entry);
+    }
+    menu.appendChild(property);
+
+    const operator = document.createElement("select");
+    operator.setAttribute("aria-label", "Check operator");
+    const OPERATORS = {
+      visibility: ["visible", "hidden"],
+      text: ["equals", "contains"],
+      state: ["enabled", "disabled", "checked", "unchecked"],
+    };
+    const fillOperators = () => {
+      while (operator.firstChild) operator.removeChild(operator.firstChild);
+      for (const option of OPERATORS[property.value] || []) {
+        const entry = document.createElement("option");
+        entry.value = option;
+        entry.textContent = option;
+        operator.appendChild(entry);
+      }
+      expected.style.display = property.value === "text" ? "" : "none";
+    };
+    menu.appendChild(operator);
+
+    const expected = document.createElement("input");
+    expected.setAttribute("aria-label", "Expected value");
+    // REC-02: prefill the observed text so a text check is one confirmation away.
+    expected.value = (element.textContent || "").trim().slice(0, 120);
+    menu.appendChild(expected);
+
+    property.addEventListener("change", fillOperators);
+    fillOperators();
+
+    const row = document.createElement("div");
+    row.className = "row";
+
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissMenu();
+    });
+
+    const add = document.createElement("button");
+    add.type = "button";
+    add.textContent = "Add check";
+    add.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const payload = {
+        type: "check",
+        target: description,
+        property: property.value,
+        operator: operator.value,
+      };
+      if (property.value === "text") payload.expected = expected.value;
+      emit(payload);
+      dismissMenu();
+    });
+
+    row.appendChild(cancel);
+    row.appendChild(add);
+    menu.appendChild(row);
+
+    root.appendChild(style);
+    root.appendChild(menu);
+    document.documentElement.appendChild(host);
+    menuHost = host;
+    menuRoot = root;
+    placeMenu(menu, element.getBoundingClientRect());
+    // The confirmation is reachable immediately, by pointer or keyboard.
+    add.focus();
+  };
+
+  // REC-02: Escape dismisses the menu and returns focus to the picked element.
+  const dismissMenu = () => {
+    const element = menuTarget;
+    closeMenu();
+    hideHint();
+    if (element && element.isConnected && typeof element.focus === "function") element.focus();
+    else if (lastApplicationFocus && lastApplicationFocus.isConnected) lastApplicationFocus.focus();
+  };
+
   // ----------------------------------------------------------------- highlight
   const ensureHighlight = () => {
     if (highlight && highlight.isConnected) return highlight;
@@ -377,11 +569,22 @@ const SOURCE = String.raw`
 
   const onPointerMove = (event) => {
     if (insideChrome(event)) return;
-    if (mode !== "inspect") return;
+    // REC-02: Ctrl+hover outlines the candidate during recording; inspect mode
+    // outlines without a modifier, as a deliberate picking session.
+    const outlining = mode === "inspect" || (mode === "record" && modifierHeld(event));
+    if (!outlining) {
+      if (hovered !== null) {
+        clearHighlight();
+        hideHint();
+      }
+      return;
+    }
     const element = event.target;
     if (element === hovered) return;
     hovered = element;
     showHighlight(element);
+    const description = describe(element);
+    if (description) showHint(element, description);
   };
 
   // While paused, interaction is reported as identity only so the editor can flag a
@@ -393,11 +596,15 @@ const SOURCE = String.raw`
   const onClick = (event) => {
     if (insideChrome(event)) return;
     noteGap();
-    if (mode === "inspect") {
+    // REC-02: a modified click picks the target. It never activates the control,
+    // so a picked Sign in cannot submit the form.
+    if (mode === "inspect" || (mode === "record" && modifierHeld(event))) {
       // GUI-05: consume the selection gesture so it cannot activate the control.
       event.preventDefault();
       event.stopImmediatePropagation();
-      emit({ type: "pick", target: describe(event.target) });
+      const description = describe(event.target);
+      emit({ type: "pick", target: description });
+      openMenu(event.target, description);
       return;
     }
     if (mode !== "record") return;
@@ -477,6 +684,23 @@ const SOURCE = String.raw`
       focusChrome();
       return true;
     }
+    // REC-02: the keyboard alternative to Ctrl+click, for platforms that reserve
+    // the gesture. It picks whatever the analyst has focused.
+    if (event.altKey && event.shiftKey && (event.key === "P" || event.key === "p")) {
+      event.preventDefault();
+      const element = insideChrome(event) ? lastApplicationFocus : event.target;
+      const description = describe(element);
+      if (description) {
+        emit({ type: "pick", target: description });
+        openMenu(element, description);
+      }
+      return true;
+    }
+    if (event.key === "Escape" && menuHost !== null) {
+      event.preventDefault();
+      dismissMenu();
+      return true;
+    }
     if (event.key === "Escape" && insideChrome(event)) {
       event.preventDefault();
       if (lastApplicationFocus && lastApplicationFocus.isConnected) lastApplicationFocus.focus();
@@ -504,6 +728,21 @@ const SOURCE = String.raw`
     }
   };
 
+  // REC-02: some platforms reserve the modified click for their own menu — macOS
+  // turns Ctrl+click into a context menu and never fires a click at all. Picking
+  // therefore also listens here, so the documented gesture works everywhere. An
+  // unmodified right-click stays the application's own.
+  const onContextMenu = (event) => {
+    if (insideChrome(event)) return;
+    if (mode !== "record" && mode !== "inspect") return;
+    if (mode === "record" && !modifierHeld(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const description = describe(event.target);
+    emit({ type: "pick", target: description });
+    openMenu(event.target, description);
+  };
+
   // Pasted content is never read, in any mode.
   const onPaste = (event) => {
     if (insideChrome(event)) return;
@@ -519,6 +758,7 @@ const SOURCE = String.raw`
   document.addEventListener("focusout", onFocusOut, true);
   document.addEventListener("focusin", onFocusIn, true);
   document.addEventListener("keydown", onKeyDown, true);
+  document.addEventListener("contextmenu", onContextMenu, true);
   document.addEventListener("paste", onPaste, true);
 
   window.addEventListener("pagehide", clearHighlight);
@@ -548,6 +788,29 @@ const SOURCE = String.raw`
     return visible !== false;
   };
 
+  // SHOT-01: capture feedback appears in place and never steals focus.
+  window.__atomyCaptureFeedback = (caption) => {
+    if (!chromeRoot) return false;
+    const strip = chromeRoot.querySelector(".strip");
+    if (!strip) return false;
+    let status = chromeRoot.querySelector("[data-atomy-status]");
+    if (!status) {
+      status = document.createElement("span");
+      status.setAttribute("data-atomy-status", "");
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      strip.appendChild(status);
+    }
+    status.textContent = "Captured " + String(caption || "the current view");
+    return true;
+  };
+
+  window.__atomyCaptureStatus = () => {
+    if (!chromeRoot) return null;
+    const status = chromeRoot.querySelector("[data-atomy-status]");
+    return status ? status.textContent : null;
+  };
+
   window.__atomyChromeState = () => ({
     mounted: !!(chromeHost && chromeHost.isConnected),
     hosts: document.querySelectorAll("[data-atomy-ui]").length,
@@ -557,6 +820,52 @@ const SOURCE = String.raw`
     reachable: !!(chromeHost && chromeHost.shadowRoot),
   });
 
+  // REC-02: the picking modifier is configurable.
+  window.__atomySetPickModifier = (next) => {
+    pickModifier =
+      next === "altKey" || next === "metaKey" || next === "shiftKey" ? next : "ctrlKey";
+    return pickModifier;
+  };
+
+  window.__atomyMenuState = () => {
+    if (menuRoot === null) return null;
+    const menu = menuRoot.querySelector(".menu");
+    const box = menu ? menu.getBoundingClientRect() : null;
+    return {
+      open: true,
+      head: (menuRoot.querySelector(".head") || {}).textContent || "",
+      target: picked,
+      left: box ? box.left : 0,
+      top: box ? box.top : 0,
+      right: box ? box.right : 0,
+      bottom: box ? box.bottom : 0,
+    };
+  };
+
+  window.__atomyConfirmCheck = () => {
+    if (menuRoot === null) return false;
+    const buttons = menuRoot.querySelectorAll("button");
+    for (const button of buttons) {
+      if (button.textContent === "Add check") {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  };
+
+  window.__atomyCancelMenu = () => {
+    if (menuRoot === null) return false;
+    const buttons = menuRoot.querySelectorAll("button");
+    for (const button of buttons) {
+      if (button.textContent === "Cancel") {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  };
+
   window.__atomyTeardown = () => {
     document.removeEventListener("pointermove", onPointerMove, true);
     document.removeEventListener("click", onClick, true);
@@ -565,11 +874,15 @@ const SOURCE = String.raw`
     document.removeEventListener("focusout", onFocusOut, true);
     document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("keydown", onKeyDown, true);
+    document.removeEventListener("contextmenu", onContextMenu, true);
     document.removeEventListener("paste", onPaste, true);
     clearHighlight();
     if (highlight && highlight.isConnected) highlight.remove();
     highlight = null;
     unmountChrome();
+    closeMenu();
+    if (hint && hint.isConnected) hint.remove();
+    hint = null;
     mode = "idle";
     delete window[MARKER];
   };

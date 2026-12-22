@@ -38,6 +38,39 @@ export interface RunPlan {
   readonly setupStepIds: readonly string[];
   /** EDIT-04: setup actions whose replay repeats something the application did. */
   readonly repeatedSubmissions: readonly { stepId: string; instruction: string }[];
+  /** NAV-01: the origins this run may reach, frozen with everything else. */
+  readonly approvedOrigins: readonly string[];
+}
+
+/**
+ * NAV-01: the origins a plan resolves to — the destination it runs against and
+ * every absolute destination it navigates to on purpose, plus whatever the
+ * project has approved. Anything else reached during execution is unexpected.
+ */
+export function planOrigins(
+  baseUrl: string,
+  steps: readonly PlannedStep[],
+  approved: readonly string[] = [],
+): readonly string[] {
+  const origins = new Set<string>();
+  const add = (value: string): void => {
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") origins.add(parsed.origin);
+    } catch {
+      /* not an absolute destination */
+    }
+  };
+
+  add(baseUrl);
+  for (const value of approved) add(value);
+  for (const planned of steps) {
+    const step = planned.step;
+    if (step.kind === "action" && step.action === "goto" && step.value !== undefined) {
+      add(step.value);
+    }
+  }
+  return [...origins];
 }
 
 const CREDENTIAL_REFERENCE = /\{credential:\s*([^}]+)\}/g;
@@ -80,6 +113,8 @@ export function freezePlan(
     resolveBlock?: BlockResolver;
     /** RUN-01: the row this plan is frozen against. */
     row?: DatasetRow;
+    /** NAV-01: origins this project has approved beyond the ones the case names. */
+    approvedOrigins?: readonly string[];
   },
 ): RunPlan {
   const row = options.row;
@@ -146,7 +181,33 @@ export function freezePlan(
     environmentLabel: options.environmentLabel ?? "Local",
     steps,
     requiredCredentials: credentialsIn(steps.map((planned) => planned.step)),
+    approvedOrigins: planOrigins(options.baseUrl, steps, options.approvedOrigins ?? []),
   };
+}
+
+/**
+ * NAV-01: the destination a saved case carries itself, read before anything is
+ * frozen. A case that opens an absolute page owns where it runs, so it needs no
+ * open browser window to supply one.
+ */
+export function startingOrigin(definition: CaseDefinition): string | null {
+  for (const section of definition.sections) {
+    if (section.enabled === false) continue;
+    for (const step of section.steps) {
+      if (step.enabled === false) continue;
+      if (step.kind !== "action" || step.action !== "goto") continue;
+      const value = (step.value ?? "").trim();
+      if (value === "") continue;
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin;
+      } catch {
+        return null;
+      }
+      return null;
+    }
+  }
+  return null;
 }
 
 export type BlockerKind =
@@ -156,12 +217,88 @@ export type BlockerKind =
   | "invalid-base-url"
   | "invalid-check"
   | "ambiguous-target"
+  | "needs-destination"
   | "no-steps";
 
 export interface RunBlocker {
   readonly kind: BlockerKind;
   readonly detail: string;
   readonly stepId?: string;
+}
+
+/** NAV-01: an operation that needs a page open in front of it. */
+const BROWSER_KINDS = new Set(["action", "assert", "screenshot"]);
+
+/**
+ * NAV-01: once blocks and the chosen row are resolved, the first operation that
+ * needs a browser has to reach an absolute http(s) destination. A new recording
+ * carries its own; §8.2 lets a legacy relative start resolve against the
+ * destination saved for the run. A case that can reach neither is flagged Needs
+ * destination before any browser is launched, and stays editable and documentable.
+ * A manual-only case needs no destination at all.
+ */
+function destinationBlockers(plan: RunPlan): readonly RunBlocker[] {
+  const first = plan.steps.find((planned) => BROWSER_KINDS.has(planned.step.kind));
+  if (first === undefined) return [];
+
+  const step = first.step;
+  const opens = step.kind === "action" && step.action === "goto";
+  if (!opens) {
+    return [
+      {
+        kind: "needs-destination",
+        detail: "Needs destination: this case starts without opening a page",
+        stepId: step.id,
+      },
+    ];
+  }
+
+  const value = (step.value ?? "").trim();
+  if (value === "") {
+    return [
+      { kind: "needs-destination", detail: "Needs destination: no start page", stepId: step.id },
+    ];
+  }
+
+  const relative = value.startsWith("/");
+  if (relative) {
+    // §8.2: a saved destination supplies the origin a legacy relative start needs.
+    // An unusable one is already reported as an invalid destination.
+    return [];
+  }
+
+  if (!/^https?:\/\//i.test(value)) {
+    return [
+      {
+        kind: "needs-destination",
+        detail: `Needs destination: ${value} is not an absolute http(s) destination`,
+        stepId: step.id,
+      },
+    ];
+  }
+
+  try {
+    const parsed = new URL(value);
+    if (parsed.username !== "" || parsed.password !== "") {
+      return [
+        {
+          kind: "needs-destination",
+          detail: "Needs destination: the start page carries embedded credentials",
+          stepId: step.id,
+        },
+      ];
+    }
+  } catch {
+    return [
+      {
+        kind: "needs-destination",
+        detail: `Needs destination: ${value} could not be understood`,
+        stepId: step.id,
+      },
+    ];
+  }
+
+  return [];
 }
 
 /**
@@ -186,6 +323,8 @@ export function preflight(
   if (plan.steps.length === 0) {
     blockers.push({ kind: "no-steps", detail: "the case has no enabled steps to run" });
   }
+
+  blockers.push(...destinationBlockers(plan));
 
   for (const alias of plan.requiredCredentials) {
     if (!available.credentials.includes(alias)) {

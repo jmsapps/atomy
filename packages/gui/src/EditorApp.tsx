@@ -1,6 +1,10 @@
 import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
+  BrowserInstallation,
+  BrowserSettings,
+  LibraryGroupRow,
+  ProjectRow,
   BlockSummary,
   BlockUpgradedEvent,
   BlockUsageEntry,
@@ -27,6 +31,7 @@ import { RecordingPanel } from "./workspace/RecordingPanel.js";
 import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
+import { BrowserPanel } from "./workspace/BrowserPanel.js";
 import { DataPanel } from "./workspace/DataPanel.js";
 
 interface SessionInfo {
@@ -70,6 +75,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [targetState, setTargetState] = useState<TargetState>("closed");
+  const [installations, setInstallations] = useState<readonly BrowserInstallation[]>([]);
+  const [browserSettings, setBrowserSettings] = useState<BrowserSettings | null>(null);
+  const [platform, setPlatform] = useState("");
+  const [browserProblem, setBrowserProblem] = useState<{ reason: string; remedy: string } | null>(null);
   const [openUrl, setOpenUrl] = useState<string | null>(null);
   const [detail, setDetail] = useState("");
   const [error, setError] = useState("");
@@ -79,11 +88,19 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [recorderSteps, setRecorderSteps] = useState<readonly RecorderStep[]>([]);
   const [gapFlagged, setGapFlagged] = useState(false);
   const [pauseReason, setPauseReason] = useState<string | null>(null);
+  const [recordingKind, setRecordingKind] = useState<"case" | "block">("case");
+  const [kindLocked, setKindLocked] = useState(false);
   const [credentialsSet, setCredentialsSet] = useState(false);
   const [candidates, setCandidates] = useState<readonly FieldCandidateMessage[]>([]);
   // GUI-05: inspection is a mode of its own; Record returns from it.
   const [inspecting, setInspecting] = useState(false);
   const [library, setLibrary] = useState<readonly LibraryCaseRow[]>([]);
+  const [projects, setProjects] = useState<readonly ProjectRow[]>([]);
+  const [groups, setGroups] = useState<readonly LibraryGroupRow[]>([]);
+  const [ungrouped, setUngrouped] = useState(0);
+  const [projectError, setProjectError] = useState("");
+  const [capturedCheckpoints, setCapturedCheckpoints] = useState<Record<string, unknown>>({});
+  const recordingRef = useRef(false);
   const [blocks, setBlocks] = useState<readonly BlockSummary[]>([]);
   const [blockUsage, setBlockUsage] = useState<Record<string, readonly BlockUsageEntry[]>>({});
   const [sourceBlockUuid, setSourceBlockUuid] = useState<string | null>(null);
@@ -155,6 +172,19 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       }
       if (event.type === "library") {
         setLibrary(event.cases);
+        setGroups(event.groups ?? []);
+        setUngrouped(event.ungrouped ?? 0);
+        return;
+      }
+      if (event.type === "browsers") {
+        setInstallations(event.installations);
+        setBrowserSettings(event.settings);
+        setPlatform(event.platform);
+        setBrowserProblem(event.problem);
+        return;
+      }
+      if (event.type === "projects") {
+        setProjects(event.projects);
         return;
       }
       if (event.type === "blocks") {
@@ -228,6 +258,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         const checkpoint = event.checkpoint as { id: string; caption: string };
         setPreviewUrls((current) => ({ ...current, [checkpoint.id]: event.previewUrl }));
         if (event.reason === "captured") {
+          // REC-03: while recording, the capture already holds its reserved place
+          // in the operation stream and is inserted with everything else, in order.
+          // Outside a recording it is a standalone checkpoint and goes in directly.
+          setCapturedCheckpoints((current) => ({ ...current, [checkpoint.id]: event.checkpoint }));
+          // The capture enters the draft straight away, so its framing and preview
+          // are reviewable the moment it is taken. While recording it also holds a
+          // reserved place in the operation stream, and Insert rebuilds the step
+          // list from that stream so it can never precede the action that caused it.
           workspace.add({
             kind: "screenshot",
             caption: checkpoint.caption,
@@ -269,9 +307,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         return;
       }
       if (event.type === "recorder") {
+        recordingRef.current = event.mode === "recording";
         setRecorderSteps(event.steps);
         setGapFlagged(event.gapFlagged);
         setPauseReason(event.pauseReason);
+        setRecordingKind(event.kind);
+        setKindLocked(event.kindLocked);
         setCredentialsSet(event.credentialsSet);
         setMode(event.mode === "idle" ? "idle" : event.mode);
       }
@@ -294,7 +335,13 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const openTarget = useCallback(async (): Promise<void> => {
     setBusy(true);
     setError("");
-    const result = await channel.current?.send({ type: "open-target", url: draftUrl });
+    // NAV-01: one activation opens the browser whether or not a destination is
+    // chosen. With nothing entered it lands on the start page.
+    const command =
+      draftUrl.trim() === ""
+        ? ({ type: "open-start-page" } as const)
+        : ({ type: "open-target", url: draftUrl } as const);
+    const result = await channel.current?.send(command);
     if (result !== undefined && !result.ok) setError(result.error ?? "The target could not be opened.");
     setBusy(false);
   }, [draftUrl]);
@@ -384,6 +431,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     }
     if (place !== "library" && place !== "reports") return;
     void send({ type: "list-cases" });
+    void send({ type: "list-projects" });
   }, [connected, place, send]);
   const recordable = connected && targetState === "open";
   const mode = workspace.mode;
@@ -512,6 +560,40 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             ) : place === "library" ? (
               <>
               <LibraryPanel
+                projects={projects}
+                groups={groups}
+                ungrouped={ungrouped}
+                projectError={projectError}
+                onCreateProject={(name) => {
+                  setProjectError("");
+                  void send({ type: "create-project", name }).then(() =>
+                    send({ type: "list-projects" }),
+                  );
+                }}
+                onSwitchProject={(projectId) => {
+                  setProjectError("");
+                  void send({ type: "switch-project", projectId }).then((result) => {
+                    // PROJ-01: a refused switch keeps the project, and the draft,
+                    // exactly as they were.
+                    if (result?.ok === false) setProjectError(result.error ?? "");
+                  });
+                }}
+                onCreateGroup={(name) => {
+                  setProjectError("");
+                  void send({ type: "create-group", name }).then((result) => {
+                    if (result?.ok === false) setProjectError(result.error ?? "");
+                  });
+                }}
+                onMoveCase={(caseUuid, groupId) => void send({ type: "move-case", caseUuid, groupId })}
+                onSetProjectUrl={(url) => {
+                  void (async () => {
+                    const result = await send({ type: "set-project-url", url });
+                    setProjectError(result?.ok === false ? result.error ?? "That URL was refused." : "");
+                  })();
+                }}
+                onRemoveGroup={(groupId, destinationGroupId) =>
+                  void send({ type: "remove-group", groupId, destinationGroupId })
+                }
                 cases={library}
                 openCaseUuid={openCaseUuid}
                 history={history}
@@ -558,7 +640,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 onSearch={(query, includeArchived) =>
                   void send({ type: "list-cases", query, includeArchived })
                 }
-                onCreate={(tcid, name) => void send({ type: "create-case", tcid, name })}
+                onCreate={(tcid, name) =>
+                  send({ type: "create-case", tcid, name }).then((result) => result?.ok !== false)
+                }
                 onOpen={(caseUuid) => {
                   void send({ type: "open-case", caseUuid }).then(() => setPlace("case"));
                 }}
@@ -625,7 +709,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
                 <div className="actions">
                   <button id="open-target" type="button" disabled={busy || !connected} onClick={() => void openTarget()}>
-                    Open target
+                    Open browser
                   </button>
                   <button
                     id="close-target"
@@ -649,6 +733,23 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   </p>
                 )}
               </section>
+
+              <BrowserPanel
+                installations={installations}
+                settings={browserSettings}
+                platform={platform}
+                problem={browserProblem}
+                busy={busy}
+                onRefresh={() => void send({ type: "refresh-browsers" })}
+                onSelect={(chosen) => {
+                  void (async () => {
+                    const result = await send({ type: "select-browser", ...chosen });
+                    if (result !== undefined && !result.ok) {
+                      setError(result.error ?? "That browser could not be selected.");
+                    }
+                  })();
+                }}
+              />
 
               <section className="panel" aria-labelledby="case-heading">
                 <div className="panel-head">
@@ -756,7 +857,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   <button
                     id="run-case"
                     type="button"
-                    disabled={busy || running || openCaseUuid === null || targetState !== "open"}
+                    disabled={busy || running || openCaseUuid === null}
                     onClick={() => {
                       if (openCaseUuid === null) return;
                       setRunSteps([]);
@@ -957,6 +1058,16 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
               <RecordingPanel
                 mode={mode === "disconnected" ? "paused" : mode}
+                kind={recordingKind}
+                kindLocked={kindLocked}
+                onSetKind={(kind) => {
+                  void (async () => {
+                    const result = await send({ type: "set-recording-kind", kind });
+                    if (result !== undefined && !result.ok) {
+                      setError(result.error ?? "That recording kind was refused.");
+                    }
+                  })();
+                }}
                 steps={recorderSteps}
                 replacing={replacingStepId !== null}
                 gapFlagged={gapFlagged}
@@ -981,10 +1092,35 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   });
                 }}
                 onInsert={() => {
+                  // SHOT-01 / REC-03: drop the captures already sitting in the draft
+                  // and lay the whole recording out in the order it happened.
+                  const streamed = new Set(
+                    recorderSteps
+                      .map((step) => step.checkpointId)
+                      .filter((id): id is string => id !== undefined),
+                  );
+                  for (const existing of workspace.draft.sections.flatMap(
+                    (section) => section.steps,
+                  )) {
+                    const id = existing.checkpoint?.id;
+                    if (id !== undefined && streamed.has(id)) workspace.remove(existing.id);
+                  }
+
                   for (const step of recorderSteps) {
-                    // A screenshot step is already in the draft, added when it was
-                    // captured, and a gap is a manual step — neither is an action.
-                    if (step.kind === "screenshot") continue;
+                    // SHOT-01: a captured checkpoint lands where the stream put it,
+                    // so a screenshot can never precede the action that caused it.
+                    if (step.kind === "screenshot") {
+                      const held =
+                        step.checkpointId === undefined
+                          ? undefined
+                          : capturedCheckpoints[step.checkpointId];
+                      workspace.add({
+                        kind: "screenshot",
+                        ...(step.caption === undefined ? {} : { caption: step.caption }),
+                        ...(held === undefined ? {} : { checkpoint: held as never }),
+                      });
+                      continue;
+                    }
                     if (step.kind === "manual") {
                       workspace.add({
                         kind: "manual",
@@ -999,6 +1135,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     };
                     workspace.add({
                       kind: "action",
+                      ...(step.provisional === true ? { provisional: true } : {}),
                       ...(step.action === undefined ? {} : { action: step.action as never }),
                       ...(Object.keys(target).length === 0 ? {} : { target }),
                       ...(step.value === undefined ? {} : { value: step.value }),
@@ -1006,6 +1143,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     });
                   }
                   setRecorderSteps([]);
+                  // REC-01: the recording is now the draft's, so the kind is free again.
+                  void send({ type: "cancel-recording" });
                 }}
                 onDiscard={() => {
                   setRecorderSteps([]);

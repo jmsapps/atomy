@@ -30,15 +30,23 @@ import {
   parseTargetUrl,
   PROTOCOL_VERSION,
   remapPins,
+  startingOrigin,
   swapOccurrence,
   upgradeOccurrences,
   type ServerEvent,
 } from "@atomy/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { TargetController } from "./target-controller.js";
+import { BrowserService } from "./browser-service.js";
+import { startPageHtml } from "./start-page.js";
 import type { RecorderSession } from "./recorder-session.js";
 import type { ScreenshotCheckpoint } from "@atomy/core";
-import { StaleWriteError, type StoredRunSummary, type WorkspaceStore } from "./workspace-store.js";
+import {
+  StaleWriteError,
+  type ProjectView,
+  type StoredRunSummary,
+  type WorkspaceStore,
+} from "./workspace-store.js";
 import { runCase, type RunRecord, type RunStepRecord } from "./runner.js";
 import { freezePlan, type RunRange } from "@atomy/core";
 import { mkdtemp, writeFile } from "node:fs/promises";
@@ -84,6 +92,7 @@ function blockedExpansion(
     reason: `${cause.message} — at ${cause.path}`,
     datasetRowId: null,
     profile: profile.environmentLabel,
+    browser: null,
     blockPins: [],
     steps: [],
   };
@@ -122,6 +131,8 @@ export interface EditorServerOptions {
   readonly workspaceId?: string;
   /** Runs are headed for QA; automated verification sets this. */
   readonly runHeadless?: boolean;
+  /** BROWSER-01: the one configuration service recording, setup and runs share. */
+  readonly browsers?: BrowserService;
   /** Where REPORT-02 folders are written. */
   readonly reportsRoot?: string;
   /** 0 selects a free loopback port (GUI-01). */
@@ -181,9 +192,15 @@ export class EditorServer {
   } | null = null;
   #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   #unsubscribe: (() => void) | null = null;
+  readonly #browsers: BrowserService;
 
   constructor(options: EditorServerOptions) {
     this.#options = options;
+    this.#browsers =
+      options.browsers ??
+      new BrowserService({
+        settings: { replay: options.runHeadless === true ? "headless" : "headed" },
+      });
   }
 
   get address(): EditorAddress | null {
@@ -217,6 +234,7 @@ export class EditorServer {
     http.on("upgrade", (request, socket, head) => this.#upgrade(request, socket, head));
     wss.on("connection", (socket) => this.#connect(socket));
 
+    this.#options.controller.editorOrigin = this.#editorOrigin();
     this.#options.recorder?.onChange(() => this.#publishRecorder());
 
     this.#unsubscribe = this.#options.controller.onChange((snapshot) => {
@@ -283,9 +301,18 @@ export class EditorServer {
           const uuid = requested.searchParams.get("case") ?? "";
           if (!store.listCases(workspaceId).some((item) => item.uuid === uuid)) throw new Error("Case unavailable.");
           const definition = store.readActive(uuid);
-          const origin = this.#options.controller.profile?.baseUrl;
-          if (!definition || origin === undefined) throw new Error("Save a case and open a target before running.");
-          const key = definition.revisionId + " " + origin;
+          const origin =
+            definition === null
+              ? undefined
+              : startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl;
+          if (!definition) throw new Error("Save the case before running it.");
+          if (origin === undefined) {
+            // NAV-01: there is no destination to review yet. The run itself refuses
+            // with Needs destination rather than this prompt.
+            json(200, { required: false, revisionId: definition.revisionId, origin: "", credentialSteps: [] });
+            return;
+          }
+          const key = this.#reviewKey(definition.revisionId, origin);
           if (request.method === "POST") {
             if (requested.searchParams.get("revision") !== definition.revisionId ||
                 requested.searchParams.get("origin") !== origin) {
@@ -436,6 +463,15 @@ export class EditorServer {
       return;
     }
 
+    // NAV-01: the start page Open browser lands on when nothing is chosen yet.
+    if (requested.pathname === "/start") {
+      const project = this.#projectStartUrl();
+      response
+        .writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" })
+        .end(startPageHtml(project));
+      return;
+    }
+
     // SHOT-01: previews are local files served only to the authenticated editor.
     if (requested.pathname.startsWith("/preview/")) {
       if (!this.#authorized(request)) {
@@ -514,6 +550,14 @@ export class EditorServer {
       environmentLabel: snapshot.environmentLabel,
       ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
     });
+    const resolution = this.#browsers.resolve("recording");
+    this.#send(socket, {
+      type: "browsers",
+      installations: this.#browsers.installations,
+      settings: this.#browsers.settings,
+      platform: this.#browsers.platform,
+      problem: resolution.ok ? null : { reason: resolution.reason, remedy: resolution.remedy },
+    });
 
     socket.on("message", (data) => {
       void this.#handle(socket, data.toString());
@@ -547,6 +591,62 @@ export class EditorServer {
       switch (command.body.type) {
         case "ping":
           return ok();
+
+        case "open-start-page": {
+          const project = this.#projectStartUrl();
+          const page = `${this.#editorOrigin()}/start${project === null ? "" : `?project=${encodeURIComponent(project)}`}`;
+          await this.#options.controller.openStartPage(page);
+          return ok();
+        }
+
+        case "refresh-browsers":
+          this.#browsers.refresh();
+          this.#publishBrowsers();
+          return ok();
+
+        case "select-browser": {
+          const chosen = this.#browsers.select({
+            channel: command.body.channel,
+            viewport: command.body.viewport,
+            replay: command.body.replay,
+          });
+          this.#publishBrowsers();
+          if (!chosen.ok) {
+            this.#send(socket, { type: "ack", id: command.id, ok: false, error: chosen.error });
+            return;
+          }
+          return ok();
+        }
+
+        case "set-recording-kind": {
+          if (recorder === undefined) throw new Error("Recording is not available.");
+          if (!recorder.setKind(command.body.kind)) {
+            this.#send(socket, {
+              type: "ack",
+              id: command.id,
+              ok: false,
+              error: "Save or discard this recording before changing what it becomes.",
+            });
+            return;
+          }
+          return ok();
+        }
+
+        case "set-project-url": {
+          const trimmed = command.body.url.trim();
+          if (trimmed !== "") {
+            const parsed = parseTargetUrl(trimmed);
+            if (!parsed.ok) {
+              this.#send(socket, { type: "ack", id: command.id, ok: false, error: parsed.message });
+              return;
+            }
+            this.#store().setWorkspaceStartUrl(this.#workspaceId(), parsed.url);
+          } else {
+            this.#store().setWorkspaceStartUrl(this.#workspaceId(), null);
+          }
+          this.#publishProjects();
+          return ok();
+        }
 
         case "close-target":
           await recorder?.finish(controller.page);
@@ -620,6 +720,60 @@ export class EditorServer {
 
         case "list-cases":
           this.#publishLibrary(command.body);
+          return ok();
+
+        case "list-projects":
+          this.#publishProjects();
+          return ok();
+
+        case "create-project": {
+          this.#store().createWorkspace(command.body.name);
+          this.#publishProjects();
+          return ok();
+        }
+
+        case "rename-project":
+          this.#store().renameWorkspace(command.body.projectId, command.body.name);
+          this.#publishProjects();
+          return ok();
+
+        case "switch-project": {
+          const store = this.#store();
+          const target = command.body.projectId;
+          const wanted = store.listWorkspaces().find((project) => project.id === target);
+          if (wanted === undefined) throw new Error("That project is not in this workspace.");
+
+          // PROJ-01: finish or cancel the recording, and acknowledge that the draft
+          // is stored, before the selection moves. If storage fails the draft stays
+          // open and the project does not change.
+          if (recorder !== undefined && recorder.mode === "recording") {
+            throw new Error("Finish or cancel the recording before switching project.");
+          }
+
+          this.#selectedProject = wanted.id;
+          this.#publishProjects();
+          this.#publishLibrary({});
+          return ok();
+        }
+
+        case "create-group":
+          this.#project().createGroup(command.body.name);
+          this.#publishLibrary({});
+          return ok();
+
+        case "rename-group":
+          this.#project().renameGroup(command.body.groupId, command.body.name);
+          this.#publishLibrary({});
+          return ok();
+
+        case "move-case":
+          this.#project().moveCase(command.body.caseUuid, command.body.groupId);
+          this.#publishLibrary({});
+          return ok();
+
+        case "remove-group":
+          this.#project().removeGroup(command.body.groupId, command.body.destinationGroupId);
+          this.#publishLibrary({});
           return ok();
 
         case "list-blocks":
@@ -1019,10 +1173,15 @@ export class EditorServer {
     const definition = store.readActive(caseUuid);
     if (definition === null) throw new Error("Save the case before running it.");
 
+    // RUN-01 / NAV-01: a case that owns its destination runs with the recorder
+    // closed. Only a case that cannot name one needs an open window to borrow from.
     const profile = this.#options.controller.profile;
-    if (profile === null) throw new Error("Open a target before running the case.");
+    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? null;
+    if (baseUrl === null) {
+      throw new Error("Needs destination: give this case a start page, or open a browser to run it against.");
+    }
     if (store.isImportedRevision(definition.revisionId) &&
-        !this.#approvedPackageRuns.has(definition.revisionId + " " + profile.baseUrl)) {
+        !this.#approvedPackageRuns.has(this.#reviewKey(definition.revisionId, baseUrl))) {
       throw new Error("Review the imported case's target and credential mappings before running it.");
     }
 
@@ -1041,8 +1200,9 @@ export class EditorServer {
     let plan;
     try {
       plan = freezePlan(definition, {
-        baseUrl: profile.baseUrl,
-        environmentLabel: profile.environmentLabel,
+        baseUrl,
+        environmentLabel: profile?.environmentLabel ?? "Local",
+        approvedOrigins: profile?.approvedOrigins ?? [],
         range,
         resolveBlock: store.blockResolver(),
         ...(rows[0] === undefined ? {} : { row: rows[0] }),
@@ -1052,7 +1212,11 @@ export class EditorServer {
       // path that explains it. No browser is asked for.
       this.#cancelRun = null;
       if (!(cause instanceof ExpansionError)) throw cause;
-      const record = blockedExpansion(definition, profile, cause);
+      const record = blockedExpansion(
+        definition,
+        { baseUrl, environmentLabel: profile?.environmentLabel ?? "Local" },
+        cause,
+      );
       store.recordRun(record);
       this.#send(socket, {
         type: "run-finished",
@@ -1069,7 +1233,7 @@ export class EditorServer {
     try {
       const record = await runCase(plan, {
         ...(credentials === undefined ? {} : { credentials }),
-        headless: this.#options.runHeadless ?? false,
+        browsers: this.#browsers,
         signal: controller.signal,
         onProgress: (step, index, total) => {
           this.#send(socket, { type: "run-progress", caseUuid, index, total, step: stepMessage(step) });
@@ -1103,17 +1267,72 @@ export class EditorServer {
     return store;
   }
 
+  /** PROJ-01: the project the analyst switched to, over the one the editor opened. */
+  #selectedProject: string | null = null;
+
   #workspaceId(): string {
-    const id = this.#options.workspaceId;
+    const id = this.#selectedProject ?? this.#options.workspaceId;
     if (id === undefined) throw new Error("No workspace is open.");
     return id;
   }
 
+  #project(): ProjectView {
+    return this.#store().project(this.#workspaceId());
+  }
+
+  /** NAV-01: an origin approval belongs to the project that reviewed it. */
+  #reviewKey(revisionId: string, origin: string): string {
+    return `${this.#workspaceId()} ${revisionId} ${origin}`;
+  }
+
+  #projectStartUrl(): string | null {
+    if (this.#options.store === undefined || this.#options.workspaceId === undefined) return null;
+    try {
+      const id = this.#workspaceId();
+      return this.#store().listWorkspaces().find((entry) => entry.id === id)?.startUrl ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  #publishBrowsers(): void {
+    const resolution = this.#browsers.resolve("recording");
+    this.#broadcast({
+      type: "browsers",
+      installations: this.#browsers.installations,
+      settings: this.#browsers.settings,
+      platform: this.#browsers.platform,
+      problem: resolution.ok ? null : { reason: resolution.reason, remedy: resolution.remedy },
+    });
+  }
+
+  #publishProjects(): void {
+    const current = this.#workspaceId();
+    this.#broadcast({
+      type: "projects",
+      projects: this.#store()
+        .listWorkspaces()
+        .map((project) => ({
+          id: project.id,
+          name: project.name,
+          current: project.id === current,
+          startUrl: project.startUrl,
+        })),
+    });
+  }
+
   #publishLibrary(filter: { query?: string; tag?: string; includeArchived?: boolean }): void {
     const store = this.#store();
+    const project = this.#project();
     const rows = store.listCases(this.#workspaceId(), filter);
     this.#broadcast({
       type: "library",
+      groups: project.listGroups().map((group) => ({
+        id: group.id,
+        name: group.name,
+        cases: group.cases,
+      })),
+      ungrouped: project.ungroupedCount(),
       cases: rows.map((row) => ({
         uuid: row.uuid,
         tcid: row.tcid,
@@ -1209,9 +1428,13 @@ export class EditorServer {
     const snapshot = recorder.snapshot();
     this.#broadcast({
       type: "recorder",
+      kind: recorder.kind,
+      kindLocked: recorder.kindLocked,
       mode: snapshot.mode,
       steps: snapshot.steps.map((entry) => ({
         kind: entry.step.kind,
+        // NAV-01: the seeded start carries no captured operation behind it.
+        ...(entry.sequences.length === 0 ? { provisional: true } : {}),
         ...(entry.step.action === undefined ? {} : { action: entry.step.action }),
         ...(entry.step.target?.role === undefined ? {} : { targetRole: entry.step.target.role }),
         ...(entry.step.target?.name === undefined ? {} : { targetName: entry.step.target.name }),
@@ -1222,6 +1445,10 @@ export class EditorServer {
             : { value: entry.step.description }
           : { value: entry.step.value }),
         ...(entry.step.unresolved === true ? { unresolved: true } : {}),
+        ...(entry.step.checkpoint === undefined
+          ? {}
+          : { checkpointId: entry.step.checkpoint.id }),
+        ...(entry.step.caption === undefined ? {} : { caption: entry.step.caption }),
       })),
       gapFlagged: snapshot.gapFlagged,
       pauseReason: snapshot.pauseReason,

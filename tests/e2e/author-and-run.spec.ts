@@ -5,6 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { randomUUID } from "node:crypto";
+import { runCase } from "../../packages/backend/src/runner.js";
+import {
+  SCHEMA_VERSION,
+  draftFromRecording,
+  draftToDefinition,
+  freezePlan,
+  resolveInstructions,
+  type CaseDefinition,
+} from "@atomy/core";
+import { openRecorderTarget, type RecorderHarness } from "../support/recorder.js";
+import "../support/chrome-types.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -53,7 +65,7 @@ for (const target of TARGETS) {
       await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
       await page.getByRole("button", { name: "Use these credentials" }).click();
       await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open target" }).click();
+      await page.getByRole("button", { name: "Open browser" }).click();
       await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
       // --- record a login ------------------------------------------------------
@@ -139,3 +151,125 @@ for (const target of TARGETS) {
     });
   });
 }
+
+test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
+  const RESET = `${VITE_URL}/login`;
+
+  async function recordOneInstruction(): Promise<{
+    harness: RecorderHarness;
+    draft: ReturnType<typeof draftFromRecording>;
+  }> {
+    const harness = await openRecorderTarget(RESET);
+    const page = harness.page;
+    await harness.session.start(page);
+
+    // Navigate, confirm a heading check and take one clean screenshot.
+    await page.getByRole("heading", { name: "Sign in" }).click({ modifiers: ["Control"] });
+    await page.evaluate(() => window.__atomyConfirmCheck?.());
+    await expect
+      .poll(() => harness.session.steps().some((entry) => entry.step.kind === "assert"))
+      .toBe(true);
+
+    await harness.session.captureCheckpoint(page, { caption: "the sign-in page" });
+
+    // REC-03: Save Step collects everything since the last boundary into one
+    // numbered instruction, then Stop ends the recording for review.
+    const boundary = harness.session.saveStep({
+      text: "Open the sign-in page and confirm its heading.",
+      expectedResult: "The heading reads “Sign in”.",
+    });
+    expect(boundary).not.toBeNull();
+    expect(harness.session.pendingOperations).toBe(0);
+
+    await harness.session.finish(page);
+
+    const draft = draftFromRecording(
+      harness.session.steps(),
+      harness.session.boundaries,
+      "First check",
+    );
+    return { harness, draft };
+  }
+
+  test("publishes one numbered instruction holding navigation, check and evidence", async () => {
+    const { harness, draft } = await recordOneInstruction();
+    try {
+      const instructions = resolveInstructions(draft.sections[0]!);
+      expect(instructions).toHaveLength(1);
+      expect(instructions[0]!.text).toBe("Open the sign-in page and confirm its heading.");
+      expect(instructions[0]!.expectedResult).toBe("The heading reads “Sign in”.");
+
+      const kinds = draft.sections[0]!.steps.map((step) => step.kind);
+      expect(kinds).toContain("action");
+      expect(kinds).toContain("assert");
+      expect(kinds).toContain("screenshot");
+      expect(instructions[0]!.operationIds).toEqual(draft.sections[0]!.steps.map((step) => step.id));
+
+      // T-1: the published revision is a schema 2 root carrying that boundary.
+      const uuid = store.createCase(editor.workspaceId, "M1-001", "First check");
+      const definition = draftToDefinition(draft, {
+        uuid,
+        id: "M1-001",
+        revisionId: randomUUID(),
+      }) as CaseDefinition;
+      const saved = store.saveSnapshot(uuid, definition, { expectedActiveRevisionId: null });
+
+      expect(saved.number).toBe(1);
+      expect(saved.parents).toEqual([]);
+      expect(store.readActive(uuid)?.schemaVersion).toBe(SCHEMA_VERSION);
+      expect(resolveInstructions(store.readActive(uuid)!.sections[0]!)).toHaveLength(1);
+
+      // No secret, and no Atomy control, reached the saved definition.
+      const serialized = JSON.stringify(store.readActive(uuid));
+      expect(serialized).not.toContain("data-atomy");
+      expect(serialized).not.toContain("Take Screenshot");
+      expect(serialized).not.toContain(PRACTICE_ACCOUNT.password);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  test("replays clean, fails on a wrong expectation and shows no controls", async () => {
+    const { harness, draft } = await recordOneInstruction();
+    await harness.stop();
+
+    const uuid = store.createCase(editor.workspaceId, "M1-002", "First check");
+    const definition = draftToDefinition(draft, {
+      uuid,
+      id: "M1-002",
+      revisionId: randomUUID(),
+    }) as CaseDefinition;
+
+    const plan = freezePlan(definition, { baseUrl: VITE_URL, environmentLabel: "practice" });
+    const passed = await runCase(plan, { headless: true });
+    expect(passed.outcome).toBe("passed");
+    expect(passed.steps.every((step) => step.status !== "failed")).toBe(true);
+
+    // RUN-03: a wrong expected heading fails at the check, not before it.
+    const wrong: CaseDefinition = {
+      ...definition,
+      revisionId: randomUUID(),
+      sections: definition.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) =>
+          step.kind === "assert"
+            ? { ...step, operator: "equals" as const, property: "text" as const, expected: "Dashboard" }
+            : step,
+        ),
+      })),
+    };
+    const failed = await runCase(
+      freezePlan(wrong, { baseUrl: VITE_URL, environmentLabel: "practice" }),
+      { headless: true },
+    );
+    expect(failed.outcome).toBe("failed");
+    const failing = failed.steps.find((step) => step.status === "failed");
+    expect(failing?.instruction.toLowerCase()).toContain("check");
+    expect(failed.steps.filter((step) => step.status === "failed")).toHaveLength(1);
+
+    // REC-01: replay runs the application alone. No strip, no bridge, no session.
+    const replayed = JSON.stringify(passed);
+    expect(replayed).not.toContain("data-atomy");
+    expect(replayed).not.toContain("Save Step");
+  });
+});

@@ -15,6 +15,9 @@ import {
 } from "./store.js";
 import { useFixtureState } from "./useFixtureState.js";
 
+const PARTNER_URL =
+  (import.meta.env["VITE_PARTNER_URL"] as string | undefined) ?? "http://127.0.0.1:5175/login";
+
 function Banner(): ReactNode {
   return (
     <div className="practice-banner" id="practice-banner">
@@ -173,6 +176,9 @@ function LoginPage(): ReactNode {
             Sign in
           </button>
         </form>
+        <a id="partner-portal" className="link" href={PARTNER_URL}>
+          Continue to the partner portal
+        </a>
         <button
           id="show-recovery"
           type="button"

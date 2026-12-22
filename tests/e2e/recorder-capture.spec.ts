@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { instrumentationSource } from "@atomy/backend";
 import { capturedSummaries, openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL, signIn } from "../support/practice.js";
+import "../support/chrome-types.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -295,3 +296,173 @@ for (const target of TARGETS) {
     });
   });
 }
+
+test.describe("picking a target and confirming a check (ST-3.1)", () => {
+  let harness: RecorderHarness;
+
+  test.afterEach(async () => {
+    await harness?.stop();
+  });
+
+  test("picks Sign in without submitting, and cancelling leaves nothing behind", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const page = harness.page;
+    await harness.session.start(page);
+
+    const before = capturedSummaries(harness.session).length;
+    const url = page.url();
+
+    // REC-02: a modified click picks the control instead of activating it.
+    await page.getByRole("button", { name: "Sign in" }).click({ modifiers: ["Control"] });
+
+    const menu = await page.evaluate(() => window.__atomyMenuState?.());
+    expect(menu?.open).toBe(true);
+    expect(menu?.head).toContain("Sign in");
+
+    // Nothing was submitted and no click was recorded.
+    expect(page.url()).toBe(url);
+    expect(capturedSummaries(harness.session).filter((entry) => entry.includes("click"))).toEqual([]);
+
+    expect(await page.evaluate(() => window.__atomyCancelMenu?.())).toBe(true);
+    expect(await page.evaluate(() => window.__atomyMenuState?.())).toBeNull();
+    expect(capturedSummaries(harness.session)).toHaveLength(before);
+    expect(page.url()).toBe(url);
+  });
+
+  test("confirms a heading check in two gestures, at a viewport edge", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const page = harness.page;
+    await signIn(page, VITE_URL);
+    await page.getByRole("heading", { name: "Recent activity" }).waitFor();
+    await harness.session.start(page);
+
+    const before = capturedSummaries(harness.session).length;
+
+    // Gesture one: pick the heading. Gesture two: confirm the check.
+    await page.getByRole("heading", { name: "Recent activity" }).click({ modifiers: ["Control"] });
+    const menu = await page.evaluate(() => window.__atomyMenuState?.());
+    expect(menu?.open).toBe(true);
+
+    // REC-02: the panel stays on screen whichever edge the element sits near.
+    const viewport = page.viewportSize()!;
+    expect(menu!.left).toBeGreaterThanOrEqual(0);
+    expect(menu!.top).toBeGreaterThanOrEqual(0);
+    expect(menu!.right).toBeLessThanOrEqual(viewport.width);
+    expect(menu!.bottom).toBeLessThanOrEqual(viewport.height);
+
+    expect(await page.evaluate(() => window.__atomyConfirmCheck?.())).toBe(true);
+
+    await expect.poll(() => capturedSummaries(harness.session).length).toBe(before + 1);
+    const added = harness.session.steps().at(-1)!.step;
+    expect(added.kind).toBe("assert");
+    expect(added.operator).toBe("visible");
+    expect(added.target?.name).toContain("Recent activity");
+    expect(await page.evaluate(() => window.__atomyMenuState?.())).toBeNull();
+  });
+
+  test("offers a keyboard pick and a configurable modifier", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const page = harness.page;
+    await harness.session.start(page);
+
+    // The keyboard alternative picks whatever is focused.
+    await page.getByLabel("Email", { exact: true }).focus();
+    await page.keyboard.press("Alt+Shift+P");
+    expect((await page.evaluate(() => window.__atomyMenuState?.()))?.open).toBe(true);
+    await page.evaluate(() => window.__atomyCancelMenu?.());
+
+    // With Alt chosen, Alt picks and Ctrl no longer does.
+    expect(await page.evaluate(() => window.__atomySetPickModifier?.("altKey"))).toBe("altKey");
+    await page.getByRole("button", { name: "Show recovery options" }).click({ modifiers: ["Alt"] });
+    expect((await page.evaluate(() => window.__atomyMenuState?.()))?.open).toBe(true);
+    await page.evaluate(() => window.__atomyCancelMenu?.());
+
+    await page.getByRole("button", { name: "Show recovery options" }).click({ modifiers: ["Control"] });
+    expect(await page.evaluate(() => window.__atomyMenuState?.())).toBeNull();
+
+    // An ordinary click is still an ordinary recorded click.
+    const before = capturedSummaries(harness.session).length;
+    await page.getByRole("button", { name: "Show recovery options" }).click();
+    await expect.poll(() => capturedSummaries(harness.session).length).toBe(before + 1);
+    expect(capturedSummaries(harness.session).at(-1)).toContain("Show recovery options");
+  });
+
+  test("keeps a screenshot in the position it was requested, under a slow capture", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const page = harness.page;
+    await harness.session.start(page);
+
+    await page.getByLabel("Email", { exact: true }).fill("qa@example.test");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => capturedSummaries(harness.session).length).toBeGreaterThan(0);
+
+    // REC-03: the checkpoint's place is reserved when it is asked for. Capture is
+    // asynchronous, so an interaction already in flight when it starts has to land
+    // after the screenshot, not before it.
+    const capture = harness.session.captureCheckpoint(page, { caption: "before the click" });
+    await page.evaluate(
+      (session) =>
+        window.__atomyEmit?.({
+          sessionId: session,
+          documentId: "in-flight",
+          frameUrl: location.href,
+          sequence: 1,
+          type: "click",
+          target: { tag: "button", role: "button", name: "Show recovery options", matchCount: 1 },
+        }),
+      harness.session.sessionId,
+    );
+    await capture;
+
+    const kinds = harness.session.steps().map((entry) => entry.step.kind);
+    const shot = kinds.indexOf("screenshot");
+    const click = harness.session
+      .steps()
+      .findIndex((entry) => (entry.step.target?.name ?? "") === "Show recovery options");
+
+    expect(shot).toBeGreaterThan(-1);
+    expect(click).toBeGreaterThan(-1);
+    expect(shot).toBeLessThan(click);
+  });
+
+  test("keeps the original checkpoint when a recapture fails", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const page = harness.page;
+    await harness.session.start(page);
+
+    const original = await harness.session.captureCheckpoint(page, { caption: "first view" });
+    expect(original.caption).toBe("first view");
+    const stepsAfterFirst = harness.session.steps().length;
+
+    // A recapture that cannot be taken leaves the checkpoint exactly as it was.
+    await page.close();
+
+    await expect(
+      harness.session.captureCheckpoint(page, { preserve: original }),
+    ).rejects.toThrow();
+
+    const kept = harness.session
+      .steps()
+      .map((entry) => entry.step)
+      .find((step) => step.kind === "screenshot");
+    expect(kept?.caption).toBe("first view");
+    expect(kept?.checkpoint?.id).toBe(original.id);
+    expect(harness.session.steps()).toHaveLength(stepsAfterFirst);
+  });
+
+  test("shows capture feedback in place without taking focus", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const page = harness.page;
+    await harness.session.start(page);
+
+    await page.getByLabel("Email", { exact: true }).focus();
+    const focusedBefore = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+
+    await harness.session.captureCheckpoint(page, { caption: "the sign-in page" });
+
+    expect(await page.evaluate(() => window.__atomyCaptureStatus?.())).toContain("the sign-in page");
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
+      focusedBefore,
+    );
+  });
+});

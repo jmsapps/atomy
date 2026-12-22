@@ -8,7 +8,7 @@ const TARGETS = [
 
 async function openTarget(page: Page, url: string): Promise<void> {
   await page.getByLabel("Target URL").fill(url);
-  await page.getByRole("button", { name: "Open target" }).click();
+  await page.getByRole("button", { name: "Open browser" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 }
 

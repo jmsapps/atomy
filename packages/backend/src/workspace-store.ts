@@ -43,6 +43,7 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as Sqlite
 export interface WorkspaceRow {
   readonly id: string;
   readonly name: string;
+  readonly startUrl: string | null;
 }
 
 export interface CaseRow {
@@ -82,6 +83,21 @@ export interface BlockUsageRow {
   readonly caseRevisionId: string;
   readonly caseRevisionNumber: number;
   readonly occurrences: readonly BlockOccurrenceRow[];
+}
+
+/** PROJ-03: one flat, ordered group of cases inside a project. */
+export interface GroupRow {
+  readonly id: string;
+  readonly name: string;
+  readonly position: number;
+  readonly cases: number;
+}
+
+export class DuplicateGroupError extends Error {
+  constructor(name: string) {
+    super(`${name} is already a group in this project.`);
+    this.name = "DuplicateGroupError";
+  }
 }
 
 export interface RevisionRow {
@@ -136,6 +152,8 @@ export interface StoredRunSummary {
   readonly datasetRowId: string | null;
   /** REPORT-01: the rendering profile the run was pinned to. */
   readonly profile: string | null;
+  /** BROWSER-01: the browser build and rendering profile the run actually used. */
+  readonly browser: string | null;
   /** REPORT-01: the block revisions the frozen plan expanded. */
   readonly blockPins: readonly string[];
 }
@@ -164,6 +182,17 @@ export class StaleWriteError extends Error {
     this.name = "StaleWriteError";
     this.expected = expected;
     this.actual = actual;
+  }
+}
+
+/** PROJ-01: a UUID from another project is not addressable from this one. */
+export class ForeignToProjectError extends Error {
+  constructor(
+    readonly workspaceId: string,
+    readonly uuid: string,
+  ) {
+    super("That item belongs to a different project.");
+    this.name = "ForeignToProjectError";
   }
 }
 
@@ -199,6 +228,15 @@ CREATE TABLE IF NOT EXISTS cases (
   UNIQUE (workspace_id, tcid)
 );
 
+CREATE TABLE IF NOT EXISTS groups (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  name         TEXT NOT NULL,
+  position     INTEGER NOT NULL,
+  created_at   TEXT NOT NULL,
+  UNIQUE (workspace_id, name)
+);
+
 CREATE TABLE IF NOT EXISTS revisions (
   revision_id TEXT PRIMARY KEY,
   case_uuid   TEXT NOT NULL REFERENCES cases(uuid),
@@ -228,6 +266,7 @@ CREATE TABLE IF NOT EXISTS runs (
   steps       TEXT NOT NULL,
   dataset_row TEXT,
   profile     TEXT,
+  browser     TEXT,
   block_pins  TEXT
 );
 
@@ -283,6 +322,11 @@ export class WorkspaceStore {
     if (!columns.includes("kind")) {
       this.#db.exec("ALTER TABLE cases ADD COLUMN kind TEXT NOT NULL DEFAULT 'case'");
     }
+    // PROJ-03: a case written before groups existed is Ungrouped, which is what a
+    // null group reads as.
+    if (!columns.includes("group_id")) {
+      this.#db.exec("ALTER TABLE cases ADD COLUMN group_id TEXT");
+    }
 
     // PROJ-04 fields a workspace written before portable history has no room for.
     // They stay null on existing rows, which is what unknown ancestry means.
@@ -299,6 +343,14 @@ export class WorkspaceStore {
       "CREATE UNIQUE INDEX IF NOT EXISTS revisions_by_request ON revisions (case_uuid, request_id)",
     );
 
+    const workspaceColumns = this.#db
+      .prepare("PRAGMA table_info(workspaces)")
+      .all()
+      .map((row) => String((row as SqlRow)["name"]));
+    if (!workspaceColumns.includes("start_url")) {
+      this.#db.exec("ALTER TABLE workspaces ADD COLUMN start_url TEXT");
+    }
+
     // REPORT-01 fields a workspace written before suites and tables has no room for.
     const runColumns = this.#db
       .prepare("PRAGMA table_info(runs)")
@@ -307,6 +359,7 @@ export class WorkspaceStore {
     for (const [name, definition] of [
       ["dataset_row", "TEXT"],
       ["profile", "TEXT"],
+      ["browser", "TEXT"],
       ["block_pins", "TEXT"],
     ]) {
       if (!runColumns.includes(name!)) {
@@ -365,17 +418,180 @@ export class WorkspaceStore {
       id,
       name,
     );
-    return { id, name };
+    return { id, name, startUrl: null };
   }
 
   listWorkspaces(): readonly WorkspaceRow[] {
-    return this.#prepare("SELECT id, name FROM workspaces ORDER BY created_at")
+    return this.#prepare("SELECT id, name, start_url FROM workspaces ORDER BY created_at")
       .all()
-      .map((row) => ({ id: text(row as SqlRow, "id"), name: text(row as SqlRow, "name") }));
+      .map((raw) => {
+        const row = raw as SqlRow;
+        const startUrl = row["start_url"];
+        return {
+          id: text(row, "id"),
+          name: text(row, "name"),
+          startUrl: typeof startUrl === "string" && startUrl !== "" ? startUrl : null,
+        };
+      });
   }
 
   renameWorkspace(id: string, name: string): void {
     this.#prepare("UPDATE workspaces SET name = ? WHERE id = ?").run(name, id);
+  }
+
+  setWorkspaceStartUrl(id: string, startUrl: string | null): void {
+    this.#prepare("UPDATE workspaces SET start_url = ? WHERE id = ?").run(startUrl, id);
+  }
+
+  /** PROJ-01: which project owns this identity, or null when nothing does. */
+  workspaceOf(uuid: string): string | null {
+    const row = this.#prepare("SELECT workspace_id FROM cases WHERE uuid = ?").get(uuid) as
+      | SqlRow
+      | undefined;
+    return row === undefined ? null : text(row, "workspace_id");
+  }
+
+  /**
+   * PROJ-01: every lookup and mutation in one project, refusing an identity that
+   * belongs to another. A store holding several projects is addressed through one
+   * of these rather than by raw UUID.
+   */
+  project(workspaceId: string): ProjectView {
+    return new ProjectView(this, workspaceId);
+  }
+
+  // ----------------------------------------------------------------- groups
+
+  /** PROJ-03: Ungrouped is permanent and is not a row; it is the absence of one. */
+  listGroups(workspaceId: string): readonly GroupRow[] {
+    return this.#prepare(
+      `SELECT g.id, g.name, g.position,
+              (SELECT COUNT(*) FROM cases c WHERE c.group_id = g.id AND c.archived = 0) AS cases
+         FROM groups g
+        WHERE g.workspace_id = ?
+        ORDER BY g.position, g.name`,
+    )
+      .all(workspaceId)
+      .map((raw) => {
+        const row = raw as SqlRow;
+        return {
+          id: text(row, "id"),
+          name: text(row, "name"),
+          position: Number(row["position"]),
+          cases: Number(row["cases"]),
+        };
+      });
+  }
+
+  ungroupedCount(workspaceId: string): number {
+    const row = this.#prepare(
+      "SELECT COUNT(*) AS cases FROM cases WHERE workspace_id = ? AND group_id IS NULL AND archived = 0 AND kind = 'case'",
+    ).get(workspaceId) as SqlRow;
+    return Number(row["cases"]);
+  }
+
+  createGroup(workspaceId: string, name: string): string {
+    const trimmed = name.trim();
+    if (trimmed === "") throw new Error("A group needs a name.");
+    return this.#transaction(() => {
+      const taken = this.#prepare(
+        "SELECT 1 FROM groups WHERE workspace_id = ? AND name = ?",
+      ).get(workspaceId, trimmed);
+      if (taken !== undefined) throw new DuplicateGroupError(trimmed);
+
+      const highest = this.#prepare(
+        "SELECT COALESCE(MAX(position), 0) AS highest FROM groups WHERE workspace_id = ?",
+      ).get(workspaceId) as SqlRow;
+      const id = newUuid();
+      this.#prepare(
+        "INSERT INTO groups (id, workspace_id, name, position, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
+      ).run(id, workspaceId, trimmed, Number(highest["highest"]) + 1);
+      return id;
+    });
+  }
+
+  renameGroup(workspaceId: string, groupId: string, name: string): void {
+    const trimmed = name.trim();
+    if (trimmed === "") throw new Error("A group needs a name.");
+    this.#transaction(() => {
+      const clash = this.#prepare(
+        "SELECT 1 FROM groups WHERE workspace_id = ? AND name = ? AND id <> ?",
+      ).get(workspaceId, trimmed, groupId);
+      if (clash !== undefined) throw new DuplicateGroupError(trimmed);
+      this.#prepare("UPDATE groups SET name = ? WHERE id = ? AND workspace_id = ?").run(
+        trimmed,
+        groupId,
+        workspaceId,
+      );
+    });
+  }
+
+  reorderGroups(workspaceId: string, orderedIds: readonly string[]): void {
+    this.#transaction(() => {
+      for (const [index, id] of orderedIds.entries()) {
+        this.#prepare("UPDATE groups SET position = ? WHERE id = ? AND workspace_id = ?").run(
+          index + 1,
+          id,
+          workspaceId,
+        );
+      }
+    });
+  }
+
+  /**
+   * PROJ-03: moving a case changes only its membership. Its revisions, pins and
+   * run history stay exactly where they were.
+   */
+  moveCase(workspaceId: string, uuid: string, groupId: string | null): void {
+    this.#transaction(() => {
+      if (this.workspaceOf(uuid) !== workspaceId) {
+        throw new ForeignToProjectError(workspaceId, uuid);
+      }
+      if (groupId !== null && !this.#groupExists(workspaceId, groupId)) {
+        throw new Error("That group is not in this project.");
+      }
+      this.#prepare("UPDATE cases SET group_id = ? WHERE uuid = ?").run(groupId, uuid);
+    });
+  }
+
+  #groupExists(workspaceId: string, groupId: string): boolean {
+    return (
+      this.#prepare("SELECT 1 FROM groups WHERE id = ? AND workspace_id = ?").get(
+        groupId,
+        workspaceId,
+      ) !== undefined
+    );
+  }
+
+  /** PROJ-03: what removing this group would move, before anything is removed. */
+  groupRemovalPreview(workspaceId: string, groupId: string): { moving: number } {
+    const row = this.#prepare(
+      "SELECT COUNT(*) AS moving FROM cases WHERE workspace_id = ? AND group_id = ?",
+    ).get(workspaceId, groupId) as SqlRow;
+    return { moving: Number(row["moving"]) };
+  }
+
+  removeGroup(workspaceId: string, groupId: string, destination: string | null = null): void {
+    this.#transaction(() => {
+      if (!this.#groupExists(workspaceId, groupId)) return;
+      if (destination !== null && !this.#groupExists(workspaceId, destination)) {
+        throw new Error("That destination group is not in this project.");
+      }
+      if (destination === groupId) throw new Error("A group cannot be its own destination.");
+      this.#prepare("UPDATE cases SET group_id = ? WHERE workspace_id = ? AND group_id = ?").run(
+        destination,
+        workspaceId,
+        groupId,
+      );
+      this.#prepare("DELETE FROM groups WHERE id = ? AND workspace_id = ?").run(groupId, workspaceId);
+    });
+  }
+
+  groupOf(uuid: string): string | null {
+    const row = this.#prepare("SELECT group_id FROM cases WHERE uuid = ?").get(uuid) as
+      | SqlRow
+      | undefined;
+    return row === undefined ? null : optional(row, "group_id");
   }
 
   // ------------------------------------------------------------------ cases
@@ -1082,8 +1298,9 @@ export class WorkspaceStore {
   recordRun(record: Omit<StoredRun, "stale">): void {
     this.#prepare(
       `INSERT INTO runs (run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-                         started_at, duration_ms, outcome, reason, steps, dataset_row, profile, block_pins)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         started_at, duration_ms, outcome, reason, steps, dataset_row, profile,
+                         browser, block_pins)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       record.runId,
       record.caseUuid,
@@ -1099,6 +1316,7 @@ export class WorkspaceStore {
       JSON.stringify(record.steps),
       record.datasetRowId ?? null,
       record.profile ?? null,
+      record.browser ?? null,
       JSON.stringify(record.blockPins ?? []),
     );
   }
@@ -1120,6 +1338,7 @@ export class WorkspaceStore {
       // LIB-01: a result for an older revision is marked stale.
       stale: activeRevisionId !== null && revisionId !== activeRevisionId,
       datasetRowId: optional(row, "dataset_row"),
+      browser: optional(row, "browser"),
       profile: optional(row, "profile"),
       blockPins: JSON.parse(optional(row, "block_pins") ?? "[]") as readonly string[],
     };
@@ -1172,7 +1391,7 @@ export class WorkspaceStore {
     return this.#prepare(
       `SELECT r.run_id, r.case_uuid, r.revision_id, r.tcid, r.case_name, r.environment,
               r.base_url, r.started_at, r.duration_ms, r.outcome, r.reason,
-              r.dataset_row, r.profile, r.block_pins, c.active_revision_id AS active
+              r.dataset_row, r.profile, r.browser, r.block_pins, c.active_revision_id AS active
          FROM runs r
          JOIN cases c ON c.uuid = r.case_uuid
         WHERE ${clauses.join(" AND ")}
@@ -1186,7 +1405,7 @@ export class WorkspaceStore {
     const active = this.getCase(caseUuid)?.activeRevisionId ?? null;
     return this.#prepare(
       `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-              started_at, duration_ms, outcome, reason, dataset_row, profile, block_pins
+              started_at, duration_ms, outcome, reason, dataset_row, profile, browser, block_pins
          FROM runs WHERE case_uuid = ? ORDER BY started_at DESC, rowid DESC`,
     )
       .all(caseUuid)
@@ -1239,7 +1458,7 @@ export class WorkspaceStore {
   readRun(runId: string): StoredRun | null {
     const row = this.#prepare(
       `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-              started_at, duration_ms, outcome, reason, steps, dataset_row, profile, block_pins
+              started_at, duration_ms, outcome, reason, steps, dataset_row, profile, browser, block_pins
          FROM runs WHERE run_id = ?`,
     ).get(runId) as SqlRow | undefined;
     if (row === undefined) return null;
@@ -1296,5 +1515,154 @@ export class WorkspaceStore {
           updatedAt: text(row, "updated_at"),
         };
       });
+  }
+}
+
+/**
+ * PROJ-01 / §8.2: one project's view of the library. Reads of a foreign identity
+ * answer null rather than another project's content, and every mutation refuses it
+ * outright, so a stale selection cannot reach across the boundary.
+ */
+export class ProjectView {
+  constructor(
+    readonly store: WorkspaceStore,
+    readonly workspaceId: string,
+  ) {}
+
+  owns(uuid: string): boolean {
+    return this.store.workspaceOf(uuid) === this.workspaceId;
+  }
+
+  #require(uuid: string): string {
+    if (!this.owns(uuid)) throw new ForeignToProjectError(this.workspaceId, uuid);
+    return uuid;
+  }
+
+  listGroups(): readonly GroupRow[] {
+    return this.store.listGroups(this.workspaceId);
+  }
+
+  ungroupedCount(): number {
+    return this.store.ungroupedCount(this.workspaceId);
+  }
+
+  createGroup(name: string): string {
+    return this.store.createGroup(this.workspaceId, name);
+  }
+
+  renameGroup(groupId: string, name: string): void {
+    this.store.renameGroup(this.workspaceId, groupId, name);
+  }
+
+  reorderGroups(orderedIds: readonly string[]): void {
+    this.store.reorderGroups(this.workspaceId, orderedIds);
+  }
+
+  moveCase(uuid: string, groupId: string | null): void {
+    this.store.moveCase(this.workspaceId, this.#require(uuid), groupId);
+  }
+
+  groupRemovalPreview(groupId: string): { moving: number } {
+    return this.store.groupRemovalPreview(this.workspaceId, groupId);
+  }
+
+  removeGroup(groupId: string, destination: string | null = null): void {
+    this.store.removeGroup(this.workspaceId, groupId, destination);
+  }
+
+  groupOf(uuid: string): string | null {
+    return this.owns(uuid) ? this.store.groupOf(uuid) : null;
+  }
+
+  listCases(options: Parameters<WorkspaceStore["listCases"]>[1] = {}): readonly CaseRow[] {
+    return this.store.listCases(this.workspaceId, options);
+  }
+
+  findByTcid(tcid: string): CaseRow | null {
+    return this.store.findByTcid(this.workspaceId, tcid);
+  }
+
+  createCase(tcid: string, name: string): string {
+    return this.store.createCase(this.workspaceId, tcid, name);
+  }
+
+  getCase(uuid: string): CaseRow | null {
+    return this.owns(uuid) ? this.store.getCase(uuid) : null;
+  }
+
+  readActive(uuid: string): CaseDefinition | null {
+    return this.owns(uuid) ? this.store.readActive(uuid) : null;
+  }
+
+  readActiveBlock(uuid: string): BlockDefinition | null {
+    return this.owns(uuid) ? this.store.readActiveBlock(uuid) : null;
+  }
+
+  readActiveDataset(uuid: string): DatasetDefinition | null {
+    return this.owns(uuid) ? this.store.readActiveDataset(uuid) : null;
+  }
+
+  readActiveSuite(uuid: string): SuiteDefinition | null {
+    return this.owns(uuid) ? this.store.readActiveSuite(uuid) : null;
+  }
+
+  history(uuid: string): readonly RevisionRow[] {
+    return this.owns(uuid) ? this.store.history(uuid) : [];
+  }
+
+  revisionRow(uuid: string, revisionId: string): RevisionRow | null {
+    return this.owns(uuid) ? this.store.revisionRow(uuid, revisionId) : null;
+  }
+
+  listRuns(uuid: string): readonly StoredRunSummary[] {
+    return this.owns(uuid) ? this.store.listRuns(uuid) : [];
+  }
+
+  readDraft(uuid: string): DraftRow | null {
+    return this.owns(uuid) ? this.store.readDraft(uuid) : null;
+  }
+
+  saveSnapshot(
+    uuid: string,
+    definition: CaseDefinition,
+    options: PublishOptions = {},
+  ): RevisionRow {
+    return this.store.saveSnapshot(this.#require(uuid), definition, options);
+  }
+
+  saveBlock(uuid: string, block: BlockDefinition, options: PublishOptions = {}): RevisionRow {
+    return this.store.saveBlock(this.#require(uuid), block, options);
+  }
+
+  saveDataset(
+    uuid: string,
+    dataset: DatasetDefinition,
+    options: PublishOptions = {},
+  ): RevisionRow {
+    return this.store.saveDataset(this.#require(uuid), dataset, options);
+  }
+
+  restoreRevision(uuid: string, revisionId: string): RevisionRow {
+    return this.store.restoreRevision(this.#require(uuid), revisionId);
+  }
+
+  duplicateCase(uuid: string, newTcid: string, newName?: string): string {
+    return this.store.duplicateCase(this.#require(uuid), newTcid, newName);
+  }
+
+  setArchived(uuid: string, archived: boolean): void {
+    this.store.setArchived(this.#require(uuid), archived);
+  }
+
+  setMetadata(uuid: string, changes: Parameters<WorkspaceStore["setMetadata"]>[1]): void {
+    this.store.setMetadata(this.#require(uuid), changes);
+  }
+
+  saveDraft(uuid: string, payload: string, baseRevisionId: string | null): void {
+    this.store.saveDraft(this.#require(uuid), payload, baseRevisionId);
+  }
+
+  discardDraft(uuid: string): void {
+    this.store.discardDraft(this.#require(uuid));
   }
 }

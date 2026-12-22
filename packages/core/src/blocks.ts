@@ -6,7 +6,7 @@ import {
   type Instruction,
 } from "./instructions.js";
 import type { CaseDefinition, SectionDefinition, ValidationError } from "./definition.js";
-import { CREDENTIAL_ALIASES } from "./definition.js";
+import { isCredentialId } from "./credentials.js";
 import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
 export const BLOCK_INPUT_TYPES = ["text", "number", "choice", "credential"] as const;
@@ -213,7 +213,7 @@ export function validateBinding(
 function isCredentialAlias(value: string): boolean {
   const match = /^\{credential:\s*([^}]+)\}$/.exec(value);
   if (match === null) return false;
-  return (CREDENTIAL_ALIASES as readonly string[]).includes(match[1]?.trim() ?? "");
+  return isCredentialId(match[1]?.trim() ?? "");
 }
 
 function substitute(value: string | undefined, values: ReadonlyMap<string, string>): string | undefined {
@@ -737,7 +737,7 @@ export function suggestedBindings(
   for (const input of inputs) {
     if (input.type === "credential") {
       const alias = input.name.replace(/[-_]/g, ".");
-      if ((CREDENTIAL_ALIASES as readonly string[]).includes(alias)) {
+      if (isCredentialId(alias)) {
         suggestion[input.name] = `{credential: ${alias}}`;
         continue;
       }

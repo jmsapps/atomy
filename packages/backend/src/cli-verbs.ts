@@ -1,7 +1,7 @@
 import { parseTargetUrl, planSuite, freezePlan, type RunPlan } from "@atomy/core";
 import { runCase, runSuite, type RunRecord } from "./runner.js";
 import { exportRunFolder } from "./report-export.js";
-import { WorkspaceStore } from "./workspace-store.js";
+import { WorkspaceStore, type WorkspaceRow } from "./workspace-store.js";
 
 /** RUN-04: zero only for a complete pass, 1 for failed checks, 2 for everything else. */
 export const EXIT_PASS = 0;
@@ -34,6 +34,7 @@ Commands:
 
 Options:
   --workspace <file>           SQLite workspace to read
+  --project <name or id>       Which project in that workspace to use
   --case <TCID>                One case by its business ID
   --suite <ID>                 One suite by its business ID
   --profile <url>              Destination origin for the run
@@ -48,6 +49,7 @@ interactively; without a terminal it returns 2.`;
 export interface CliOptions {
   readonly command: string;
   readonly workspace?: string;
+  readonly project?: string;
   readonly case?: string;
   readonly suite?: string;
   readonly profile?: string;
@@ -60,7 +62,7 @@ export interface CliOptions {
   readonly refused: readonly string[];
 }
 
-const VALUE_FLAGS = ["workspace", "case", "suite", "profile", "out", "run"] as const;
+const VALUE_FLAGS = ["workspace", "project", "case", "suite", "profile", "out", "run"] as const;
 const SECRET_FLAGS = ["password", "secret", "token", "credential", "pass"];
 
 export function parseCli(argv: readonly string[]): CliOptions {
@@ -97,6 +99,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
   return {
     command,
     ...(values["workspace"] === undefined ? {} : { workspace: values["workspace"] }),
+    ...(values["project"] === undefined ? {} : { project: values["project"] }),
     ...(values["case"] === undefined ? {} : { case: values["case"] }),
     ...(values["suite"] === undefined ? {} : { suite: values["suite"] }),
     ...(values["profile"] === undefined ? {} : { profile: values["profile"] }),
@@ -149,11 +152,12 @@ export async function runCli(
 
   const store = deps.openStore(options.workspace);
   try {
-    const workspaceId = store.listWorkspaces()[0]?.id;
-    if (workspaceId === undefined) {
-      io.err("That workspace has nothing in it.");
+    const chosen = selectProject(store.listWorkspaces(), options.project);
+    if (!chosen.ok) {
+      io.err(chosen.reason);
       return EXIT_BLOCKED;
     }
+    const workspaceId = chosen.id;
 
     switch (options.command) {
       case "validate":
@@ -168,6 +172,36 @@ export async function runCli(
   } finally {
     store.close();
   }
+}
+
+/**
+ * §8.2: a store with one project keeps working without naming it. A store with
+ * several has to be told which one, by name or id, and never guesses.
+ */
+export function selectProject(
+  projects: readonly WorkspaceRow[],
+  wanted: string | undefined,
+): { ok: true; id: string } | { ok: false; reason: string } {
+  if (projects.length === 0) return { ok: false, reason: "That workspace has nothing in it." };
+
+  if (wanted === undefined) {
+    if (projects.length === 1) return { ok: true, id: projects[0]!.id };
+    const names = projects.map((project) => project.name).join(", ");
+    return {
+      ok: false,
+      reason: `This workspace holds ${projects.length} projects. Name one with --project: ${names}`,
+    };
+  }
+
+  const matches = projects.filter(
+    (project) => project.id === wanted || project.name === wanted,
+  );
+  if (matches.length === 1) return { ok: true, id: matches[0]!.id };
+  if (matches.length === 0) return { ok: false, reason: `No project ${wanted} in this workspace.` };
+  return {
+    ok: false,
+    reason: `${wanted} names ${matches.length} projects here. Use the project id instead.`,
+  };
 }
 
 function selected(

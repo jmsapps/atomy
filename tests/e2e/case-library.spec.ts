@@ -241,3 +241,129 @@ test.describe("revisions, drafts and stale writes (ST-6.5, ST-6.6, ST-6.7)", () 
     );
   });
 });
+
+test.describe("projects and groups in the manager (ST-4.2)", () => {
+  test("opens offline, creates a project and switches between them", async ({ page }) => {
+    await page.goto(editor.url);
+    await openLibrary(page);
+
+    // PROJ-01: project management works with no target running.
+    expect(editor.controller.page).toBeNull();
+
+    const selector = page.getByLabel("Current project");
+    await expect(selector).toBeVisible();
+    const firstProject = await selector.inputValue();
+
+    await createCase(page, "0007", "The first seven");
+    await expect(page.getByRole("cell", { name: "0007", exact: true })).toBeVisible();
+
+    await page.getByLabel("New project").fill("Second project");
+    await page.getByRole("button", { name: "Create project" }).click();
+    await expect(page.getByRole("option", { name: "Second project" })).toBeAttached();
+
+    // PROJ-01: the new project is its own library, and can own 0007 too.
+    const second = store.listWorkspaces().find((project) => project.name === "Second project")!;
+    await selector.selectOption(second.id);
+    await expect(page.getByRole("cell", { name: "0007", exact: true })).toHaveCount(0);
+
+    await createCase(page, "0007", "The second seven");
+    await expect(page.getByRole("cell", { name: "0007", exact: true })).toBeVisible();
+
+    // Each project kept its own case under the same business ID.
+    await selector.selectOption(firstProject);
+    await expect(page.getByRole("cell", { name: "0007", exact: true })).toBeVisible();
+    await expect(page.getByText("The first seven")).toBeVisible();
+    await expect(page.getByText("The second seven")).toHaveCount(0);
+  });
+
+  test("rejects a duplicate case ID without losing the typed input", async ({ page }) => {
+    await page.goto(editor.url);
+    await createCase(page, "0007", "The only seven");
+
+    await page.getByLabel("Case ID").fill("0007");
+    await page.getByLabel("Title").fill("Another seven");
+    await page.getByRole("button", { name: "Create case" }).click();
+
+    await expect(page.getByRole("alert")).toContainText("0007");
+    // The analyst's input survives the refusal, so one edit fixes it.
+    await expect(page.getByLabel("Case ID")).toHaveValue("0007");
+    await expect(page.getByLabel("Title")).toHaveValue("Another seven");
+    await expect(page.getByRole("cell", { name: "0007", exact: true })).toHaveCount(1);
+  });
+
+  test("moves cases into a group and removes it to a chosen destination", async ({ page }) => {
+    await page.goto(editor.url);
+    await createCase(page, "ACC-001", "Check account types");
+
+    await page.getByLabel("New group").fill("Accounts");
+    await page.getByRole("button", { name: "Create group" }).click();
+    await expect(page.getByText("Accounts · 0")).toBeVisible();
+
+    await page.getByLabel("New group").fill("Customers");
+    await page.getByRole("button", { name: "Create group" }).click();
+    await expect(page.getByText("Customers · 0")).toBeVisible();
+    await expect(page.getByText("Ungrouped · 1")).toBeVisible();
+
+    // Membership moves through the project view; the manager reflects it.
+    const project = store.project(editor.workspaceId);
+    const accounts = project.listGroups().find((group) => group.name === "Accounts")!;
+    const customers = project.listGroups().find((group) => group.name === "Customers")!;
+    const moved = project.findByTcid("ACC-001")!.uuid;
+    const revisionsBefore = project.history(moved);
+
+    project.moveCase(moved, accounts.id);
+    await page.reload();
+    await openLibrary(page);
+    await expect(page.getByText("Accounts · 1")).toBeVisible();
+    await expect(page.getByText("Ungrouped · 0")).toBeVisible();
+
+    // PROJ-03: removing a group says how many cases move, and where.
+    await page.getByRole("button", { name: "Remove group Accounts" }).click();
+    await expect(page.getByText("1 case(s) will move.")).toBeVisible();
+    await page.getByLabel("Move them to").selectOption(customers.id);
+    await page.getByRole("button", { name: "Remove group", exact: true }).click();
+
+    await expect(page.getByText("Customers · 1")).toBeVisible();
+    await expect(page.getByText("Accounts · 1")).toHaveCount(0);
+
+    // The move preserved the case's revisions and history.
+    expect(project.groupOf(moved)).toBe(customers.id);
+    expect(project.history(moved)).toEqual(revisionsBefore);
+  });
+
+  test("keeps the project and the draft when a switch is refused mid-recording", async ({ page }) => {
+    await page.goto(editor.url);
+    await createCase(page, "ACC-001", "Check account types");
+
+    const before = store.listWorkspaces().find((project) => project.name === "Second")?.id;
+    expect(before).toBeUndefined();
+    await page.getByLabel("New project").fill("Second");
+    await page.getByRole("button", { name: "Create project" }).click();
+    const second = await expect
+      .poll(() => store.listWorkspaces().find((project) => project.name === "Second")?.id)
+      .not.toBeUndefined()
+      .then(() => store.listWorkspaces().find((project) => project.name === "Second")!.id);
+
+    // PROJ-01: an unfinished recording has to be finished or cancelled first.
+    await editor.recorder.start(
+      await (async () => {
+        await editor.controller.openTarget("http://127.0.0.1:5174/login");
+        return editor.controller.page!;
+      })(),
+    );
+    expect(editor.recorder.mode).toBe("recording");
+
+    await page.getByLabel("Current project").selectOption(second);
+    await expect(
+      page.getByRole("region", { name: "Project" }).getByRole("alert"),
+    ).toContainText("recording");
+
+    // Nothing moved: the project is unchanged and the case is still here.
+    await expect(page.getByRole("cell", { name: "ACC-001", exact: true })).toBeVisible();
+    expect(store.project(editor.workspaceId).findByTcid("ACC-001")).not.toBeNull();
+
+    await editor.recorder.cancel(editor.controller.page!);
+    await page.getByLabel("Current project").selectOption(second);
+    await expect(page.getByRole("cell", { name: "ACC-001", exact: true })).toHaveCount(0);
+  });
+});

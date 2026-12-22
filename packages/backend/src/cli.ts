@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { RecorderSession } from "./recorder-session.js";
 import { WorkspaceStore } from "./workspace-store.js";
 import { TargetController } from "./target-controller.js";
+import { BrowserService } from "./browser-service.js";
 import { runCli } from "./cli-verbs.js";
 import { runCase, runSuite } from "./runner.js";
 import { exportRunFolder } from "./report-export.js";
@@ -121,12 +122,16 @@ async function main(): Promise<void> {
   const store = new WorkspaceStore(options.workspace);
   const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Default workspace");
   const recorder = new RecorderSession();
-  const controller = new TargetController({ headless: options.headless, recorder });
+  const browsers = new BrowserService({
+    settings: options.headless === true ? { authoring: "headless", replay: "headless" } : {},
+  });
+  const controller = new TargetController({ recorder, browsers });
   const server = new EditorServer({
     guiRoot: resolveGuiRoot(),
     controller,
     recorder,
     store,
+    browsers,
     workspaceId: workspace.id,
     port: options.port,
     ...(options.reports === undefined ? {} : { reportsRoot: options.reports }),

@@ -1,4 +1,4 @@
-import { RecorderSession, TargetController } from "@atomy/backend";
+import { BrowserService, RecorderSession, TargetController } from "@atomy/backend";
 import type { Page } from "playwright";
 
 export interface RecorderHarness {
@@ -12,7 +12,7 @@ export interface RecorderHarness {
 export async function openRecorderTarget(url: string): Promise<RecorderHarness> {
   const session = new RecorderSession();
   const controller = new TargetController({
-    headless: true,
+    browsers: new BrowserService({ settings: { authoring: "headless", replay: "headless" } }),
     navigationTimeoutMs: 10_000,
     recorder: session,
   });

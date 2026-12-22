@@ -22,7 +22,7 @@ test("authors, reorders and saves a case with the keyboard alone (OPS-02)", asyn
   await url.focus();
   await page.keyboard.type(`${VITE_URL}/login`);
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "Open target" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Open browser" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
@@ -91,7 +91,7 @@ test("cancelling a recording keeps the draft that was being edited (OPS-02)", as
   await page.goto(editor.url);
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.getByRole("button", { name: "Open KEY-003" }).click();
-  await page.getByRole("button", { name: "Open target" }).click();
+  await page.getByRole("button", { name: "Open browser" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
   await page.getByLabel("Case title").fill("Work in progress");
@@ -143,7 +143,7 @@ test("cancelling a run keeps the results that already completed (OPS-02)", async
   await page.goto(editor.url);
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.getByRole("button", { name: "Open KEY-004" }).click();
-  await page.getByRole("button", { name: "Open target" }).click();
+  await page.getByRole("button", { name: "Open browser" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Run", exact: true }).click();

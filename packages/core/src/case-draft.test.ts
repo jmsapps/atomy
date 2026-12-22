@@ -5,12 +5,14 @@ import {
   createDraft,
   definitionToDraft,
   dependentSteps,
+  dropProvisionalStart,
   draftToDefinition,
   moveSection,
   moveStepToSection,
   removeSection,
   replaceRange,
   selectStep,
+  selfStarting,
   updateSection,
   draftErrors,
   duplicateStep,
@@ -696,5 +698,83 @@ describe("instruction boundaries", () => {
       [ids[0], ids[1]],
       [ids[2]],
     ]);
+  });
+});
+
+describe("the provisional opening navigation (NAV-01, ST-5.2)", () => {
+  function draftOpeningAt(url: string): CaseDraft {
+    const draft = createDraft("Insert a block first");
+    const opened = insertStep(draft, "steps", {
+      kind: "action",
+      action: "goto",
+      value: url,
+      provisional: true,
+    });
+    return opened.draft;
+  }
+
+  it("recognises a sequence that opens its own absolute page", () => {
+    expect(
+      selfStarting([
+        { id: "a", kind: "action", enabled: true, action: "goto", value: "https://app.test/login" },
+      ]),
+    ).toBe(true);
+    expect(
+      selfStarting([{ id: "a", kind: "action", enabled: true, action: "goto", value: "/login" }]),
+    ).toBe(false);
+    expect(
+      selfStarting([
+        { id: "a", kind: "action", enabled: true, action: "click", target: { name: "Sign in" } },
+      ]),
+    ).toBe(false);
+    expect(selfStarting([])).toBe(false);
+  });
+
+  it("gives way to the start a self-starting block supplies", () => {
+    const draft = draftOpeningAt("http://127.0.0.1:5174/login");
+    const after = dropProvisionalStart(draft);
+
+    expect(after.sections[0]?.steps).toEqual([]);
+    expect(after.sections[0]?.instructions).toEqual([]);
+  });
+
+  it("leaves a start the analyst actually recorded alone", () => {
+    const draft = createDraft("Recorded");
+    const recorded = insertStep(draft, "steps", {
+      kind: "action",
+      action: "goto",
+      value: "http://127.0.0.1:5174/login",
+    });
+
+    expect(dropProvisionalStart(recorded.draft)).toBe(recorded.draft);
+  });
+
+  it("keeps the suggestion once a real operation sits in front of it", () => {
+    const draft = draftOpeningAt("http://127.0.0.1:5174/login");
+    const withClick = insertStep(draft, "steps", {
+      kind: "action",
+      action: "click",
+      target: { name: "Sign in" },
+    });
+    const reordered: CaseDraft = {
+      ...withClick.draft,
+      sections: withClick.draft.sections.map((section) => ({
+        ...section,
+        steps: [...section.steps].reverse(),
+      })),
+    };
+
+    expect(dropProvisionalStart(reordered)).toBe(reordered);
+  });
+
+  it("never carries the suggestion into a published definition", () => {
+    const draft = draftOpeningAt("http://127.0.0.1:5174/login");
+    const definition = draftToDefinition(draft, {
+      uuid: "11111111-2222-3333-4444-555555555555",
+      id: "NAV-010",
+      revisionId: "66666666-7777-8888-9999-000000000000",
+    });
+
+    expect(JSON.stringify(definition)).not.toContain("provisional");
   });
 });

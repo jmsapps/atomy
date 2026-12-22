@@ -1,4 +1,10 @@
-import type { NewStep } from "./case-draft.js";
+import {
+  createDraft,
+  groupIntoInstruction,
+  insertStep,
+  type CaseDraft,
+  type NewStep,
+} from "./case-draft.js";
 import { stepForEvent, type RecorderEvent } from "./recorder.js";
 
 export interface ReduceOptions {
@@ -88,4 +94,50 @@ export function reduceEvents(
   }
 
   return out;
+}
+
+/** REC-03: one confirmed step, as the span of operation ordinals it covers. */
+export interface RecordedBoundary {
+  readonly from: number;
+  readonly to: number;
+  readonly text?: string;
+  readonly expectedResult?: string;
+}
+
+/**
+ * REC-03 / PROJ-04: turn a finished recording into a draft whose numbered steps are
+ * the boundaries the analyst confirmed with Save Step. Operations captured before
+ * the first boundary, including the seeded start navigation, belong to the first
+ * numbered step; anything after the last boundary stays its own step for review.
+ */
+export function draftFromRecording(
+  recorded: readonly ReducedStep[],
+  boundaries: readonly RecordedBoundary[],
+  title?: string,
+): CaseDraft {
+  let draft = createDraft(title);
+  const sectionId = draft.sections[0]?.id ?? "steps";
+  const owners = new Map<number, string[]>();
+
+  for (const entry of recorded) {
+    const inserted = insertStep(draft, sectionId, entry.step);
+    draft = inserted.draft;
+
+    const at = entry.sequences.length === 0 ? 0 : Math.min(...entry.sequences);
+    const index = boundaries.findIndex((boundary) => at <= boundary.to);
+    if (index === -1) continue;
+    const members = owners.get(index) ?? [];
+    members.push(inserted.stepId);
+    owners.set(index, members);
+  }
+
+  for (const [index, operationIds] of [...owners.entries()].sort((a, b) => a[0] - b[0])) {
+    const boundary = boundaries[index]!;
+    draft = groupIntoInstruction(draft, sectionId, operationIds, {
+      ...(boundary.text === undefined ? {} : { text: boundary.text }),
+      ...(boundary.expectedResult === undefined ? {} : { expectedResult: boundary.expectedResult }),
+    }).draft;
+  }
+
+  return { ...draft, selectedStepId: null, dirty: false };
 }

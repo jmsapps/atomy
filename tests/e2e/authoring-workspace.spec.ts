@@ -4,7 +4,7 @@ import { VITE_URL } from "../support/practice.js";
 
 async function openTarget(page: Page): Promise<void> {
   await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-  await page.getByRole("button", { name: "Open target" }).click();
+  await page.getByRole("button", { name: "Open browser" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 }
 
@@ -44,7 +44,7 @@ test.describe("first-run workspace (ST-4.1)", () => {
     await expect(field).toBeFocused();
     await page.keyboard.type(`${VITE_URL}/login`);
     await page.keyboard.press("Tab");
-    await expect(page.getByRole("button", { name: "Open target" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Open browser" })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
   });
@@ -58,7 +58,7 @@ test.describe("first-run workspace (ST-4.1)", () => {
     await page.getByLabel("Target element").fill("Sign in");
 
     await page.getByLabel("Target URL").fill("nonsense");
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByRole("alert")).toBeVisible();
 
     // The error costs neither the typed URL nor the draft.
@@ -79,7 +79,7 @@ test.describe("first-run workspace (ST-4.1)", () => {
       await expect(page.getByLabel(label)).toBeVisible();
     }
 
-    const button = page.getByRole("button", { name: "Open target" });
+    const button = page.getByRole("button", { name: "Open browser" });
     await button.focus();
     const outline = await button.evaluate((node) => getComputedStyle(node).outlineStyle);
     expect(outline).not.toBe("none");
@@ -165,7 +165,7 @@ test.describe("recording workspace (ST-4.2)", () => {
 
     await expect(page.getByText("Disconnected — capture paused")).toBeVisible();
     await expect(page.getByRole("button", { name: "Record", exact: true })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Open target" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Open browser" })).toBeDisabled();
   });
 
   test("selection follows stable step ids through edits and moves", async ({ page }) => {

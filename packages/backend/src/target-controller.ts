@@ -6,7 +6,8 @@ import {
   type TargetProfile,
   type TargetState,
 } from "@atomy/core";
-import { chromium, type Browser, type BrowserContext, type Frame, type Page } from "playwright";
+import { type Browser, type BrowserContext, type Frame, type Page } from "playwright";
+import { BrowserService } from "./browser-service.js";
 import { instrumentationSource } from "./instrumentation.js";
 import type { RecorderSession } from "./recorder-session.js";
 
@@ -21,6 +22,7 @@ export interface TargetControllerOptions {
   /** Headless is only for automated verification; QA always sees a real window. */
   readonly headless?: boolean;
   readonly navigationTimeoutMs?: number;
+  readonly browsers?: BrowserService;
   /** When supplied, every opened context carries the recording instrumentation. */
   readonly recorder?: RecorderSession;
 }
@@ -36,13 +38,17 @@ export class TargetController {
   #profile: TargetProfile | null = null;
   #state: TargetState = "closed";
   #detail: string | undefined;
-  readonly #headless: boolean;
+  readonly #browsers: BrowserService;
+  #viewport = { width: 1280, height: 720 };
   readonly #navigationTimeoutMs: number;
+  #editorOrigin: string | null = null;
   readonly #recorder: RecorderSession | undefined;
   readonly #listeners = new Set<(snapshot: TargetSnapshot) => void>();
 
   constructor(options: TargetControllerOptions = {}) {
-    this.#headless = options.headless ?? false;
+    this.#browsers =
+      options.browsers ??
+      new BrowserService({ settings: { authoring: options.headless === true ? "headless" : "headed" } });
     this.#navigationTimeoutMs = options.navigationTimeoutMs ?? 15_000;
     this.#recorder = options.recorder;
   }
@@ -67,6 +73,11 @@ export class TargetController {
     return this.#profile;
   }
 
+  /** The editor's own origin is never a recording destination. */
+  set editorOrigin(origin: string) {
+    this.#editorOrigin = origin;
+  }
+
   get page(): Page | null {
     return this.#page;
   }
@@ -78,22 +89,39 @@ export class TargetController {
     for (const listener of this.#listeners) listener(snapshot);
   }
 
+  /**
+   * NAV-01: Open browser with nothing chosen yet. The start page is Atomy's own,
+   * so it approves no origin: the strip stays off it and nothing can be captured
+   * there. Whatever the analyst navigates to next becomes the suggested start.
+   */
+  async openStartPage(url: string): Promise<void> {
+    await this.#open(url, {
+      startUrl: url,
+      baseUrl: url,
+      approvedOrigins: [],
+      environmentLabel: "Start page",
+    });
+  }
+
   /** Opens, or relaunches, the target window on an already validated absolute URL. */
   async openTarget(url: string): Promise<void> {
-    const profile = profileForTarget(url);
+    await this.#open(url, profileForTarget(url));
+  }
+
+  async #open(url: string, profile: TargetProfile): Promise<void> {
     this.#profile = profile;
     this.#publish("opening");
 
     try {
       await this.#closeWindow();
       if (!this.#browser?.isConnected()) {
-        this.#browser = await chromium.launch(
-          this.#headless ? { headless: true } : { headless: false, channel: "chrome" },
-        );
+        const launched = await this.#browsers.launch("recording");
+        this.#browser = launched.browser;
+        this.#viewport = launched.plan.viewport;
       }
       // A fresh isolated context every time: no editor token, storage or profile
       // is ever shared with the application under test (OPS-01).
-      this.#context = await this.#browser.newContext();
+      this.#context = await this.#browser.newContext({ viewport: this.#viewport });
       await this.#installInstrumentation(this.#context, profile.approvedOrigins);
       this.#page = await this.#context.newPage();
       this.#watchNavigation(this.#page);
@@ -123,10 +151,9 @@ export class TargetController {
     const recorder = this.#recorder;
     if (recorder === undefined) return;
 
-    const startUrl = this.#profile?.startUrl;
-    const start = startUrl === undefined ? null : new URL(startUrl);
-    const startPath = start === null ? "/" : start.pathname + start.search + start.hash;
-    recorder.configure(approvedOrigins, startPath.startsWith("//") ? startUrl! : startPath);
+    // NAV-01: the case owns where it starts, so the seeded opening navigation is
+    // the absolute page recording began on, not a path resolved against a profile.
+    recorder.configure(approvedOrigins, this.#profile?.startUrl ?? "/");
     // GUI-04: one init script, installed once per context, guarded inside the page.
     await context.addInitScript(instrumentationSource(recorder.sessionId));
     // GUI-07 / CRED-02: the page reaches the controller through these two bindings
@@ -151,17 +178,43 @@ export class TargetController {
   }
 
   #watchNavigation(page: Page): void {
-    const recorder = this.#recorder;
-    if (recorder === undefined) return;
     page.on("framenavigated", (frame) => {
       if (frame !== page.mainFrame()) return;
       const url = frame.url();
+      const recorder = this.#recorder;
+      if (recorder === undefined || recorder.mode === "idle" || recorder.mode === "stopped") {
+        this.#adopt(url);
+      }
+      if (recorder === undefined) return;
       recorder.noteNavigation(url, url);
       void recorder
         .checkOrigin(page, url)
         .then(() => recorder.reattach(page))
         .then(() => recorder.mountChrome(page));
     });
+  }
+
+  /**
+   * NAV-01: exploring before recording is free, and every page it reaches becomes
+   * the destination a recording would start from. Nothing is captured by moving:
+   * this only changes what Record would suggest.
+   */
+  #adopt(url: string): void {
+    const parsed = (() => {
+      try {
+        return new URL(url);
+      } catch {
+        return null;
+      }
+    })();
+    if (parsed === null) return;
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+    if (parsed.origin === this.#editorOrigin) return;
+    if (this.#profile?.startUrl === parsed.toString()) return;
+
+    this.#profile = profileForTarget(parsed.toString());
+    this.#recorder?.configure(this.#profile.approvedOrigins, this.#profile.startUrl);
+    if (this.#state === "open") this.#publish("open");
   }
 
   /** Capture must pause outside the approved origins (GUI-02). */

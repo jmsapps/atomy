@@ -1,6 +1,12 @@
 import type { Step } from "./case-draft.js";
 import type { DatasetBinding } from "./datasets.js";
 import { validateInstructionBoundaries, type Instruction } from "./instructions.js";
+import {
+  CREDENTIAL_ROLES,
+  isCredentialId,
+  isLegacyAlias,
+  type CredentialReference,
+} from "./credentials.js";
 
 export const SCHEMA_VERSION = 2;
 
@@ -35,6 +41,8 @@ export interface CaseDefinition {
   readonly tags?: readonly string[];
   /** BLK-04: the table revision and rows this case runs against. */
   readonly dataset?: DatasetBinding;
+  /** CRED-01: the saved values this case fills, as opaque portable references. */
+  readonly credentials?: readonly CredentialReference[];
   readonly sections: readonly SectionDefinition[];
 }
 
@@ -71,6 +79,9 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
       reason: `unsupported schema version ${String(definition.schemaVersion)}`,
     });
   }
+
+  const declaredCredentials = (definition.credentials ?? []).map((entry) => entry.id);
+  errors.push(...validateCredentialReferences(entity, definition.credentials ?? []));
 
   const sectionIds = new Set<string>();
   const stepIds = new Set<string>();
@@ -117,7 +128,7 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
           });
         }
         if (step.action === "fill") {
-          errors.push(...validateFillValue(entity, path, step));
+          errors.push(...validateFillValue(entity, path, step, declaredCredentials));
         }
       }
 
@@ -162,14 +173,64 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
 }
 
 
-function validateFillValue(entity: string, path: string, step: Step): readonly ValidationError[] {
+/**
+ * CRED-01: a declared reference is opaque, carries its safe context, and is the
+ * only thing a definition says about a saved value. A value, a vault handle or a
+ * private display name here would travel with the case, so none are accepted.
+ */
+function validateCredentialReferences(
+  entity: string,
+  references: readonly CredentialReference[],
+): readonly ValidationError[] {
+  const errors: ValidationError[] = [];
+  const seen = new Set<string>();
+
+  for (const [index, reference] of references.entries()) {
+    const path = `credentials[${index}]`;
+    if (!isCredentialId(reference.id) || isLegacyAlias(reference.id)) {
+      errors.push({ entity, path, field: "id", reason: `${reference.id} is not a portable credential identity` });
+    }
+    if (seen.has(reference.id)) {
+      errors.push({ entity, path, field: "id", reason: `duplicate credential reference ${reference.id}` });
+    }
+    seen.add(reference.id);
+
+    if (!(CREDENTIAL_ROLES as readonly string[]).includes(reference.role)) {
+      errors.push({ entity, path, field: "role", reason: `unknown credential role ${String(reference.role)}` });
+    }
+    for (const field of ["site", "field"] as const) {
+      if (typeof reference[field] !== "string" || reference[field] === "") {
+        errors.push({ entity, path, field, reason: `a credential reference needs its ${field}` });
+      }
+    }
+    for (const leaked of ["value", "secret", "handle", "localName"]) {
+      if (Object.prototype.hasOwnProperty.call(reference, leaked)) {
+        errors.push({ entity, path, field: leaked, reason: `${leaked} must not travel with a definition` });
+      }
+    }
+  }
+
+  return errors;
+}
+
+function validateFillValue(
+  entity: string,
+  path: string,
+  step: Step,
+  declared: readonly string[],
+): readonly ValidationError[] {
   const value = step.value ?? "";
   const match = CREDENTIAL_REFERENCE.exec(value);
 
   if (match !== null) {
-    const alias = match[1]?.trim() ?? "";
-    if (!(CREDENTIAL_ALIASES as readonly string[]).includes(alias)) {
-      return [{ entity, path, field: "value", reason: `unknown credential alias ${alias}` }];
+    const id = match[1]?.trim() ?? "";
+    // CRED-01 / §8.2: an opaque reference the definition declares, or one of the
+    // POC's two aliases, which stay readable and bind like anything else.
+    if (!isLegacyAlias(id) && !declared.includes(id)) {
+      return [{ entity, path, field: "value", reason: `unknown credential reference ${id}` }];
+    }
+    if (!isCredentialId(id)) {
+      return [{ entity, path, field: "value", reason: `${id} is not a portable credential identity` }];
     }
     return [];
   }

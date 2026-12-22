@@ -1,5 +1,6 @@
 import type { NewStep, StepTarget } from "@atomy/core";
-import { chromium, type Locator, type Page } from "playwright";
+import { type Locator, type Page } from "playwright";
+import { BrowserService } from "./browser-service.js";
 import type { CredentialPair } from "./step-execution.js";
 
 export interface ReplayStepResult {
@@ -19,6 +20,7 @@ export interface ReplayOptions {
   readonly startUrl: string;
   readonly credentials?: CredentialPair;
   readonly headless?: boolean;
+  readonly browsers?: BrowserService;
   readonly timeoutMs?: number;
 }
 
@@ -72,14 +74,17 @@ export async function replay(
   steps: readonly NewStep[],
   options: ReplayOptions,
 ): Promise<ReplayResult> {
-  const browser = await chromium.launch({ headless: options.headless ?? true });
+  const browsers =
+    options.browsers ??
+    new BrowserService({ settings: { authoring: options.headless === false ? "headed" : "headless" } });
+  const { browser, plan } = await browsers.launch("setup");
   const timeout = options.timeoutMs ?? 10_000;
   const results: ReplayStepResult[] = [];
   let finalUrl: string | null = null;
 
   try {
     // A fresh context: no addInitScript, no binding, nothing of Atomy's inside it.
-    const context = await browser.newContext();
+    const context = await browser.newContext({ viewport: plan.viewport });
     const page = await context.newPage();
     await page.goto(options.startUrl, { timeout, waitUntil: "domcontentloaded" });
 

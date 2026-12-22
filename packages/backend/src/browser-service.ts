@@ -1,0 +1,139 @@
+import {
+  DEFAULT_BROWSER_SETTINGS,
+  channelExecutables,
+  detectInstallations,
+  renderingProfile,
+  resolveLaunch,
+  viewportProblem,
+  type BrowserChannel,
+  type BrowserInstallation,
+  type BrowserSettings,
+  type BrowserUse,
+  type LaunchPlan,
+  type LaunchResolution,
+  type Platform,
+} from "@atomy/core";
+import { existsSync } from "node:fs";
+import { chromium, type Browser } from "playwright";
+
+export interface BrowserServiceOptions {
+  readonly platform?: Platform;
+  readonly settings?: Partial<BrowserSettings>;
+  readonly exists?: (path: string) => boolean;
+  readonly bundledPath?: () => string | null;
+  readonly launcher?: (plan: LaunchPlan) => Promise<Browser>;
+}
+
+export class BrowserUnavailableError extends Error {
+  readonly remedy: string;
+
+  constructor(reason: string, remedy: string) {
+    super(`${reason} ${remedy}`);
+    this.name = "BrowserUnavailableError";
+    this.remedy = remedy;
+  }
+}
+
+function currentPlatform(): Platform {
+  return process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
+}
+
+function bundledChromium(): string | null {
+  try {
+    const path = chromium.executablePath();
+    return path === "" ? null : path;
+  } catch {
+    return null;
+  }
+}
+
+export class BrowserService {
+  readonly #platform: Platform;
+  readonly #exists: (path: string) => boolean;
+  readonly #bundledPath: () => string | null;
+  readonly #launcher: (plan: LaunchPlan) => Promise<Browser>;
+  #settings: BrowserSettings;
+  #installations: readonly BrowserInstallation[];
+  #builds = new Map<BrowserChannel, string>();
+
+  constructor(options: BrowserServiceOptions = {}) {
+    this.#platform = options.platform ?? currentPlatform();
+    this.#exists = options.exists ?? existsSync;
+    this.#bundledPath = options.bundledPath ?? bundledChromium;
+    this.#launcher =
+      options.launcher ??
+      ((plan) =>
+        chromium.launch(
+          plan.channelArg === null
+            ? { headless: plan.headless }
+            : { headless: plan.headless, channel: plan.channelArg },
+        ));
+    this.#settings = { ...DEFAULT_BROWSER_SETTINGS, ...options.settings };
+    this.#installations = this.refresh();
+  }
+
+  get platform(): Platform {
+    return this.#platform;
+  }
+
+  refresh(): readonly BrowserInstallation[] {
+    const bundled = this.#bundledPath();
+    this.#installations = detectInstallations({
+      platform: this.#platform,
+      bundledPath: bundled,
+      bundledBuild: this.#builds.get("chromium") ?? null,
+      locate: (channel) =>
+        channelExecutables(this.#platform, channel).find((path) => this.#exists(path)) ?? null,
+    }).map((entry) => ({ ...entry, build: this.#builds.get(entry.channel) ?? entry.build }));
+    return this.#installations;
+  }
+
+  get installations(): readonly BrowserInstallation[] {
+    return this.#installations;
+  }
+
+  get settings(): BrowserSettings {
+    return this.#settings;
+  }
+
+  select(next: Partial<BrowserSettings>): { ok: true } | { ok: false; error: string } {
+    const wanted: BrowserSettings = { ...this.#settings, ...next };
+    const problem = viewportProblem(wanted.viewport);
+    if (problem !== null) return { ok: false, error: problem };
+
+    if (next.channel !== undefined && next.channel !== this.#settings.channel) {
+      const installation = this.#installations.find((entry) => entry.channel === next.channel);
+      if (installation === undefined || !installation.available) {
+        const resolution = resolveLaunch(wanted, this.#installations, "recording");
+        return {
+          ok: false,
+          error: resolution.ok ? "That browser is not available." : `${resolution.reason} ${resolution.remedy}`,
+        };
+      }
+    }
+
+    this.#settings = wanted;
+    return { ok: true };
+  }
+
+  resolve(use: BrowserUse): LaunchResolution {
+    return resolveLaunch(this.#settings, this.#installations, use);
+  }
+
+  async launch(use: BrowserUse): Promise<{ browser: Browser; plan: LaunchPlan }> {
+    const resolution = this.resolve(use);
+    if (!resolution.ok) throw new BrowserUnavailableError(resolution.reason, resolution.remedy);
+
+    const browser = await this.#launcher(resolution.plan);
+    this.#builds.set(resolution.plan.channel, browser.version());
+    this.refresh();
+    return { browser, plan: resolution.plan };
+  }
+
+  profileFor(plan: LaunchPlan): string {
+    return renderingProfile(plan, {
+      platform: this.#platform,
+      build: this.#builds.get(plan.channel) ?? null,
+    });
+  }
+}

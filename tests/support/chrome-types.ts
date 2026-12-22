@@ -14,3 +14,20 @@ declare global {
 }
 
 export {};
+
+declare global {
+  interface Window {
+    __atomyMenuState?: () => {
+      open: boolean;
+      head: string;
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+    } | null;
+    __atomyConfirmCheck?: () => boolean;
+    __atomyCancelMenu?: () => boolean;
+    __atomySetPickModifier?: (modifier: string) => string;
+    __atomyCaptureStatus?: () => string | null;
+  }
+}

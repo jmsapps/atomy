@@ -251,3 +251,75 @@ describe("admitting only what the controller saw (ST-2.1)", () => {
     });
   });
 });
+
+describe("a check confirmed in the element menu (ST-3.1)", () => {
+  const APPROVED = "http://127.0.0.1:5174";
+  const inTheMainFrame = { frameUrl: `${APPROVED}/login`, mainFrame: true, current: true };
+
+  const confirmed = {
+    ...BASE,
+    type: "check" as const,
+    target: { tag: "h2", role: "heading", name: "Recent activity", matchCount: 1 },
+    property: "visibility",
+    operator: "visible",
+  };
+
+  it("becomes an assert step on the picked target", () => {
+    const state = createAdmissionState("s1", [APPROVED]);
+    const admitted = admit(state, confirmed, inTheMainFrame);
+    expect(admitted.ok).toBe(true);
+    if (!admitted.ok) return;
+
+    expect(stepForEvent(admitted.event)).toEqual({
+      kind: "assert",
+      target: { role: "heading", name: "Recent activity" },
+      operator: "visible",
+      property: "visibility",
+    });
+  });
+
+  it("carries the expected text of a text check", () => {
+    const text = parseRecorderEvent({
+      ...confirmed,
+      property: "text",
+      operator: "equals",
+      expected: "Recent activity",
+    });
+    expect(stepForEvent(text as RecorderEvent)).toMatchObject({
+      kind: "assert",
+      operator: "equals",
+      expected: "Recent activity",
+    });
+  });
+
+  it("marks an ambiguous target so it cannot be saved unscoped", () => {
+    const many = parseRecorderEvent({
+      ...confirmed,
+      target: { ...confirmed.target, matchCount: 3 },
+    });
+    expect(stepForEvent(many as RecorderEvent)).toMatchObject({ ambiguous: true });
+  });
+
+  it("defaults to a visibility check when none was named", () => {
+    const bare = parseRecorderEvent({
+      sessionId: "s1",
+      documentId: "d1",
+      frameUrl: `${APPROVED}/login`,
+      sequence: 1,
+      type: "check",
+      target: { tag: "h2", role: "heading", name: "Recent activity", matchCount: 1 },
+    });
+    expect(stepForEvent(bare as RecorderEvent)).toMatchObject({ operator: "visible" });
+  });
+
+  it.each([["sudo"], ["drop"], ["visible; drop"], [7], [{}]])(
+    "refuses %s as an operator",
+    (operator) => {
+      expect(parseRecorderEvent({ ...confirmed, operator })).toBeNull();
+    },
+  );
+
+  it("refuses a property outside the assertion matrix", () => {
+    expect(parseRecorderEvent({ ...confirmed, property: "credentials" })).toBeNull();
+  });
+});

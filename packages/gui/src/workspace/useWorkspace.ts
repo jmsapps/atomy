@@ -3,6 +3,7 @@ import {
   addSection,
   createDraft,
   dependentSteps,
+  dropProvisionalStart,
   moveSection,
   moveStepToSection,
   removeSection,
@@ -14,6 +15,7 @@ import {
   moveStep,
   removeStep,
   selectStep,
+  selfStarting,
   updateStep,
   type CaseDraft,
   type NewStep,
@@ -126,7 +128,16 @@ export function useWorkspace(): Workspace {
       ),
     insertBlock: (block, bindings) =>
       change((current) => {
-        const inserted = insertStep(current, current.sections.at(-1)?.id ?? "steps", {
+        // NAV-01: a self-starting block inserted as the first operation supplies
+        // the case's start, so the suggested opening navigation gives way to it.
+        const nothingYet = current.sections
+          .flatMap((section) => section.steps)
+          .every((step) => step.provisional === true);
+        const base =
+          nothingYet && selfStarting((block.steps ?? []) as readonly Step[])
+            ? dropProvisionalStart(current)
+            : current;
+        const inserted = insertStep(base, base.sections.at(-1)?.id ?? "steps", {
           kind: "block",
           blockRef: {
             uuid: block.uuid,

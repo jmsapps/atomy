@@ -17,7 +17,7 @@ test.describe("target lifecycle", () => {
     const field = page.getByLabel("Target URL");
     for (const invalid of ["127.0.0.1:5174", "file:///etc/passwd", "javascript:alert(1)"]) {
       await field.fill(invalid);
-      await page.getByRole("button", { name: "Open target" }).click();
+      await page.getByRole("button", { name: "Open browser" }).click();
 
       const alert = page.getByRole("alert");
       await expect(alert).toBeVisible();
@@ -34,7 +34,7 @@ test.describe("target lifecycle", () => {
     const unreachable = "http://127.0.0.1:9/never-listening";
     const field = page.getByLabel("Target URL");
     await field.fill(unreachable);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
 
     await expect(page.getByRole("alert")).toContainText("Could not open");
     await expect(field).toHaveValue(unreachable);
@@ -42,7 +42,7 @@ test.describe("target lifecycle", () => {
 
     // The draft survives, so a correction is one edit away.
     await field.fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
   });
 
@@ -55,7 +55,7 @@ test.describe("target lifecycle", () => {
     await expect(page.getByText("No target open", { exact: true })).toBeVisible();
     expect(editor.controller.page).toBeNull();
 
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
     expect(editor.controller.page).not.toBeNull();
   });
@@ -64,7 +64,7 @@ test.describe("target lifecycle", () => {
     editor = await startEditor();
     await page.goto(editor.url);
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
     const target = editor.controller.page;
@@ -106,7 +106,7 @@ test.describe("target lifecycle", () => {
     await page.goto(editor.url);
 
     await page.getByLabel("Target URL").fill(`${ALT_VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
     await expect(page.getByText(`${ALT_VITE_URL}/login`)).toBeVisible();
 
@@ -115,7 +115,7 @@ test.describe("target lifecycle", () => {
     expect(editor.controller.page).toBeNull();
 
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
     expect(new URL(editor.controller.page!.url()).origin).toBe(VITE_URL);
   });
@@ -145,7 +145,7 @@ test.describe("one recorder strip through navigation (ST-2.2)", () => {
     editor = await startEditor();
     await page.goto(editor.url);
     await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
     await expect(page.getByText("Target open", { exact: true })).toBeVisible();
   }
 

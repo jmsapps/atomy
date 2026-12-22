@@ -3,6 +3,9 @@ import { useState, type ReactNode } from "react";
 
 export interface RecordingPanelProps {
   readonly mode: "idle" | "recording" | "paused" | "stopped";
+  readonly kind: "case" | "block";
+  readonly kindLocked: boolean;
+  onSetKind(kind: "case" | "block"): void;
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
@@ -285,6 +288,24 @@ export function RecordingPanel(props: RecordingPanelProps): ReactNode {
         {props.pauseReason !== null && (
           <p className="muted" id="pause-reason">
             {props.pauseReason}
+          </p>
+        )}
+
+        <div className="field">
+          <label htmlFor="recording-kind">Recording kind</label>
+          <select
+            id="recording-kind"
+            value={props.kind}
+            disabled={props.kindLocked}
+            onChange={(event) => props.onSetKind(event.target.value as "case" | "block")}
+          >
+            <option value="case">Case</option>
+            <option value="block">Block</option>
+          </select>
+        </div>
+        {props.kindLocked && (
+          <p className="muted" id="kind-locked">
+            Save or discard this recording to change what it becomes.
           </p>
         )}
 

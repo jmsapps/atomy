@@ -421,3 +421,95 @@ describe("rendering and refusals (ST-18.1)", () => {
     expect(err[0]).toContain("No run");
   });
 });
+
+describe("naming a project when the workspace holds several (ST-4.1)", () => {
+  function seed(projectName: string, tcid: string, name: string): { id: string; uuid: string } {
+    const id = store.createWorkspace(projectName).id;
+    const uuid = store.createCase(id, tcid, name);
+    const definition = { ...plainCase(uuid, tcid), name };
+    store.saveSnapshot(uuid, definition, { expectedActiveRevisionId: null });
+    return { id, uuid };
+  }
+
+  it("keeps working without --project when the workspace holds one", async () => {
+    const uuid = store.createCase(workspace, "0007", "The only seven");
+    store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--case", "0007", "--profile", "http://127.0.0.1:5174"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_PASS);
+    expect(err.join(" ")).not.toContain("--project");
+  });
+
+  it("refuses to guess once a second project exists, and names the choices", async () => {
+    const uuid = store.createCase(workspace, "0007", "The first seven");
+    store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
+    seed("Bob", "0007", "Bob's seven");
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--case", "0007", "--profile", "http://127.0.0.1:5174"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(err.join(" ")).toContain("--project");
+    expect(err.join(" ")).toContain("Bob");
+  });
+
+  it("plans the named project's own 0007, not the other one", async () => {
+    const mine = store.createCase(workspace, "0007", "The first seven");
+    store.saveSnapshot(mine, plainCase(mine, "0007"), { expectedActiveRevisionId: null });
+    const bob = seed("Bob", "0007", "Bob's seven");
+
+    const code = await runCli(
+      [
+        "plan",
+        "--workspace",
+        file,
+        "--project",
+        "Bob",
+        "--case",
+        "0007",
+        "--profile",
+        "http://127.0.0.1:5174",
+        "--json",
+      ],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_PASS);
+
+    const printed = out.join("\n");
+    expect(printed).toContain(bob.uuid);
+    expect(printed).not.toContain(mine);
+  });
+
+  it("reports a project that is not in this workspace", async () => {
+    const uuid = store.createCase(workspace, "0007", "The only seven");
+    store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--project", "Nowhere", "--case", "0007"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(err.join(" ")).toContain("No project Nowhere");
+  });
+
+  it("refuses a project name shared by two projects and asks for the id", async () => {
+    seed("Shared", "0001", "One");
+    seed("Shared", "0002", "Two");
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--project", "Shared", "--case", "0001"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(err.join(" ")).toContain("project id");
+  });
+});

@@ -16,6 +16,8 @@ export * from "./package-graph.js";
 export * from "./assertions.js";
 export * from "./screenshots.js";
 export * from "./baselines.js";
+export * from "./browsers.js";
+export * from "./credentials.js";
 export * from "./framing.js";
 export * from "./versioning.js";
 export * from "./provenance.js";

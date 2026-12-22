@@ -1,4 +1,5 @@
-import type { ActionName, NewStep, StepTarget } from "./case-draft.js";
+import type { ActionName, AssertOperator, NewStep, StepTarget } from "./case-draft.js";
+import { ASSERT_PROPERTIES, OPERATORS_BY_PROPERTY, type AssertProperty } from "./assertions.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 
 export type RecorderEventType =
@@ -13,7 +14,9 @@ export type RecorderEventType =
   /** REC-03: a reviewed gap that becomes a manual step in the case. */
   | "manual-gap"
   /** SHOT-01: a one-click evidence checkpoint. */
-  | "screenshot";
+  | "screenshot"
+  /** CHECK-01: a check the analyst confirmed in the element menu. */
+  | "check";
 
 export interface SerializedTarget {
   readonly role?: string;
@@ -56,6 +59,10 @@ export interface RecorderEvent {
   readonly navigationKind?: "initial" | "caused" | "deliberate";
   /** Present on a screenshot event. */
   readonly checkpoint?: ScreenshotCheckpoint;
+  /** CHECK-01: present on a confirmed check. */
+  readonly operator?: AssertOperator;
+  readonly property?: AssertProperty;
+  readonly expected?: string;
 }
 
 export type RejectionReason =
@@ -91,7 +98,11 @@ export interface Rejected {
 
 export type Admission = Accepted | Rejected;
 
+const CHECK_OPERATORS = new Set<string>(Object.values(OPERATORS_BY_PROPERTY).flat());
+const CHECK_PROPERTIES = new Set<string>(ASSERT_PROPERTIES);
+
 const EVENT_TYPES = new Set<string>([
+  "check",
   "click",
   "input-commit",
   "change",
@@ -129,6 +140,11 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
 
   const sensitive = record["sensitive"] === true;
   const value = record["value"];
+  const operator = record["operator"];
+  const property = record["property"];
+
+  if (operator !== undefined && !CHECK_OPERATORS.has(operator as string)) return null;
+  if (property !== undefined && !CHECK_PROPERTIES.has(property as string)) return null;
 
   // CRED-02: a binding, a confirmation and a checkpoint are the controller's to
   // record. A page claiming any of them is proposing a privileged edit, not an
@@ -153,6 +169,9 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     ...(typeof record["checked"] === "boolean" ? { checked: record["checked"] } : {}),
     ...(typeof record["key"] === "string" ? { key: record["key"] } : {}),
     ...(typeof record["url"] === "string" ? { url: record["url"] } : {}),
+    ...(operator === undefined ? {} : { operator: operator as AssertOperator }),
+    ...(property === undefined ? {} : { property: property as AssertProperty }),
+    ...(typeof record["expected"] === "string" ? { expected: record["expected"] } : {}),
     ...(sensitive ? { sensitive: true } : {}),
     ...(record["navigationKind"] === "initial" ||
     record["navigationKind"] === "caused" ||
@@ -301,6 +320,17 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
       return {
         kind: "manual",
         description: `Performed by hand: ${event.value ?? "capture was paused"}`,
+      };
+    // CHECK-01: a check the analyst confirmed in the element menu. It names a
+    // target, an operator and an expectation, and carries nothing privileged.
+    case "check":
+      return {
+        kind: "assert",
+        ...(target === undefined ? {} : { target }),
+        ...(event.target !== undefined && event.target.matchCount > 1 ? { ambiguous: true } : {}),
+        operator: event.operator ?? "visible",
+        ...(event.property === undefined ? {} : { property: event.property }),
+        ...(event.expected === undefined ? {} : { expected: event.expected }),
       };
     case "pick":
     case "gap":

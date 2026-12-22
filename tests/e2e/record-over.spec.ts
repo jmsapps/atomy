@@ -78,7 +78,7 @@ for (const target of TARGETS) {
       await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
       await page.getByRole("button", { name: "Use these credentials" }).click();
       await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open target" }).click();
+      await page.getByRole("button", { name: "Open browser" }).click();
       await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
       await page.getByRole("button", { name: "Library", exact: true }).click();
