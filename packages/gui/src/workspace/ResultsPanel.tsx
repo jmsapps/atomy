@@ -28,7 +28,7 @@ export function ResultsPanel({
   run,
 }: {
   workspace: Workspace;
-  onGoToStep: (stepId: string) => void;
+  onGoToStep: (stepId: string, occurrence?: string) => void;
   run: {
     summary: RunSummaryMessage | null;
     steps: readonly RunStepMessage[];

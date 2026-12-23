@@ -556,6 +556,7 @@ export interface RunSummaryMessage {
 
 export interface RunStepMessage {
   readonly stepId: string;
+  readonly occurrence?: string;
   readonly instruction: string;
   readonly status: string;
   readonly expected?: string;

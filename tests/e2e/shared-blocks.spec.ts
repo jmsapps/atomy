@@ -1065,3 +1065,76 @@ test.describe("publishing a shared fix from a case (ST-12.3, MVP-28)", () => {
     expect(published.steps.map((step) => step.action)).toEqual(["goto", "click"]);
   });
 });
+
+test.describe("fixing a shared block from its failing step (ST-12.3, MVP-11)", () => {
+  test("opens the nested step from a current and a past result, then edits its owner", async ({ page }) => {
+    const workspaceId = store.listWorkspaces()[0]!.id;
+    const inner = store.createBlock(workspaceId, "BLK-LOGIN", "Login");
+    const broken = sharedLogin(inner, VITE_URL);
+    const innerRevision = store.saveBlock(inner, {
+      ...broken,
+      steps: [broken.steps[0]!, { ...broken.steps[1]!, target: { role: "button", name: "Log on" } }],
+    }).revisionId;
+    const outer = store.createBlock(workspaceId, "BLK-START", "Start");
+    const outerRevision = store.saveBlock(outer, {
+      ...sharedLogin(outer, VITE_URL),
+      id: "BLK-START",
+      name: "Start",
+      steps: [
+        {
+          id: "nested",
+          kind: "block",
+          enabled: true,
+          occurrenceId: "nested",
+          blockRef: { uuid: inner, revisionId: innerRevision, id: "BLK-LOGIN", name: "Login", follow: "latest" },
+        },
+      ],
+    }).revisionId;
+    const caseUuid = store.createCase(workspaceId, "F-01", "F-01");
+    store.saveSnapshot(
+      caseUuid,
+      caseOn(caseUuid, "F-01", {
+        uuid: outer,
+        revisionId: outerRevision,
+        id: "BLK-START",
+        name: "Start",
+        follow: "latest",
+      }),
+    );
+
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await go(page, "Library");
+    await page.getByRole("button", { name: "Open F-01" }).click();
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.locator("#run-outcome")).toContainText("Failed", { timeout: 60_000 });
+
+    const failing = page.getByRole("button", { name: /^Go to failing step/ });
+    await failing.click();
+    await expect(page.locator("#block-child")).toContainText("Log on");
+    await expect(page.locator("#block-child-owner")).toContainText("Login");
+    await expect(page.locator("#edit-shared-block")).toBeFocused();
+
+    await go(page, "Library");
+    await page.getByRole("button", { name: "Open F-01" }).click();
+    await expect(failing).toHaveCount(0);
+    await go(page, "Library");
+    await page.getByRole("button", { name: /^Open run from/ }).click();
+    await expect(page.locator("#run-readonly")).toBeVisible();
+    await go(page, "Case");
+    await failing.click();
+    await expect(page.locator("#block-child")).toContainText("Log on");
+
+    await page.locator("#edit-shared-block").click();
+    await expect(page.getByRole("heading", { name: "Editing shared block · Login" })).toBeVisible();
+    await expect(page.getByLabel("Target element")).toHaveValue("Log on");
+    await page.getByLabel("Target element").fill("Sign in");
+    await page.locator("#save-shared-block").click();
+    await page.locator("#confirm-shared-block").click();
+    await expect(page.getByRole("heading", { name: /Editing shared block/ })).toHaveCount(0);
+    expect(store.readActiveBlock(inner)!.steps[1]!.target?.name).toBe("Sign in");
+    expect(store.readActiveBlock(outer)!.revisionId).toBe(outerRevision);
+  });
+});

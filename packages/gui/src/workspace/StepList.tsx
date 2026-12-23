@@ -54,6 +54,8 @@ export function StepList({
   onExpandOccurrence,
   selectedChild = null,
   onSelectChild,
+  reveal = null,
+  onRevealed,
 }: {
   workspace: Workspace;
   onExtractBlock?: (blockId: string, name: string, stepIds: readonly string[]) => void;
@@ -68,6 +70,8 @@ export function StepList({
   onExpandOccurrence?: (occurrenceId: string) => void;
   selectedChild?: BlockChildSelection | null;
   onSelectChild?: (child: BlockChildSelection | null) => void;
+  reveal?: string | null;
+  onRevealed?: (found: boolean) => void;
 }): ReactNode {
   const steps = workspace.steps;
   const listRef = useRef<HTMLDivElement>(null);
@@ -142,6 +146,35 @@ export function StepList({
     if (closing && selectedChild?.occurrenceId === occurrenceId) onSelectChild?.(null);
     else onExpandOccurrence?.(occurrenceId);
   };
+
+  useEffect(() => {
+    if (reveal === null) return;
+    const [, , referenceId] = reveal.split("/");
+    const step = steps.find((entry) =>
+      entry.operations.some((operation) => occurrenceOf(operation) === referenceId),
+    );
+    const index = step?.operations.findIndex((operation) => occurrenceOf(operation) === referenceId) ?? -1;
+    const operation = step?.operations[index];
+    if (referenceId === undefined || step === undefined || operation === undefined) {
+      onRevealed?.(false);
+      return;
+    }
+    const expansion = expansions[referenceId];
+    if (expansion === undefined) {
+      onExpandOccurrence?.(referenceId);
+      return;
+    }
+    const label = step.operations.length === 1 ? `${step.number}` : `${step.number}.${index + 1}`;
+    const inCase = (occurrence: string): string => occurrence.split("/").slice(1).join("/");
+    const child = childrenOf(operation, label).find((entry) => inCase(entry.occurrence) === inCase(reveal));
+    setOpened((current) => [...current, step.instruction.id]);
+    setOpenBlocks((current) => (current.includes(referenceId) ? current : [...current, referenceId]));
+    if (workspace.draft.sections.find((section) => section.id === step.sectionId)?.collapsed === true) {
+      workspace.toggleCollapsed(step.sectionId);
+    }
+    if (child !== undefined) selectChild(child);
+    onRevealed?.(child !== undefined);
+  }, [reveal, expansions]);
 
   // The rows an arrow key walks: every numbered step, plus the operations of the
   // ones that are open. A step with one operation is a single row.

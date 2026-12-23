@@ -226,6 +226,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     caseDraft: CaseDraft;
     occurrence: string;
   } | null>(null);
+  const [reveal, setReveal] = useState<string | null>(null);
+  const [focusSharedEdit, setFocusSharedEdit] = useState(false);
   const [blockReview, setBlockReview] = useState<BlockReviewEvent | null>(null);
   const [sharedError, setSharedError] = useState("");
   const sharedRef = useRef(shared);
@@ -565,9 +567,28 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   }, []);
 
   const goToStep = useCallback(
-    (stepId: string): void => {
-      workspace.select(stepId);
+    (stepId: string, occurrence?: string): void => {
       setTab("results");
+      const parts = occurrence?.split("#")[0]?.split("/") ?? [];
+      if (parts.length > 3) {
+        if (sharedRef.current !== null) {
+          setError("Go back to the case before following a result into a block.");
+          return;
+        }
+        const reference = workspace.draft.sections
+          .flatMap((section) => section.steps)
+          .find((step) => step.kind === "block" && (step.occurrenceId ?? step.id) === parts[2]);
+        if (reference === undefined) {
+          setError("This case no longer uses the block that step ran in.");
+          return;
+        }
+        setError("");
+        setBlockChild(null);
+        workspace.select(reference.id);
+        setReveal(parts.join("/"));
+        return;
+      }
+      workspace.select(stepId);
       window.requestAnimationFrame(() => {
         const field =
           document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
@@ -689,8 +710,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     setShared({ block, caseDraft: workspace.draft, occurrence: [openCaseUuid, ...chain].join("/") });
     setSharedError("");
     setBlockChild(null);
-    workspace.replace(
-      definitionToDraft({
+    const failing = blockChild?.occurrence.split("/").at(-1);
+    const blockDraft = definitionToDraft({
         uuid: block.uuid,
         name: block.name,
         sections: [
@@ -701,7 +722,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             ...(block.instructions === undefined ? {} : { instructions: block.instructions }),
           },
         ],
-      }),
+    });
+    workspace.replace(
+      block.steps.some((step) => step.id === failing)
+        ? { ...blockDraft, selectedStepId: failing! }
+        : blockDraft,
     );
   };
 
@@ -722,6 +747,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       if (result?.ok === false) setSharedError(result.error ?? "That block could not be saved.");
     });
   };
+
+  useEffect(() => {
+    if (!focusSharedEdit) return;
+    const button = document.querySelector<HTMLButtonElement>("#edit-shared-block:enabled");
+    if (button === null) return;
+    button.focus();
+    setFocusSharedEdit(false);
+  }, [focusSharedEdit, blockChild, blocks]);
 
   // A reference the analyst moved away from takes its open child with it.
   useEffect(() => {
@@ -1799,6 +1832,15 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 expansions={expansions}
                 selectedChild={blockChild}
                 onSelectChild={setBlockChild}
+                reveal={reveal}
+                onRevealed={(found) => {
+                  setReveal(null);
+                  if (!found) {
+                    setError("The block no longer runs that step.");
+                    return;
+                  }
+                  setFocusSharedEdit(true);
+                }}
                 onExpandOccurrence={(occurrenceId) =>
                   void send({
                     type: "expand-occurrence",

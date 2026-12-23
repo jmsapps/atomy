@@ -126,6 +126,7 @@ function blockedExpansion(
 function stepMessage(step: RunStepRecord) {
   return {
     stepId: step.stepId,
+    occurrence: step.occurrence,
     instruction: step.instruction,
     status: step.status,
     ...(step.expected === undefined ? {} : { expected: step.expected }),

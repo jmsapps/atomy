@@ -24,7 +24,7 @@ export interface RunResultPanelProps {
   readonly progress: { index: number; total: number } | null;
   readonly readOnly: boolean;
   readonly diagnostic?: boolean;
-  onGoToStep(stepId: string): void;
+  onGoToStep(stepId: string, occurrence?: string): void;
 }
 
 export function RunResultPanel(props: RunResultPanelProps): ReactNode {
@@ -94,11 +94,11 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
                   )}
                 </td>
                 <td>
-                  {step.status === "failed" && !props.readOnly && (
+                  {step.status === "failed" && (
                     <button
                       type="button"
                       className="secondary"
-                      onClick={() => props.onGoToStep(step.stepId)}
+                      onClick={() => props.onGoToStep(step.stepId, step.occurrence)}
                     >
                       {`Go to failing step ${step.stepId}`}
                     </button>
