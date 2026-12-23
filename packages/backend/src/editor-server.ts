@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { writeCasePackage } from "./case-package.js";
+import { readDefinitionWorkbook, writeDefinitionWorkbook } from "./definition-workbook.js";
 import {
   commitPackageImport,
   openImport,
@@ -93,8 +94,6 @@ import {
 } from "@atomy/core";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { commitImport, planImport, type ImportPreview } from "./workbook-import.js";
-import { readWorkbook, type WorkbookReading } from "./workbook.js";
 import { exportRunFolder, type ExportSelection } from "./report-export.js";
 import type { SourceSnapshot } from "./workbook.js";
 import type { Page } from "playwright";
@@ -260,7 +259,6 @@ export class EditorServer {
   #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
   #importSession: { session: ImportSession; migration: readonly string[] } | null = null;
-  #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview }>();
   #unsubscribe: (() => void) | null = null;
   readonly #browsers: BrowserService;
@@ -425,6 +423,32 @@ export class EditorServer {
             "content-disposition": 'attachment; filename="atomy-case.zip"' }).end(archive);
           return;
         }
+        if (requested.pathname === "/case-package/workbook-export" && request.method === "GET") {
+          const chosen = requested.searchParams.getAll("case");
+          const secrets = this.#options.recorder?.credentials;
+          const workbook = await writeDefinitionWorkbook(store, workspaceId, {
+            ...(chosen.length === 0 ? {} : { caseUuids: chosen }),
+            secrets: secrets ? [secrets.username, secrets.password] : [],
+          });
+          response.writeHead(200, {
+            "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "cache-control": "no-store",
+            "content-disposition": 'attachment; filename="atomy-cases.xlsx"',
+          }).end(workbook);
+          return;
+        }
+        if (requested.pathname === "/case-package/workbook" && request.method === "POST") {
+          this.#importSession = null;
+          const reading = await readDefinitionWorkbook(await readUpload(request, 50_000_000));
+          if (!reading.ok) {
+            json(200, { workbookProblems: reading.problems });
+            return;
+          }
+          const session = openImport(store, workspaceId, reading.graph, reading.placement);
+          this.#importSession = { session, migration: reading.notes };
+          json(200, { ...reviewImport(store, workspaceId, session), migration: reading.notes });
+          return;
+        }
         if (requested.pathname === "/case-package/preview" && request.method === "POST") {
           this.#importSession = null;
           const { graph, migration } = await readImportPackage(request);
@@ -464,35 +488,6 @@ export class EditorServer {
         json(404, { error: "Unknown case package operation." });
       } catch (cause) {
         json(400, { error: cause instanceof Error ? cause.message : String(cause) });
-      }
-      return;
-    }
-
-    // LIB-02: a workbook is uploaded here, previewed, and only then committed.
-    if (requested.pathname === "/workbook" && request.method === "POST") {
-      if (!this.#authorized(request)) {
-        response.writeHead(401, { "content-type": "text/plain" }).end("unauthorized");
-        return;
-      }
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(chunk as Buffer);
-      const directory = await mkdtemp(join(tmpdir(), "atomy-upload-"));
-      const file = join(directory, "workbook.xlsx");
-      await writeFile(file, Buffer.concat(chunks));
-
-      try {
-        const reading = await readWorkbook(file);
-        const preview = planImport(this.#store(), this.#workspaceId(), reading);
-        this.#pendingImport = { reading, preview };
-        response
-          .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-          .end(JSON.stringify(preview));
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        this.#pendingImport = null;
-        response
-          .writeHead(400, { "content-type": "application/json" })
-          .end(JSON.stringify({ error: `That file could not be read as a workbook. ${message}` }));
       }
       return;
     }
@@ -1535,26 +1530,6 @@ export class EditorServer {
           });
           return ok();
         }
-
-        case "commit-import": {
-          const pending = this.#pendingImport;
-          if (pending === null) throw new Error("No workbook is waiting to be imported.");
-          const receipt = commitImport(
-            this.#store(),
-            this.#workspaceId(),
-            pending.reading,
-            pending.preview,
-            command.body.tcids,
-          );
-          this.#pendingImport = null;
-          this.#publishLibrary({});
-          this.#send(socket, { type: "import-committed", receipt });
-          return ok();
-        }
-
-        case "cancel-import":
-          this.#pendingImport = null;
-          return ok();
 
         case "run-case":
           if (this.#cancelRun !== null) throw new Error("A run is already in progress.");

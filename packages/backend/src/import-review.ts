@@ -19,6 +19,7 @@ import {
   type VersionedDefinition,
 } from "@atomy/core";
 import { toCaseYaml } from "./definition-io.js";
+import { UNGROUPED, type Placement } from "./definition-workbook.js";
 import { applyRemap } from "./graph-import.js";
 import type { GraphPackage } from "./graph-package.js";
 import { compareIncoming } from "./revision-comparison.js";
@@ -30,6 +31,7 @@ export interface PackageDecision {
   readonly acceptLocal?: boolean;
   readonly unarchive?: boolean;
   readonly combine?: CombineDecisions;
+  readonly move?: boolean;
 }
 
 export type PackageDecisions = Readonly<Record<string, PackageDecision>>;
@@ -38,6 +40,15 @@ export interface ImportSession {
   readonly id: string;
   readonly graph: GraphPackage;
   readonly supplied: readonly VersionedDefinition[];
+  readonly placement?: ReadonlyMap<string, Placement>;
+}
+
+export interface ImportPlacement {
+  readonly sheet: string;
+  readonly row: number;
+  readonly group: string;
+  readonly from: string | null;
+  readonly move: boolean;
 }
 
 export interface ImportItemView {
@@ -60,6 +71,7 @@ export interface ImportItemView {
   readonly impact: { readonly following: readonly BlockReviewCase[]; readonly pinned: readonly BlockReviewCase[] } | null;
   readonly incoming: string;
   readonly local: string | null;
+  readonly placement: ImportPlacement | null;
 }
 
 export interface ImportView {
@@ -74,6 +86,7 @@ export interface ImportView {
 export interface PackageImportReceipt {
   readonly landed: readonly { kind: string; id: string; revisionId: string; outcome: string }[];
   readonly skipped: readonly string[];
+  readonly moved: readonly string[];
 }
 
 interface Planned {
@@ -111,8 +124,13 @@ function dependenciesOf(store: WorkspaceStore, definition: VersionedDefinition, 
   ];
 }
 
-export function openImport(store: WorkspaceStore, workspaceId: string, graph: GraphPackage): ImportSession {
-  const session = { id: randomUUID(), graph, supplied: [] };
+export function openImport(
+  store: WorkspaceStore,
+  workspaceId: string,
+  graph: GraphPackage,
+  placement?: ReadonlyMap<string, Placement>,
+): ImportSession {
+  const session = { id: randomUUID(), graph, supplied: [], ...(placement === undefined ? {} : { placement }) };
   const comparison = compareIncoming(store, workspaceId, bundleOf(session));
   if (!comparison.ok) throw new Error(comparison.problems.join("; "));
   return session;
@@ -142,6 +160,22 @@ function bundleOf(session: ImportSession) {
 
 function basisOf(store: WorkspaceStore, workspaceId: string): string {
   return createHash("sha256").update(JSON.stringify(store.importBasis(workspaceId))).digest("hex");
+}
+
+function placementOf(
+  store: WorkspaceStore,
+  workspaceId: string,
+  session: ImportSession,
+  item: IncomingItem,
+  decision: PackageDecision,
+): ImportPlacement | null {
+  const wanted = session.placement?.get(item.revisionId);
+  if (wanted === undefined) return null;
+  const current = item.localUuid === null ? null : store.groupOf(item.localUuid);
+  const from = item.localUuid === null || decision.choice === "copy"
+    ? null
+    : (store.listGroups(workspaceId).find((group) => group.id === current)?.name ?? UNGROUPED);
+  return { ...wanted, from, move: decision.move === true };
 }
 
 function plan(store: WorkspaceStore, workspaceId: string, session: ImportSession, decisions: PackageDecisions): Planned[] {
@@ -257,6 +291,7 @@ function plan(store: WorkspaceStore, workspaceId: string, session: ImportSession
         impact,
         incoming: toCaseYaml(incoming as EntityDefinition),
         local: local === null ? null : toCaseYaml(local as EntityDefinition),
+        placement: placementOf(store, workspaceId, session, item, decision),
       },
     };
   });
@@ -307,6 +342,10 @@ export function reviewImport(
     problems,
     ready: problems.length === 0 && planned.every((entry) => entry.view.needs.length === 0),
   };
+}
+
+function sheetOrder(session: ImportSession, placement: Placement): number {
+  return [...new Set([...(session.placement?.values() ?? [])].map((entry) => entry.sheet))].indexOf(placement.sheet);
 }
 
 function dependenciesFirst(store: WorkspaceStore, planned: readonly Planned[]): readonly Planned[] {
@@ -434,7 +473,24 @@ export function commitPackageImport(
       landed.push({ kind: "suite", id: added.id, revisionId: added.revisionId, outcome: "added" });
     }
 
-    const receipt = { landed, skipped };
+    const moved: string[] = [];
+    const placed = planned
+      .flatMap((entry) => (entry.view.placement === null ? [] : [{ ...entry, placement: entry.view.placement }]))
+      .sort((left, right) => sheetOrder(session, left.placement) - sheetOrder(session, right.placement));
+    for (const { item, view, placement } of placed) {
+      const added = substitutions.get(item.revisionId)?.uuid;
+      const created = placement.from === null && WRITES.includes(view.choice);
+      const uuid = created ? (added ?? item.uuid) : placement.move ? item.localUuid : null;
+      if (uuid === null || placement.from === placement.group) continue;
+      const groups = store.listGroups(workspaceId);
+      const groupId = placement.group === UNGROUPED
+        ? null
+        : (groups.find((group) => group.name === placement.group)?.id ?? store.createGroup(workspaceId, placement.group));
+      store.moveCase(workspaceId, uuid, groupId);
+      if (!created) moved.push(item.id);
+    }
+
+    const receipt = { landed, skipped, moved };
     store.saveImportReceipt(session.id, JSON.stringify(receipt));
     return receipt;
   });

@@ -167,3 +167,7 @@ table.grid td button { margin-right: 6px; }
 }
 .section-name { font-weight: 700; padding: 4px 6px; min-width: 160px; }
 .section-collapsed { margin: 0; padding: 8px 12px; }
+
+.multiline {
+  white-space: pre-line;
+}

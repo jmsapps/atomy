@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
-import { PRACTICE_SHEETS, writeWorkbook } from "../support/workbooks.js";
+import { PRACTICE_SHEETS, seedPracticeCases, writeWorkbook } from "../support/workbooks.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -51,10 +51,9 @@ async function automateLoginCase(page: Page, targetUrl: string): Promise<void> {
   await page.goto(editor.url);
 
   await openLibrary(page);
-  const file = await writeWorkbook(join(root, "book.xlsx"), PRACTICE_SHEETS);
-  await page.getByLabel("Workbook (.xlsx)").setInputFiles(file);
-  await expect(page.locator("#import-counts")).toContainText("3 new");
-  await page.getByRole("button", { name: "Import the new cases" }).click();
+  await seedPracticeCases(store, editor.workspaceId, await writeWorkbook(join(root, "book.xlsx"), PRACTICE_SHEETS));
+  await page.reload();
+  await openLibrary(page);
   await expect(page.getByRole("cell", { name: "LOGIN-001", exact: true })).toBeVisible();
 
   // Credentials and the target live on the case, not in the library.

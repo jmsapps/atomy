@@ -1,6 +1,14 @@
 import { useRef, useState } from "react";
 import { ImportReview, type Decisions, type ImportView } from "./ImportReview.js";
 
+interface WorkbookProblem {
+  sheet: string;
+  row: number | null;
+  column: string | null;
+  path: string | null;
+  reason: string;
+}
+
 export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
   token: string;
   caseUuid: string | null;
@@ -10,6 +18,7 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
   const [review, setReview] = useState<ImportView | null>(null);
   const [decisions, setDecisions] = useState<Decisions>({});
   const latest = useRef(0);
+  const [workbookProblems, setWorkbookProblems] = useState<WorkbookProblem[]>([]);
   const [exportReview, setExportReview] = useState<{ source: string; revisionId: string; uuid: string } | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -55,7 +64,11 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
     if (review === null) return;
     void perform(async () => {
       const response = await post("commit", review.id, { decisions, basis: review.basis });
-      const { landed } = await response.json() as { landed: { id: string; outcome: string }[] };
+      const { landed: imported, moved } = await response.json() as {
+        landed: { id: string; outcome: string }[];
+        moved: string[];
+      };
+      const landed = [...imported, ...moved.map((id) => ({ id, outcome: "moved" }))];
       setNotice(landed.length === 0
         ? "Case package reviewed. Nothing changed."
         : "Case package imported: " + landed.map((entry) => entry.id + " " + entry.outcome).join(", ") + ".");
@@ -93,6 +106,40 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
       })}>Download reviewed ZIP</button>
       <button type="button" onClick={() => setExportReview(null)}>Cancel export</button>
     </div>}
+    <button type="button" disabled={busy} onClick={() => void perform(async () => {
+      const response = await checked(await fetch(url("workbook-export")));
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = "atomy-cases.xlsx";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    })}>Export project workbook</button>
+    <div className="field">
+      <label htmlFor="workbook-file">Workbook (.xlsx)</label>
+      <input id="workbook-file" type="file" accept=".xlsx" disabled={busy} onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        if (!file) return;
+        setReview(null);
+        setWorkbookProblems([]);
+        void perform(async () => {
+          const response = await checked(await fetch(url("workbook"), { method: "POST", body: file }));
+          const next = await response.json() as ImportView | { workbookProblems: WorkbookProblem[] };
+          latest.current += 1;
+          setDecisions({});
+          if ("workbookProblems" in next) setWorkbookProblems(next.workbookProblems);
+          else setReview(next);
+        });
+      }} />
+    </div>
+    {workbookProblems.length > 0 && <table className="grid" aria-label="Workbook problems">
+      <thead><tr><th>Sheet</th><th>Row</th><th>Column</th><th>Where</th><th>Problem</th></tr></thead>
+      <tbody>{workbookProblems.map((problem, index) => <tr key={index}>
+        <td>{problem.sheet}</td><td>{problem.row ?? ""}</td><td>{problem.column ?? ""}</td>
+        <td>{problem.path ?? ""}</td><td>{problem.reason}</td>
+      </tr>)}</tbody>
+    </table>}
     <div className="field">
       <label htmlFor="case-package-file">Import case ZIP</label>
       <input id="case-package-file" type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {

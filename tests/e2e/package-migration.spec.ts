@@ -67,8 +67,8 @@ test("an older package shows what reading it needed before anything is committed
     expect(editor.store.listCases(editor.workspaceId)).toHaveLength(0);
 
     await page.getByLabel("Import case ZIP").setInputFiles(zip);
-    await page.getByRole("button", { name: "Add case", exact: true }).click();
-    await expect(page.getByText("Case package added.")).toBeVisible();
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText("Case package imported: LOGIN-001 added.")).toBeVisible();
     expect(editor.store.readActive(definition.uuid)).toEqual(definition);
   } finally {
     await editor.stop();
@@ -90,8 +90,8 @@ test("a current package needs no migration and says so (OPS-03)", async ({ page 
     await expect(summary).toContainText("Package format 2 is current");
     await expect(summary).not.toContainText("carry its pinned blocks as a graph");
 
-    await page.getByRole("button", { name: "Add case", exact: true }).click();
-    await expect(page.getByText("Case package added.")).toBeVisible();
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText("Case package imported: LOGIN-001 added.")).toBeVisible();
     expect(editor.store.readActive(definition.uuid)).toEqual(definition);
   } finally {
     await editor.stop();
@@ -139,14 +139,14 @@ test("a package that escapes staging or names an unknown version is refused (AT-
       // Refused before commit: an actionable diagnostic, no review to confirm, no writes.
       await expect(page.getByRole("alert").first()).toContainText(because);
       await expect(page.getByRole("list", { name: "Versions and migration" })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Add case", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Confirm import" })).toHaveCount(0);
       expect(editor.store.listCases(editor.workspaceId)).toHaveLength(0);
     }
 
     // The same door still accepts a sound package, so the refusals were specific.
     await page.getByLabel("Import case ZIP").setInputFiles(await zipAt("sound.zip", sound));
-    await page.getByRole("button", { name: "Add case", exact: true }).click();
-    await expect(page.getByText("Case package added.")).toBeVisible();
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText("Case package imported: LOGIN-001 added.")).toBeVisible();
     expect(editor.store.listCases(editor.workspaceId)).toHaveLength(1);
   } finally {
     await editor.stop();

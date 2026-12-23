@@ -139,8 +139,7 @@ export interface RecorderCommand {
     | "cancel-recording"
     | "inspect"
     | "discover-fields"
-    | "cancel-run"
-    | "cancel-import";
+    | "cancel-run";
 }
 
 export interface LibraryCommand {
@@ -299,11 +298,6 @@ export interface ExportReportCommand {
   readonly caseUuids: readonly string[];
 }
 
-export interface CommitImportCommand {
-  readonly type: "commit-import";
-  readonly tcids: readonly string[];
-}
-
 export interface CaptureCheckpointCommand {
   readonly type: "capture-checkpoint";
   readonly caption?: string;
@@ -427,7 +421,6 @@ export type CommandBody =
   | OpenRunCommand
   | CaptureCheckpointCommand
   | RecaptureCheckpointCommand
-  | CommitImportCommand
   | ExportReportCommand
   | ProjectCommand
   | CreateProjectCommand
@@ -671,15 +664,6 @@ export interface ExportFinishedEvent {
   readonly folder: string;
   readonly workbook: string;
   readonly cases: readonly { tcid: string; folder: string; images: number }[];
-}
-
-export interface ImportCommittedEvent {
-  readonly type: "import-committed";
-  readonly receipt: {
-    readonly added: readonly string[];
-    readonly skipped: readonly string[];
-    readonly unchanged: readonly string[];
-  };
 }
 
 export interface CheckpointEvent {
@@ -1081,7 +1065,6 @@ export type ServerEvent =
   | RunFinishedEvent
   | RunOpenedEvent
   | CheckpointEvent
-  | ImportCommittedEvent
   | ExportProgressEvent
   | BlocksEvent
   | BlockUsageEvent
@@ -1128,7 +1111,6 @@ const SIMPLE_TYPES = new Set([
   "discover-fields",
   "cancel-run",
   "list-batches",
-  "cancel-import",
 ]);
 
 const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
@@ -1652,12 +1634,6 @@ export function parseCommand(raw: unknown): Command | null {
     const caseUuids = record["caseUuids"];
     if (!Array.isArray(caseUuids) || caseUuids.some((entry) => typeof entry !== "string")) return null;
     return { id, body: { type: "export-report", caseUuids: caseUuids as string[] } };
-  }
-
-  if (type === "commit-import") {
-    const tcids = record["tcids"];
-    if (!Array.isArray(tcids) || tcids.some((entry) => typeof entry !== "string")) return null;
-    return { id, body: { type: "commit-import", tcids: tcids as string[] } };
   }
 
   if (type === "capture-checkpoint") {

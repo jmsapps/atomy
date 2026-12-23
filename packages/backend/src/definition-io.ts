@@ -300,7 +300,7 @@ function schemaErrors(errors: readonly ErrorObject[] | null | undefined): readon
  * DATA-01: UTF-8 YAML in the JSON-compatible subset. Duplicate keys, aliases and
  * custom tags are rejected before anything is interpreted.
  */
-function readDocument(
+export function readDocument(
   source: string,
 ): { readonly ok: true; readonly value: unknown } | ParseFailure {
   let document: Document.Parsed;

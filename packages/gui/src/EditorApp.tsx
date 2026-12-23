@@ -51,7 +51,7 @@ import { PropertiesPanel } from "./workspace/PropertiesPanel.js";
 import { InstructionsPanel } from "./workspace/InstructionsPanel.js";
 import { ResultsPanel } from "./workspace/ResultsPanel.js";
 import { RecordingPanel } from "./workspace/RecordingPanel.js";
-import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
+import { LibraryPanel } from "./workspace/LibraryPanel.js";
 import { CollectionPanel } from "./workspace/CollectionPanel.js";
 import { BatchPanel, type BatchView } from "./workspace/BatchPanel.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
@@ -210,8 +210,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [returnRunId, setReturnRunId] = useState<string | null>(null);
   const [pendingFailure, setPendingFailure] = useState<{ caseUuid: string; stepId: string; occurrence?: string } | null>(null);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
-  const [importPreview, setImportPreview] = useState<ImportPreviewMessage | null>(null);
-  const [importError, setImportError] = useState("");
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number; tcid: string } | null>(null);
   const [exportResult, setExportResult] = useState<{
     folder: string;
@@ -479,11 +477,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       if (event.type === "export-finished") {
         setExportProgress(null);
         setExportResult({ folder: event.folder, workbook: event.workbook, cases: event.cases });
-        return;
-      }
-      if (event.type === "import-committed") {
-        setImportPreview(null);
-        setImportError("");
         return;
       }
       if (event.type === "checkpoint") {
@@ -1056,30 +1049,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   })
                 }
                 busy={busy}
-                importPreview={importPreview}
-                importError={importError}
-                onUploadWorkbook={(file) => {
-                  setImportError("");
-                  void file.arrayBuffer().then(async (bytes) => {
-                    const response = await fetch(`/workbook?token=${encodeURIComponent(token)}`, {
-                      method: "POST",
-                      body: bytes,
-                    });
-                    const payload = (await response.json()) as ImportPreviewMessage & { error?: string };
-                    if (!response.ok) {
-                      setImportPreview(null);
-                      setImportError(payload.error ?? "That workbook could not be read.");
-                      return;
-                    }
-                    setImportPreview(payload);
-                  });
-                }}
-                onCommitImport={(tcids) => void send({ type: "commit-import", tcids })}
-                onCancelImport={() => {
-                  setImportPreview(null);
-                  setImportError("");
-                  void send({ type: "cancel-import" });
-                }}
                 onOpenRun={(runId) => {
                   void send({ type: "open-run", runId }).then(() => setPlace("case"));
                 }}

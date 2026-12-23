@@ -25,3 +25,4 @@ export * from "./provenance.js";
 export * from "./revision-graph.js";
 export * from "./incoming-classification.js";
 export * from "./combine.js";
+export * from "./manual.js";

@@ -98,11 +98,10 @@ for (const target of TARGETS) {
       await page.getByLabel("Check", { exact: true }).selectOption("equals");
       await page.getByLabel("Expected value").fill("Dashboards");
 
-      // --- preview shows the friendly credential label, not the reference -----
+      // --- preview shows the reviewed wording, never the value or reference -----
       await page.getByRole("tab", { name: "Instructions" }).click();
       const preview = page.getByRole("tabpanel");
-      await expect(preview).toContainText("the session username");
-      await expect(preview).toContainText("the session password");
+      await expect(preview).toContainText("Sign in with the practice account.");
       await expect(preview).not.toContainText(PRACTICE_ACCOUNT.password);
       await expect(preview).not.toContainText("{credential:");
 
@@ -148,7 +147,11 @@ for (const target of TARGETS) {
       expect(runs).toHaveLength(2);
       const latest = store.readRun(runs[0]!.runId)!;
       expect(latest.outcome).toBe("passed");
-      expect(latest.steps.map((step) => step.instruction)).toEqual(previewOrder);
+      const executed = latest.steps.map((step) => step.instruction);
+      expect(previewOrder).toEqual(["Sign in with the practice account.", executed.at(-1)]);
+      expect(executed.join(" ")).toContain("the session username");
+      expect(executed.join(" ")).toContain("the session password");
+      expect(executed.join(" ")).not.toContain(PRACTICE_ACCOUNT.password);
 
       // The older run kept its own failure.
       const earlier = store.readRun(runs[1]!.runId)!;

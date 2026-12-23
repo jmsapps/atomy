@@ -21,7 +21,7 @@ export * from "./framing-runtime.js";
 export * from "./visual-compare.js";
 export * from "./batch.js";
 export * from "./workbook.js";
-export * from "./workbook-import.js";
+export * from "./definition-workbook.js";
 export * from "./report-text.js";
 export * from "./report-documents.js";
 export * from "./results-workbook.js";

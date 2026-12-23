@@ -35,6 +35,7 @@ export interface Item {
   impact: { following: Affected[]; pinned: Affected[] } | null;
   incoming: string;
   local: string | null;
+  placement: { sheet: string; row: number; group: string; from: string | null; move: boolean } | null;
 }
 
 interface Affected {
@@ -66,6 +67,7 @@ export interface Decision {
   copyId?: string;
   acceptLocal?: boolean;
   unarchive?: boolean;
+  move?: boolean;
   combine?: Record<string, ChangeDecision>;
 }
 
@@ -93,8 +95,11 @@ const CHOICES: Record<string, string> = {
 
 const isConflict = (item: Item): boolean => ["both-edited", "history-unavailable", "identity-conflict"].includes(item.outcome);
 
+const movable = (item: Item): boolean =>
+  item.placement !== null && item.placement.from !== null && item.placement.from !== item.placement.group;
+
 const needsAttention = (item: Item): boolean =>
-  item.needs.length > 0 || isConflict(item) || (item.outcome !== "unchanged" && (item.root || item.local !== null));
+  movable(item) || item.needs.length > 0 || isConflict(item) || (item.outcome !== "unchanged" && (item.root || item.local !== null));
 
 function summary(view: ImportView): string {
   const roots = view.items.filter((item) => item.root);
@@ -153,6 +158,13 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
         else headings.current.delete(item.revisionId);
       }}>{item.id} — {item.name}</h4>
       <p>{OUTCOMES[item.outcome] ?? item.outcome}{item.root ? "" : " (dependency)"}</p>
+      {item.placement && <p>Sheet {item.placement.sheet}, row {item.placement.row}
+        {item.placement.from === null ? `. Goes into ${item.placement.group}.` : "."}</p>}
+      {movable(item) && <label>
+        <input type="checkbox" checked={decisions[item.revisionId]?.move ?? item.placement!.move}
+          onChange={(event) => decide(item.revisionId, { move: event.target.checked })} />
+        {" "}Move from {item.placement!.from} to {item.placement!.group}
+      </label>}
       {item.reason && <p>{item.reason}</p>}
       {item.needs.length > 0 && <ul aria-label="Still needed">
         {item.needs.map((need) => <li key={need}>{need}</li>)}

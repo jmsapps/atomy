@@ -1,3 +1,4 @@
+import { manualSteps } from "./manual.js";
 import { describe, expect, it } from "vitest";
 import {
   createDraft,
@@ -11,7 +12,6 @@ import {
 import {
   countVerdicts,
   firstFailure,
-  instructionRows,
   rollUpVerdicts,
   summarize,
   VERDICTS,
@@ -32,17 +32,17 @@ function loginDraft(): CaseDraft {
 
 describe("instruction rows", () => {
   it("numbers every step in runner order and carries expectations and evidence", () => {
-    const rows = instructionRows(loginDraft());
-    expect(rows.map((row) => row.number)).toEqual([1, 2, 3]);
+    const rows = manualSteps(loginDraft());
+    expect(rows.map((row) => row.number)).toEqual(["1", "2", "3"]);
     expect(rows[0]?.instruction).toBe("Open /login.");
-    expect(rows[1]?.expected).toBe("The element is visible.");
-    expect(rows[2]?.evidence).toBe("the dashboard");
+    expect(rows[1]?.expected).toEqual(["The element is visible."]);
+    expect(rows[2]?.evidence).toEqual(["the dashboard"]);
     expect(rows.every((row) => row.enabled)).toBe(true);
   });
 
   it("marks a disabled step rather than dropping it", () => {
     const draft = loginDraft();
-    const rows = instructionRows(updateStep(draft, "goto-step", { enabled: false }));
+    const rows = manualSteps(updateStep(draft, "goto-step", { enabled: false }));
     expect(rows).toHaveLength(3);
     expect(rows[0]?.enabled).toBe(false);
   });
@@ -112,9 +112,9 @@ describe("instruction preview details (ST-10.5)", () => {
       after: "check-dashboard",
     }).draft;
 
-    const rows = instructionRows(draft);
-    expect(rows.find((row) => row.stepId === "check-dashboard")?.evidence).toBe("the dashboard");
-    expect(rows.find((row) => row.stepId === "shot-the-dashboard")?.evidence).toBe("the dashboard");
+    const rows = manualSteps(draft);
+    expect(rows.find((row) => row.stepId === "check-dashboard")?.evidence).toEqual(["the dashboard"]);
+    expect(rows.find((row) => row.stepId === "shot-the-dashboard")?.evidence).toEqual(["the dashboard"]);
   });
 
   it("marks every step of a disabled section as disabled", () => {
@@ -124,7 +124,7 @@ describe("instruction preview details (ST-10.5)", () => {
       ...draft,
       sections: draft.sections.map((section) => ({ ...section, enabled: false })),
     };
-    expect(instructionRows(disabled).every((row) => row.enabled)).toBe(false);
+    expect(manualSteps(disabled).every((row) => row.enabled)).toBe(false);
   });
 });
 

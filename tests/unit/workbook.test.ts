@@ -1,8 +1,22 @@
+import ExcelJS from "exceljs";
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readWorkbook, sameSource, snapshotOf, TEMPLATE_HEADERS } from "@atomy/backend";
+import {
+  commitPackageImport,
+  openImport,
+  readDefinitionWorkbook,
+  readWorkbook,
+  reviewImport,
+  sameSource,
+  snapshotOf,
+  TEMPLATE_HEADERS,
+  WorkspaceStore,
+  writeDefinitionWorkbook,
+  type PackageDecisions,
+} from "@atomy/backend";
 import { MULTILINE_STEPS, PRACTICE_SHEETS, writeWorkbook, type SheetSpec } from "../support/workbooks.js";
 
 let root: string;
@@ -222,5 +236,98 @@ describe("source snapshots (LIB-04)", () => {
       "two.xlsx",
     );
     expect(sameSource(snapshotOf(first.rows[0]!), snapshotOf(moved.rows[0]!))).toBe(false);
+  });
+});
+
+describe("exchanging executable workbooks (XLSX-03, ST-17.3)", () => {
+  let alice: WorkspaceStore;
+  let bob: WorkspaceStore;
+  let aliceWorkspace: string;
+  let bobWorkspace: string;
+
+  beforeEach(() => {
+    alice = new WorkspaceStore(":memory:");
+    bob = new WorkspaceStore(":memory:");
+    aliceWorkspace = alice.createWorkspace("Alice").id;
+    bobWorkspace = bob.createWorkspace("Bob").id;
+  });
+
+  afterEach(() => {
+    alice.close();
+    bob.close();
+  });
+
+  function create(tcid: string, group: string): string {
+    const uuid = alice.createCase(aliceWorkspace, tcid, tcid);
+    const groupId = alice.listGroups(aliceWorkspace).find((entry) => entry.name === group)?.id ?? alice.createGroup(aliceWorkspace, group);
+    alice.moveCase(aliceWorkspace, uuid, groupId);
+    alice.saveSnapshot(uuid, {
+      schemaVersion: 2, kind: "case", uuid, id: tcid, name: tcid, revisionId: randomUUID(),
+      sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", enabled: true, value: "/login" }] }],
+    });
+    return uuid;
+  }
+
+  async function send(
+    from: WorkspaceStore, fromWorkspace: string, to: WorkspaceStore, toWorkspace: string, bytes?: Buffer,
+  ) {
+    const file = bytes ?? (await writeDefinitionWorkbook(from, fromWorkspace));
+    const reading = await readDefinitionWorkbook(file);
+    if (!reading.ok) throw new Error(JSON.stringify(reading.problems));
+    const session = openImport(to, toWorkspace, reading.graph, reading.placement);
+    const commit = (decisions: PackageDecisions = {}) =>
+      commitPackageImport(to, toWorkspace, session, decisions, reviewImport(to, toWorkspace, session, decisions).basis);
+    return { view: reviewImport(to, toWorkspace, session), commit };
+  }
+
+  const groupNames = (store: WorkspaceStore, workspaceId: string) => store.listGroups(workspaceId).map((group) => group.name);
+
+  it("reproduces group order, updates forward and never rolls back to an older file", async () => {
+    const login = create("LOGIN-001", "Zebra");
+    create("CUST-001", "Alpha");
+    const original = await writeDefinitionWorkbook(alice, aliceWorkspace);
+
+    (await send(alice, aliceWorkspace, bob, bobWorkspace, original)).commit();
+    expect(groupNames(bob, bobWorkspace)).toEqual(["Zebra", "Alpha"]);
+
+    bob.saveSnapshot(login, { ...bob.readActive(login)!, name: "Reviewed" });
+    const back = await send(bob, bobWorkspace, alice, aliceWorkspace);
+    expect(back.view.items.find((item) => item.id === "LOGIN-001")).toMatchObject({ outcome: "update" });
+    back.commit();
+    expect(alice.readActive(login)!.name).toBe("Reviewed");
+
+    const stale = await send(alice, aliceWorkspace, alice, aliceWorkspace, original);
+    expect(stale.view.items.find((item) => item.id === "LOGIN-001")).toMatchObject({ outcome: "older", choice: "keep-mine" });
+    stale.commit();
+    expect(alice.readActive(login)!.name).toBe("Reviewed");
+    expect(alice.history(login)).toHaveLength(2);
+  });
+
+  it("offers an existing case's move separately and creates no revision for it", async () => {
+    const login = create("LOGIN-001", "Login");
+    (await send(alice, aliceWorkspace, bob, bobWorkspace)).commit();
+    alice.moveCase(aliceWorkspace, login, alice.createGroup(aliceWorkspace, "Smoke"));
+
+    const incoming = await send(alice, aliceWorkspace, bob, bobWorkspace);
+    expect(incoming.view.items[0]!.placement).toMatchObject({ from: "Login", group: "Smoke", move: false });
+    incoming.commit();
+    expect(groupNames(bob, bobWorkspace)).toEqual(["Login"]);
+
+    const accepted = await send(alice, aliceWorkspace, bob, bobWorkspace);
+    const [item] = accepted.view.items;
+    expect(accepted.commit({ [item!.revisionId]: { move: true } }).moved).toEqual(["LOGIN-001"]);
+    expect(groupNames(bob, bobWorkspace)).toEqual(["Login", "Smoke"]);
+    expect(bob.groupOf(login)).not.toBeNull();
+    expect(bob.history(login)).toHaveLength(1);
+  });
+
+  it("reads a renamed tab as its group", async () => {
+    create("LOGIN-001", "Login");
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load((await writeDefinitionWorkbook(alice, aliceWorkspace)) as unknown as ArrayBuffer);
+    workbook.worksheets[0]!.name = "Renamed";
+
+    (await send(alice, aliceWorkspace, bob, bobWorkspace, Buffer.from(await workbook.xlsx.writeBuffer()))).commit();
+    expect(groupNames(bob, bobWorkspace)).toEqual(["Renamed"]);
   });
 });

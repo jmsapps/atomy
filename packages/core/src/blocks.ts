@@ -1110,3 +1110,8 @@ export function previewBlock(
   const values = boundValues(block, { id: "preview", kind: "block", enabled: true, bindings });
   return block.steps.map((step) => applyValues(step, values));
 }
+
+export function bindBlockSteps(block: BlockDefinition, reference: Step): readonly Step[] {
+  const values = boundValues(block, reference);
+  return block.steps.map((step) => applyValues(step, values));
+}

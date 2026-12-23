@@ -1,4 +1,4 @@
-import { definitionToDraft, instructionRows, type CaseDefinition } from "@atomy/core";
+import { definitionToDraft, manualSteps, type CaseDefinition } from "@atomy/core";
 import ExcelJS from "exceljs";
 import { actualResultFor } from "./report-text.js";
 import { TEMPLATE_HEADERS, type SourceSnapshot } from "./workbook.js";
@@ -44,11 +44,10 @@ export function validateForExport(entries: readonly ReportEntry[]): readonly Exp
 
 /** DOC-01: numbered multiline instructions for a case authored without a workbook. */
 export function authoredSteps(definition: CaseDefinition): { steps: string; expected: string } {
-  const rows = instructionRows(definitionToDraft(definition));
+  const rows = manualSteps(definitionToDraft(definition));
   const steps = rows.map((row) => `${row.number}. ${row.instruction}`).join("\n");
   const expected = rows
-    .filter((row) => row.expected !== "")
-    .map((row) => `${row.number}. ${row.expected}`)
+    .flatMap((row) => row.expected.map((expected) => `${row.number}. ${expected}`))
     .join("\n");
   return { steps, expected };
 }

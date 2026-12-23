@@ -1,9 +1,9 @@
-import { instructionRows } from "@atomy/core";
+import { manualSteps } from "@atomy/core";
 import type { ReactNode } from "react";
 import type { Workspace } from "./useWorkspace.js";
 
 export function InstructionsPanel({ workspace }: { workspace: Workspace }): ReactNode {
-  const rows = instructionRows(workspace.draft);
+  const rows = manualSteps(workspace.draft);
 
   const preconditions = workspace.draft.preconditions;
 
@@ -39,14 +39,14 @@ export function InstructionsPanel({ workspace }: { workspace: Workspace }): Reac
       </thead>
       <tbody>
         {rows.map((row) => (
-          <tr key={row.stepId} className={row.enabled ? undefined : "disabled"}>
+          <tr key={row.number} className={row.enabled ? undefined : "disabled"}>
             <td>{row.number}</td>
             <td>
               {row.instruction}
               {!row.enabled && <span className="muted"> (disabled)</span>}
             </td>
-            <td>{row.expected}</td>
-            <td>{row.evidence}</td>
+            <td className="multiline">{row.expected.join("\n")}</td>
+            <td>{row.evidence.join(", ")}</td>
           </tr>
         ))}
       </tbody>
