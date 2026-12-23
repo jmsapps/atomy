@@ -7,6 +7,7 @@ import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AssetVault,
+  compareIncoming,
   graphFor,
   payloadPath,
   readGraphPackage,
@@ -812,5 +813,210 @@ describe("recovering an interrupted import (STORE-03, AT-14)", () => {
 
     expect(vault.sweep(referencedAssets(recipient, recipientWorkspace))).toEqual(["orphan"]);
     expect(vault.has("orphan")).toBe(false);
+  });
+});
+
+describe("classifying incoming revisions (ST-15.2, TEAM-01)", () => {
+  let bob: WorkspaceStore;
+  let bobProject: string;
+
+  beforeEach(() => {
+    bob = new WorkspaceStore(join(root, "bob.sqlite"));
+    bobProject = bob.createWorkspace("Bob").id;
+  });
+  afterEach(() => bob.close());
+
+  function caseText(uuid: string, name: string, id = "LOGIN-001"): CaseDefinition {
+    return {
+      schemaVersion: 2,
+      kind: "case",
+      uuid,
+      id,
+      name,
+      revisionId: randomUUID(),
+      sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", enabled: true, action: "goto", value: "/login" }] }],
+    };
+  }
+
+  function seed(id = "LOGIN-001"): { uuid: string; first: CaseDefinition } {
+    const uuid = store.createCase(workspace, id, "First");
+    const saved = store.saveSnapshot(uuid, caseText(uuid, "First", id));
+    return { uuid, first: store.readRevision(saved.revisionId)! };
+  }
+
+  function edit(target: WorkspaceStore, uuid: string, name: string): CaseDefinition {
+    const current = target.readActive(uuid)!;
+    const saved = target.saveSnapshot(uuid, { ...current, name });
+    return target.readRevision(saved.revisionId)!;
+  }
+
+  function share(snapshot: CaseDefinition): void {
+    bob.recordHistory({ snapshots: [snapshot], history: store.exportHistory([snapshot.revisionId]) });
+    bob.importEntityRevision(bobProject, "case", snapshot, false);
+  }
+
+  function compare(
+    target: WorkspaceStore,
+    project: string,
+    source: WorkspaceStore,
+    snapshot: CaseDefinition,
+    supplied: readonly CaseDefinition[] = [],
+  ) {
+    const result = compareIncoming(target, project, {
+      snapshots: [snapshot],
+      history: source.exportHistory([snapshot.revisionId]),
+      supplied,
+    });
+    if (!result.ok) throw new Error(result.problems.join("; "));
+    return result.items[0]!;
+  }
+
+  it("follows ancestry, not local numbering, through a shared revision and back", () => {
+    const { uuid } = seed();
+    edit(store, uuid, "Second");
+    const third = edit(store, uuid, "Third");
+
+    expect(compare(bob, bobProject, store, third)).toMatchObject({ outcome: "new", choices: ["add"] });
+    share(third);
+    expect(bob.history(uuid).map((row) => row.number)).toEqual([1]);
+    expect(compare(store, workspace, bob, third).outcome).toBe("unchanged");
+
+    edit(bob, uuid, "Bob once");
+    const twice = edit(bob, uuid, "Bob twice");
+    expect(compare(store, workspace, bob, twice)).toMatchObject({
+      outcome: "update",
+      choices: ["use-incoming", "keep-mine"],
+      localRevisionId: third.revisionId,
+    });
+    expect(compare(bob, bobProject, store, third).outcome).toBe("older");
+    expect(store.history(uuid)).toHaveLength(3);
+  });
+
+  it("asks for a choice when both sides changed, and compares content before that", () => {
+    const { uuid, first } = seed();
+    share(first);
+    const mine = edit(store, uuid, "Mine");
+    const theirs = edit(bob, uuid, "Theirs");
+
+    expect(compare(store, workspace, bob, theirs)).toMatchObject({
+      outcome: "both-edited",
+      choices: ["keep-mine", "use-incoming", "combine", "copy"],
+      sharedRevisions: [{ revisionId: first.revisionId, available: true }],
+    });
+    const same = edit(bob, uuid, mine.name);
+    expect(compare(store, workspace, bob, same)).toMatchObject({ outcome: "unchanged", choices: ["skip"] });
+  });
+
+  it("disables combining until the shared snapshot is supplied", () => {
+    const { uuid, first } = seed();
+    const omitted = edit(store, uuid, "Shared but not sent");
+    const latest = edit(store, uuid, "Sent");
+    share(latest);
+    edit(bob, uuid, "Theirs");
+    const fork = new WorkspaceStore(join(root, "fork.sqlite"));
+    const forkProject = fork.createWorkspace("Fork").id;
+    fork.recordHistory({ snapshots: [omitted], history: store.exportHistory([omitted.revisionId]) });
+    fork.importEntityRevision(forkProject, "case", omitted, false);
+    fork.recordHistory({ snapshots: [first] });
+    const forked = edit(fork, uuid, "Forked");
+
+    const without = compare(bob, bobProject, fork, forked);
+    expect(without.sharedRevisions).toEqual([{ revisionId: omitted.revisionId, available: false }]);
+    expect(without.choices).not.toContain("combine");
+    expect(without.reason).toContain(omitted.revisionId);
+    const impostor = { ...omitted, uuid: randomUUID() };
+    expect(compare(bob, bobProject, fork, forked, [impostor]).choices).not.toContain("combine");
+    expect(compare(bob, bobProject, fork, forked, [omitted]).choices).toContain("combine");
+    fork.close();
+  });
+
+  it("does not combine when there are two latest shared revisions", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "First");
+    const [base, left, right, mine, theirs] = [1, 2, 3, 4, 5].map(() => randomUUID());
+    const record = (revisionId: string, parentRevisionIds: string[]) => ({ entityId: uuid, revisionId, parentRevisionIds });
+    const history = [record(base!, []), record(left!, [base!]), record(right!, [base!]), record(mine!, [left!, right!])];
+    const active = { ...caseText(uuid, "Mine"), revisionId: mine! };
+    store.recordHistory({ snapshots: [active], history });
+    store.importEntityRevision(workspace, "case", active, false);
+
+    const result = compareIncoming(store, workspace, {
+      snapshots: [{ ...caseText(uuid, "Theirs"), revisionId: theirs! }],
+      history: [...history.slice(0, 3), record(theirs!, [right!, left!])],
+    });
+
+    expect(result.ok && result.items[0]).toMatchObject({
+      outcome: "both-edited",
+      choices: ["keep-mine", "use-incoming", "copy"],
+      sharedRevisions: [{ revisionId: left! < right! ? left : right }, { revisionId: left! < right! ? right : left }],
+    });
+  });
+
+  it("requires review when history cannot establish a relationship", () => {
+    const { uuid } = seed();
+    const result = compareIncoming(store, workspace, { snapshots: [caseText(uuid, "Legacy")] });
+    expect(result.ok && result.items[0]).toMatchObject({
+      outcome: "history-unavailable",
+      choices: ["keep-mine", "use-incoming", "copy"],
+    });
+  });
+
+  it("never attaches history by business ID, and reports archived and duplicate matches", () => {
+    const { uuid, first } = seed();
+    const stranger = caseText(randomUUID(), "Stranger");
+    const renamed = { ...caseText(uuid, "Renamed id", "LOGIN-009") };
+    const outcome = (snapshots: CaseDefinition[]) => {
+      const result = compareIncoming(store, workspace, { snapshots });
+      return result.ok ? result.items.map((item) => [item.outcome, item.choices]) : result.problems;
+    };
+
+    expect(outcome([stranger])).toEqual([["identity-conflict", ["keep-mine", "copy"]]]);
+    expect(outcome([renamed])).toEqual([["identity-conflict", ["keep-mine", "copy"]]]);
+    const twins = [caseText(randomUUID(), "One", "NEW-1"), caseText(randomUUID(), "Two", "NEW-1")];
+    expect(outcome(twins)).toEqual([
+      ["identity-conflict", ["keep-mine", "copy"]],
+      ["identity-conflict", ["keep-mine", "copy"]],
+    ]);
+
+    store.setArchived(uuid, true);
+    expect(outcome([first])).toEqual([["archived-match", ["unarchive", "keep-mine"]]]);
+    expect(outcome([stranger])).toEqual([["identity-conflict", ["keep-mine", "copy", "unarchive"]]]);
+  });
+
+  it("separates a follower resolving elsewhere from an edit to the case, and still classifies a stored dependency", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-CREDENTIALS", "Enter credentials");
+    const saveBlock = (name: string) => {
+      const saved = store.saveBlock(blockUuid, { ...innerBlock(blockUuid), name, revisionId: randomUUID() });
+      return store.readBlockRevision(saved.revisionId)!;
+    };
+    const shipped = saveBlock("Shipped");
+    const uuid = store.createCase(workspace, "LOGIN-001", "Uses block");
+    const definition: CaseDefinition = {
+      ...caseText(uuid, "Uses block"),
+      sections: [{ id: "main", name: "Main", steps: [{
+        id: "use", kind: "block", enabled: true, occurrenceId: "use",
+        blockRef: { uuid: blockUuid, revisionId: shipped.revisionId, follow: "latest" },
+        bindings: { username: "{credential: qa.username}" },
+      }] }],
+    };
+    const saved = store.readRevision(store.saveSnapshot(uuid, definition).revisionId)!;
+    const current = saveBlock("Current");
+
+    const result = compareIncoming(store, workspace, { snapshots: [shipped, saved], history: store.exportHistory([shipped.revisionId, saved.revisionId]) });
+    if (!result.ok) throw new Error(result.problems.join("; "));
+    const [block, owner] = result.items;
+
+    expect(block).toMatchObject({ outcome: "older", localRevisionId: current.revisionId });
+    expect(owner).toMatchObject({ outcome: "unchanged" });
+    expect(owner!.dependencyChanges).toEqual([
+      { slot: "use", uuid: blockUuid, change: "resolution", follow: "latest", localRevisionId: current.revisionId, incomingRevisionId: shipped.revisionId },
+    ]);
+
+    const pinned = {
+      ...saved,
+      revisionId: randomUUID(),
+      sections: [{ ...saved.sections[0]!, steps: [{ ...saved.sections[0]!.steps[0]!, blockRef: { uuid: blockUuid, revisionId: shipped.revisionId } }] }],
+    };
+    const changed = compareIncoming(store, workspace, { snapshots: [pinned] });
+    expect(changed.ok && changed.items[0]!.dependencyChanges[0]).toMatchObject({ change: "definition", follow: "pinned" });
   });
 });

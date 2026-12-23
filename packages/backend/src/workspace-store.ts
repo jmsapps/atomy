@@ -20,6 +20,11 @@ import {
   type SuiteSources,
   type CollectionCase,
   followsLatest,
+  validateRevisionBundle,
+  type HistoryRecord,
+  type LocalRevisions,
+  type RevisionBundle,
+  type VersionedDefinition,
   remapPins,
   type CredentialBinding,
   type CredentialReference,
@@ -351,6 +356,12 @@ CREATE TABLE IF NOT EXISTS credential_bindings (
   handle       TEXT NOT NULL,
   created_at   TEXT NOT NULL,
   PRIMARY KEY (workspace_id, reference_id)
+);
+
+CREATE TABLE IF NOT EXISTS ancestry (
+  revision_id TEXT PRIMARY KEY,
+  entity_id   TEXT NOT NULL,
+  parents     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS imported_revisions (
@@ -1412,6 +1423,64 @@ export class WorkspaceStore {
   /** PROJ-04: one snapshot's recorded ancestry, without reading its whole history. */
   revisionRow(caseUuid: string, revisionId: string): RevisionRow | null {
     return this.history(caseUuid).find((row) => row.revisionId === revisionId) ?? null;
+  }
+
+  localRevisions(): LocalRevisions {
+    return {
+      lineage: (revisionId) => this.lineage(revisionId),
+      content: (revisionId) => this.readRevision(revisionId) as VersionedDefinition | null,
+    };
+  }
+
+  lineage(revisionId: string): HistoryRecord | null {
+    const stored = this.#prepare("SELECT case_uuid, parents FROM revisions WHERE revision_id = ?").get(
+      revisionId,
+    ) as SqlRow | undefined;
+    const recorded = this.#prepare("SELECT entity_id, parents FROM ancestry WHERE revision_id = ?").get(
+      revisionId,
+    ) as SqlRow | undefined;
+    if (stored === undefined && recorded === undefined) return null;
+    const parents =
+      (stored === undefined ? null : optional(stored, "parents")) ??
+      (recorded === undefined ? null : optional(recorded, "parents"));
+    return {
+      entityId: stored === undefined ? text(recorded!, "entity_id") : text(stored, "case_uuid"),
+      revisionId,
+      parentRevisionIds: parents === null ? null : (JSON.parse(parents) as readonly string[]),
+    };
+  }
+
+  recordHistory(bundle: RevisionBundle): readonly HistoryRecord[] {
+    return this.#transaction(() => {
+      const { problems, records } = validateRevisionBundle(bundle, this.localRevisions());
+      if (problems.length > 0) throw new Error(`the revision history is not valid: ${problems.join("; ")}`);
+      for (const record of records) {
+        this.#prepare(
+          `INSERT INTO ancestry (revision_id, entity_id, parents) VALUES (?, ?, ?)
+           ON CONFLICT (revision_id) DO UPDATE SET parents = COALESCE(ancestry.parents, excluded.parents)`,
+        ).run(
+          record.revisionId,
+          record.entityId,
+          record.parentRevisionIds === null ? null : JSON.stringify(record.parentRevisionIds),
+        );
+      }
+      return records;
+    });
+  }
+
+  exportHistory(revisionIds: readonly string[]): readonly HistoryRecord[] {
+    const found = new Map<string, HistoryRecord>();
+    const pending = [...revisionIds];
+    while (pending.length > 0) {
+      const revisionId = pending.pop()!;
+      if (found.has(revisionId)) continue;
+      const record = this.lineage(revisionId);
+      if (record === null) continue;
+      const complete = (record.parentRevisionIds ?? []).every((parent) => this.lineage(parent) !== null);
+      found.set(revisionId, complete ? record : { ...record, parentRevisionIds: null });
+      if (complete) pending.push(...(record.parentRevisionIds ?? []));
+    }
+    return [...found.values()];
   }
 
   readRevision(revisionId: string): CaseDefinition | null {

@@ -16,6 +16,7 @@ import {
   newSecretHandle,
 } from "@atomy/backend";
 import {
+  ancestorsOf,
   newCredentialId,
   newUuid,
   planSuite,
@@ -1614,5 +1615,100 @@ describe("publishing a reviewed shared block (ST-12.3, MVP-28)", () => {
 
     expect(() => store.publishBlock(workspace, candidate, review.token)).toThrow("Review the block again");
     expect(store.readActiveBlock(blockUuid)?.revisionId).toBe(revisionId);
+  });
+});
+
+describe("portable revision graphs (ST-15.1, MVP-23)", () => {
+  function snapshot(uuid: string, revisionId = newUuid(), name = "Successful login"): CaseDefinition {
+    return { ...definitionFor(uuid, "LOGIN-001", name), revisionId };
+  }
+  const record = (entityId: string, revisionId: string, parentRevisionIds: readonly string[] | null) => ({
+    entityId,
+    revisionId,
+    parentRevisionIds,
+  });
+
+  it("keeps a verified chain across revisions whose contents were not sent", () => {
+    const uuid = newUuid();
+    const [first, omitted, latest] = [newUuid(), newUuid(), newUuid()];
+    store.recordHistory({
+      snapshots: [snapshot(uuid, latest)],
+      history: [record(uuid, latest, [omitted]), record(uuid, omitted, [first]), record(uuid, first, [])],
+    });
+
+    expect(store.readRevision(omitted)).toBeNull();
+    expect([...ancestorsOf(latest, (id) => store.lineage(id))].sort()).toEqual([first, omitted].sort());
+    expect(store.exportHistory([latest])).toHaveLength(3);
+  });
+
+  it("leaves legacy ancestry unknown", () => {
+    const uuid = newUuid();
+    const legacy = snapshot(uuid);
+    store.recordHistory({ snapshots: [legacy] });
+    expect(store.lineage(legacy.revisionId)?.parentRevisionIds).toBeNull();
+  });
+
+  it.each([
+    ["a self link", (uuid: string, a: string, b: string) => [record(uuid, a, [a]), record(uuid, b, [])], "itself"],
+    ["a cycle", (uuid: string, a: string, b: string) => [record(uuid, a, [b]), record(uuid, b, [a])], "own ancestor"],
+    [
+      "a parent from another item",
+      (uuid: string, a: string, b: string) => [record(uuid, a, [b]), record(newUuid(), b, [])],
+      "another item",
+    ],
+    ["an undeclared parent", (uuid: string, a: string, b: string) => [record(uuid, a, [b])], "undeclared parent"],
+    [
+      "contradictory records",
+      (uuid: string, a: string) => [record(uuid, a, []), record(uuid, a, null)],
+      "contradictory",
+    ],
+    ["a missing record", () => [], "no history record"],
+    ["a malformed record", (uuid: string, a: string) => [{ entityId: uuid, revisionId: a }], "malformed"],
+  ])("rejects %s without writing anything", (_name, historyFor, reason) => {
+    const uuid = newUuid();
+    const [a, b] = [newUuid(), newUuid()];
+    expect(() => store.recordHistory({ snapshots: [snapshot(uuid, a)], history: historyFor(uuid, a, b) })).toThrow(
+      reason,
+    );
+    expect(store.lineage(a)).toBeNull();
+    expect(store.lineage(b)).toBeNull();
+  });
+
+  it("rejects a revision identity reused for other content, another owner or other parents", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    const second = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001", "Renamed"));
+    const stored = store.readRevision(second.revisionId)!;
+    const root = record(uuid, first.revisionId, []);
+
+    expect(() => store.recordHistory({ snapshots: [{ ...stored, name: "Altered" }] })).toThrow("different content");
+    expect(() => store.recordHistory({ snapshots: [{ ...stored, uuid: newUuid() }] })).toThrow("another item");
+    expect(() =>
+      store.recordHistory({ snapshots: [stored], history: [record(uuid, second.revisionId, [])] }),
+    ).toThrow("different parents");
+    expect(() =>
+      store.recordHistory({
+        snapshots: [stored],
+        history: [record(uuid, second.revisionId, [first.revisionId]), root],
+      }),
+    ).not.toThrow();
+  });
+
+  it("requires the contents of every exact dependency, not only its history", () => {
+    const uuid = newUuid();
+    const blockRevision = newUuid();
+    const block = { uuid: newUuid(), revisionId: blockRevision, id: "BLK-LOGIN" };
+    const dependent: CaseDefinition = {
+      ...snapshot(uuid),
+      sections: [{ id: "main", name: "Main", steps: [{ id: "use", kind: "block", enabled: true, blockRef: block }] }],
+    };
+
+    expect(() =>
+      store.recordHistory({
+        snapshots: [dependent],
+        history: [record(uuid, dependent.revisionId, []), record(block.uuid, blockRevision, [])],
+      }),
+    ).toThrow("is missing");
+    expect(store.lineage(dependent.revisionId)).toBeNull();
   });
 });

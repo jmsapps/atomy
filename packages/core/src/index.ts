@@ -22,3 +22,5 @@ export * from "./credentials.js";
 export * from "./framing.js";
 export * from "./versioning.js";
 export * from "./provenance.js";
+export * from "./revision-graph.js";
+export * from "./incoming-classification.js";
