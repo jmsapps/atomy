@@ -29,6 +29,7 @@ import {
   type CredentialBinding,
   type CredentialReference,
   startingOrigin,
+  parseTargetUrl,
 } from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -1311,6 +1312,10 @@ export class WorkspaceStore {
     const existing = this.readRevision(definition.revisionId);
     const owner = this.getCase(definition.uuid);
 
+    if (!asCopy && owner !== null && this.workspaceOf(owner.uuid) !== workspaceId) {
+      throw new ForeignToProjectError(workspaceId, owner.uuid);
+    }
+
     if (!asCopy && existing !== null && owner?.kind === kind) {
       if (isDeepStrictEqual(existing, definition)) {
         return { uuid: definition.uuid, id: definition.id, revisionId: definition.revisionId, outcome: "reused" };
@@ -1413,9 +1418,10 @@ export class WorkspaceStore {
   #withPortableReferences(caseUuid: string, definition: CaseDefinition): CaseDefinition {
     const workspaceId = this.workspaceOf(caseUuid)!;
     const lastRun = this.latestRun(caseUuid);
-    const site = startingOrigin(definition) ?? (lastRun === null ? null : this.readRun(lastRun.runId)!.baseUrl)
+    const lastUrl = lastRun === null ? null : this.readRun(lastRun.runId)?.baseUrl ?? null;
+    const site = startingOrigin(definition) ?? (lastUrl !== null && parseTargetUrl(lastUrl).ok ? lastUrl : null)
       ?? this.listWorkspaces().find((project) => project.id === workspaceId)?.startUrl ?? null;
-    return site === null ? definition : withPortableReferences(definition, workspaceId, new URL(site).origin);
+    return site === null || !parseTargetUrl(site).ok ? definition : withPortableReferences(definition, workspaceId, new URL(site).origin);
   }
 
   #publish(

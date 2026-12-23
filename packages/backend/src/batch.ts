@@ -94,7 +94,7 @@ export async function runBatch(options: BatchOptions): Promise<BatchResult> {
     unstartedRecord(member.plan, "This row has not started.", "not-executed"),
   );
   const records: RunRecord[] = [];
-  let cancelledDispatch = false;
+  let cancelled = false;
 
   const progress = (active: BatchProgress["active"]): void => {
     const unfinished = new Set(members.slice(records.length).map((member) => member.plan.caseUuid));
@@ -128,7 +128,7 @@ export async function runBatch(options: BatchOptions): Promise<BatchResult> {
     for (const [position, { plan, blockedReason }] of members.entries()) {
       let record: RunRecord;
       if (signal?.aborted === true) {
-        cancelledDispatch = true;
+        cancelled = true;
         record = unstartedRecord(plan, "The batch was cancelled before this row started.", "not-executed");
       } else if (blockedReason !== undefined) {
         record = unstartedRecord(plan, blockedReason, "blocked");
@@ -153,10 +153,11 @@ export async function runBatch(options: BatchOptions): Promise<BatchResult> {
       record = { ...record, runId: planned[position]!.runId, groupName: members[position]!.groupName };
       store.completeBatchRow(batchId, position, record);
       records.push(record);
+      if (record.outcome === "cancelled") cancelled = true;
       progress(null);
     }
 
-    store.finishBatch(batchId, cancelledDispatch ? "cancelled" : "finished", new Date().toISOString());
+    store.finishBatch(batchId, cancelled ? "cancelled" : "finished", new Date().toISOString());
   } finally {
     liveBatches.delete(batchId);
   }
@@ -164,6 +165,6 @@ export async function runBatch(options: BatchOptions): Promise<BatchResult> {
   return {
     batchId,
     records,
-    outcome: rollUpVerdicts(records.map((record) => record.outcome), { cancelledDispatch }),
+    outcome: rollUpVerdicts(records.map((record) => record.outcome), { cancelledDispatch: cancelled }),
   };
 }

@@ -9,7 +9,7 @@ export function CollectionPanel(props: {
   readonly suitesOnly?: boolean;
   onPreview(selection: CollectionSelection): void;
   onLaunch(token: string, runSavedDrafts: boolean, saveDrafts?: boolean): void;
-  onSave(name: string, caseUuids: readonly string[], suiteUuid?: string, expectedRevisionId?: string): void;
+  onSave(name: string, caseUuids: readonly string[], suiteUuid?: string, expectedRevisionId?: string): Promise<boolean>;
   onCancel(): void;
   onClearPreview(): void;
   onApprove(token: string): void;
@@ -41,10 +41,15 @@ export function CollectionPanel(props: {
       <button type="button" disabled={props.busy} onClick={() => preview({ kind: "case", caseUuid: item.uuid })}>{`Review ${item.tcid}`}</button>
     </div>)}
     <div className="field"><label htmlFor="suite-name">Suite name</label><input id="suite-name" value={name} onChange={(event) => setName(event.target.value)} /></div>
-    <button type="button" disabled={props.busy || active.length === 0 || name.trim() === ""} onClick={() => {
-      props.onSave(name, active, editing?.uuid, editing?.revisionId);
-      setEditing(null);
+    <button type="button" disabled={props.busy || active.length === 0 || name.trim() === ""} onClick={async () => {
+      if (await props.onSave(name, active, editing?.uuid, editing?.revisionId)) setEditing(null);
     }}>{editing === null ? "Save as suite" : "Save suite changes"}</button>
+    {editing !== null && <button type="button" disabled={props.busy} onClick={() => setEditing(null)}>Cancel suite edit</button>}
+    {editing !== null && cases.length > 0 && (props.data?.suites ?? []).some((suite) => suite.uuid === editing.uuid && suite.revisionId !== editing.revisionId) &&
+      <button type="button" disabled={props.busy} onClick={() => {
+        const latest = props.data?.suites.find((suite) => suite.uuid === editing.uuid);
+        if (latest !== undefined) setEditing({ uuid: latest.uuid, revisionId: latest.revisionId });
+      }}>Review current suite revision and keep my edits</button>}
     {!props.suitesOnly && <h3>Suites</h3>}
     {(props.data?.suites ?? []).map((suite) => <div key={suite.uuid}>
       {`${suite.name} · ${suite.entries.length} cases `}

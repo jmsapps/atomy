@@ -1,4 +1,4 @@
-import { parseTargetUrl, planSuite, freezePlan, type RunPlan,
+import { parseTargetUrl, previewCollection, startingOrigin, type CollectionSelection, type RunPlan,
   countVerdicts,
   describeVerdictCounts,
   verdictWording,
@@ -221,41 +221,39 @@ function selected(
   workspaceId: string,
   options: CliOptions,
 ): { plans: readonly RunPlan[]; problems: readonly string[] } {
-  const problems: string[] = [];
-  const baseUrl = options.profile ?? "";
+  const baseUrl = options.profile ?? store.listWorkspaces().find((project) => project.id === workspaceId)?.startUrl ?? "";
   if (baseUrl !== "") {
     const parsed = parseTargetUrl(baseUrl);
     if (!parsed.ok) return { plans: [], problems: [`--profile ${parsed.message}`] };
   }
 
+  let selection: CollectionSelection;
   if (options.suite !== undefined) {
-    const row = store
-      .listCases(workspaceId, { kind: "suite" })
-      .find((entry) => entry.tcid === options.suite);
+    const row = store.listCases(workspaceId, { kind: "suite" }).find((entry) => entry.tcid === options.suite);
     if (row === undefined) return { plans: [], problems: [`No suite ${options.suite}.`] };
     const suite = store.readActiveSuite(row.uuid);
     if (suite === null) return { plans: [], problems: [`Suite ${options.suite} has no revision.`] };
-    const planned = planSuite(suite, store.suiteSources(workspaceId), { baseUrl });
-    return {
-      plans: planned.members.map((member) => member.plan),
-      problems: planned.problems.map((problem) => problem.reason),
-    };
+    selection = { kind: "suite", entries: suite.entries.map(({ caseUuid, revisionId, follow, range }) => ({
+      caseUuid, ...(follow === true ? {} : { revisionId }), ...(range === undefined ? {} : { range }),
+    })) };
+  } else {
+    if (options.case === undefined) return { plans: [], problems: ["--case or --suite is required."] };
+    const row = store.listCases(workspaceId).find((entry) => entry.tcid === options.case);
+    if (row === undefined) return { plans: [], problems: [`No case ${options.case}.`] };
+    selection = { kind: "case", caseUuid: row.uuid };
   }
-
-  if (options.case === undefined) return { plans: [], problems: ["--case or --suite is required."] };
-  const row = store.listCases(workspaceId).find((entry) => entry.tcid === options.case);
-  if (row === undefined) return { plans: [], problems: [`No case ${options.case}.`] };
-  const definition = store.readActive(row.uuid);
-  if (definition === null) return { plans: [], problems: [`Case ${options.case} has no revision.`] };
-
-  try {
-    return {
-      plans: [freezePlan(definition, { baseUrl, resolveBlock: store.blockResolver() })],
-      problems,
-    };
-  } catch (cause) {
-    return { plans: [], problems: [cause instanceof Error ? cause.message : String(cause)] };
-  }
+  const preview = previewCollection(selection, {
+    cases: store.collectionCases(workspaceId),
+    readRevision: (id) => store.readRevision(id),
+    readDataset: (definition) => store.datasetFor(definition),
+    resolveBlock: store.blockResolver(),
+    destination: (definition) => ({ baseUrl: startingOrigin(definition) ?? baseUrl, environmentLabel: "Local", approvedOrigins: [] }),
+    launchSettings: {},
+  });
+  return {
+    plans: preview.members.flatMap((member) => member.plans),
+    problems: [...preview.problems, ...preview.members.flatMap((member) => member.planningProblem === undefined ? [] : [member.planningProblem])],
+  };
 }
 
 function validate(

@@ -48,6 +48,14 @@ function bundledChromium(): string | null {
   }
 }
 
+export function browserEnvironment(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(source).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined && entry[0] !== "DYLD_LIBRARY_PATH",
+    ),
+  );
+}
+
 export class BrowserService {
   readonly #platform: Platform;
   readonly #exists: (path: string) => boolean;
@@ -64,11 +72,11 @@ export class BrowserService {
     this.#launcher =
       options.launcher ??
       ((plan) =>
-        chromium.launch(
-          plan.channelArg === null
-            ? { headless: plan.headless }
-            : { headless: plan.headless, channel: plan.channelArg },
-        ));
+        chromium.launch({
+          headless: plan.headless,
+          env: browserEnvironment(),
+          ...(plan.channelArg === null ? {} : { channel: plan.channelArg }),
+        }));
     this.#settings = { ...DEFAULT_BROWSER_SETTINGS, ...options.settings };
     this.#installations = this.refresh();
   }

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import WebSocket from "ws";
 import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,6 +41,56 @@ test.afterEach(async () => {
   await editor?.stop();
   store.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+test("rejects stale case commands after another editor switches project", async () => {
+  const local = store.createCase(editor.workspaceId, "SAME", "First project");
+  const definition = { schemaVersion: 1 as const, kind: "case" as const, uuid: local, id: "SAME", name: "First project", revisionId: crypto.randomUUID(), sections: [] };
+  const saved = store.saveSnapshot(local, definition);
+  const other = store.createWorkspace("Second project").id;
+  const second = store.createCase(other, "SAME", "Second project");
+  const connect = async () => {
+    const socket = new WebSocket(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`, {
+      headers: { origin: `http://127.0.0.1:${editor.port}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+    return socket;
+  };
+  const first = await connect();
+  const switching = await connect();
+  let sequence = 0;
+  const send = (socket: WebSocket, body: object) => new Promise<boolean>((resolve) => {
+    const id = String(++sequence);
+    const receive = (raw: WebSocket.RawData) => {
+      const event = JSON.parse(raw.toString());
+      if (event.type === "ack" && event.id === id) {
+        socket.off("message", receive);
+        resolve(event.ok);
+      }
+    };
+    socket.on("message", receive);
+    socket.send(JSON.stringify({ id, body }));
+  });
+  try {
+    expect(await send(first, { type: "open-case", caseUuid: local })).toBe(true);
+    expect(await send(switching, { type: "switch-project", projectId: other })).toBe(true);
+    expect(await send(first, { type: "open-case", caseUuid: local })).toBe(false);
+    expect(await send(first, { type: "archive-case", caseUuid: local, archived: true })).toBe(false);
+    expect(await send(first, { type: "save-draft", caseUuid: local, payload: "{}", baseRevisionId: null })).toBe(false);
+    expect(await send(first, { type: "save-case", caseUuid: local, expectedActiveRevisionId: saved.revisionId, definition: { ...definition, name: "Foreign edit" } })).toBe(false);
+    expect(await send(first, { type: "restore-revision", caseUuid: local, revisionId: saved.revisionId })).toBe(false);
+    expect(await send(first, { type: "run-case", caseUuid: local })).toBe(false);
+    expect(store.history(local)).toHaveLength(1);
+    expect(store.getCase(local)?.archived).toBe(false);
+    expect(store.readDraft(local)).toBeNull();
+    expect(await send(switching, { type: "open-case", caseUuid: second })).toBe(true);
+  } finally {
+    first.close();
+    switching.close();
+  }
 });
 
 test.describe("library and case identity (ST-6.3, ST-6.4)", () => {
@@ -429,4 +480,87 @@ test("runs and edits a cross-group suite with a hidden selected case (ST-13.2, M
   await page.getByLabel("Select THIRD").check();
   await page.getByRole("button", { name: "Save suite changes" }).click();
   await expect.poll(() => store.readActiveSuite(store.listCases(project, { kind: "suite" })[0]!.uuid)?.entries.map((entry) => entry.caseUuid)).toEqual([first, third]);
+});
+
+test("refuses publication when a reviewed draft has changed", async ({ page }) => {
+  const { definitionToDraft } = await import("@atomy/core");
+  const { VITE_URL } = await import("../support/practice.js");
+  const seed = (id: string) => {
+    const uuid = store.createCase(editor.workspaceId, id, id);
+    const definition = { schemaVersion: 1 as const, kind: "case" as const, uuid, id, name: id, revisionId: crypto.randomUUID(), sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action" as const, action: "goto" as const, value: VITE_URL }] }] };
+    const revision = store.saveSnapshot(uuid, definition);
+    const draft = definitionToDraft(definition);
+    store.saveDraft(uuid, JSON.stringify(draft), revision.revisionId);
+    return { uuid, revision, draft };
+  };
+  const first = seed("FIRST");
+  const second = seed("SECOND");
+  await page.goto(editor.url);
+  await openLibrary(page);
+  await page.getByRole("button", { name: "Review all" }).click();
+  await expect(page.getByText("2 cases · 2 rows")).toBeVisible();
+  store.saveDraft(second.uuid, JSON.stringify({ ...second.draft, title: "Changed after review" }), second.revision.revisionId);
+  await page.getByRole("button", { name: "Save and review for run" }).click();
+  await expect(page.getByRole("alert")).toContainText("review");
+  expect(store.history(first.uuid)).toHaveLength(1);
+  expect(store.history(second.uuid)).toHaveLength(1);
+  expect(store.readDraft(first.uuid)).not.toBeNull();
+  expect(store.readDraft(second.uuid)?.payload).toContain("Changed after review");
+});
+
+test("retains a stale suite edit and retries on the same identity", async ({ page }) => {
+  const uuid = store.createCase(editor.workspaceId, "ONE", "One");
+  store.saveSnapshot(uuid, { schemaVersion: 1, kind: "case", uuid, id: "ONE", name: "One", revisionId: crypto.randomUUID(), sections: [] });
+  const suite = store.saveSelectionSuite(editor.workspaceId, { name: "Original suite", caseUuids: [uuid] });
+  await page.goto(editor.url);
+  await openLibrary(page);
+  await page.getByRole("button", { name: "Edit suite Original suite" }).click();
+  await page.getByLabel("Suite name").fill("My revision");
+  store.saveSelectionSuite(editor.workspaceId, { suiteUuid: suite.uuid, expectedRevisionId: suite.revisionId, name: "Other revision", caseUuids: [uuid] });
+  await page.getByRole("button", { name: "Save suite changes" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByLabel("Suite name")).toHaveValue("My revision");
+  await expect(page.getByRole("button", { name: "Save suite changes" })).toBeVisible();
+  await page.getByRole("button", { name: "Review current suite revision and keep my edits" }).click();
+  await page.getByRole("button", { name: "Save suite changes" }).click();
+  await expect(page.getByRole("button", { name: "Review suite My revision" })).toBeVisible();
+  expect(store.listCases(editor.workspaceId, { kind: "suite" })).toHaveLength(1);
+  expect(store.readActiveSuite(suite.uuid)?.name).toBe("My revision");
+});
+
+test("a missing destination records a blocked collection row and leaves the library usable", async ({ page }) => {
+  const { VITE_URL } = await import("../support/practice.js");
+  const uuid = store.createCase(editor.workspaceId, "RELATIVE", "Relative start");
+  store.saveSnapshot(uuid, { schemaVersion: 1, kind: "case", uuid, id: "RELATIVE", name: "Relative start", revisionId: crypto.randomUUID(), sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value: "/login" }] }] });
+  await page.goto(editor.url);
+  await openLibrary(page);
+  await page.getByRole("button", { name: "Review RELATIVE" }).click();
+  await page.getByRole("button", { name: "Run reviewed selection" }).click();
+  await expect.poll(() => store.listRuns(uuid)[0]?.outcome).toBe("blocked");
+  await page.reload();
+  await openLibrary(page);
+  await expect(page.getByRole("button", { name: "Open RELATIVE" })).toBeVisible();
+  store.setWorkspaceStartUrl(editor.workspaceId, VITE_URL);
+  await page.getByRole("button", { name: "Review RELATIVE" }).click();
+  await page.getByRole("button", { name: "Run reviewed selection" }).click();
+  await expect.poll(() => store.listRuns(uuid).length).toBe(2);
+  expect(store.listRuns(uuid)[0]?.outcome).not.toBe("blocked");
+});
+
+test("a missing pinned table does not retain run ownership", async ({ page }) => {
+  const { VITE_URL } = await import("../support/practice.js");
+  const uuid = store.createCase(editor.workspaceId, "MISSING", "Missing table");
+  const definition = { schemaVersion: 1 as const, kind: "case" as const, uuid, id: "MISSING", name: "Missing table", revisionId: crypto.randomUUID(), sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action" as const, action: "goto" as const, value: VITE_URL }] }] };
+  store.importEntityRevision(editor.workspaceId, "case", { ...definition, dataset: { uuid: crypto.randomUUID(), revisionId: crypto.randomUUID(), rows: ["missing"] } }, false);
+  await page.goto(editor.url);
+  await openCase(page, "MISSING");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect.poll(() => store.listRuns(uuid)[0]?.outcome).toBe("blocked");
+  store.saveSnapshot(uuid, definition);
+  await page.reload();
+  await openCase(page, "MISSING");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect.poll(() => store.listRuns(uuid).length).toBe(2);
+  expect(store.listRuns(uuid)[0]?.outcome).not.toBe("blocked");
 });

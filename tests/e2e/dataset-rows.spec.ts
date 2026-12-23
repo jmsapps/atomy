@@ -312,3 +312,76 @@ test("a table refuses duplicate keys, missing data and literal secrets (ST-14.3)
     }),
   ).toThrow(/unknown dataset column nickname/);
 });
+
+test("full editor, collection and CLI runs retain both rows and outcomes", async ({ page }) => {
+  test.setTimeout(120_000);
+  editor = await startEditor({ store });
+  const project = editor.workspaceId;
+  const table = store.createDataset(project, "BUTTONS", "Buttons");
+  const dataset = store.saveDataset(table, { schemaVersion: 1, kind: "dataset", uuid: table, id: "BUTTONS", name: "Buttons", revisionId: randomUUID(), columns: [{ name: "button", type: "text", required: true }], rows: [{ id: "missing", values: { button: "Missing button" } }, { id: "present", values: { button: "Sign in" } }] });
+  const uuid = store.createCase(project, "ROWS", "Both rows");
+  store.saveSnapshot(uuid, { schemaVersion: 1, kind: "case", uuid, id: "ROWS", name: "Both rows", revisionId: randomUUID(), dataset: { uuid: table, revisionId: dataset.revisionId, rows: ["missing", "present"] }, sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` }, { id: "button", kind: "assert", pauseBefore: true, property: "visibility", operator: "visible", target: { role: "button", name: "{dataset: button}" } }] }] });
+  const outcomes = () => store.listBatches(project).filter((batch) => batch.status !== "running").map((batch) => batch.rows.map((row) => [row.run?.datasetRowId, row.run?.revisionId, row.run?.steps.at(-1)?.instruction, row.run?.outcome]));
+  const revisionId = store.readActive(uuid)!.revisionId;
+  const expected = [
+    ["missing", revisionId, expect.stringContaining("Missing button"), "failed"],
+    ["present", revisionId, expect.stringContaining("Sign in"), "passed"],
+  ];
+  await page.goto(editor.url);
+  await go(page, "Library");
+  await page.getByRole("button", { name: "Open ROWS" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect.poll(outcomes, { timeout: 45_000 }).toEqual([expected]);
+  await expect(page.getByText("2 of 2 rows recorded")).toBeVisible();
+  await page.getByRole("button", { name: "Review ROWS" }).click();
+  await page.getByRole("button", { name: "Run reviewed selection" }).click();
+  await expect.poll(outcomes, { timeout: 45_000 }).toEqual([expected, expected]);
+  const { execFile } = await import("node:child_process");
+  const code = await new Promise<number | null>((resolve, reject) => {
+    execFile(process.execPath, ["packages/backend/dist/cli.js", "run", "--workspace", join(root, "workspace.sqlite"), "--case", "ROWS", "--out", join(root, "cli")], (error) => {
+      if (error === null) resolve(0);
+      else if (typeof error.code === "number") resolve(error.code);
+      else reject(error);
+    });
+  });
+  expect(code).toBe(1);
+  expect(outcomes()).toEqual([expected, expected, expected]);
+});
+
+test("a relative start without a project URL is refused by the editor and CLI, then runs once one is set", async ({ page }) => {
+  editor = await startEditor({ store });
+  const uuid = store.createCase(editor.workspaceId, "RELATIVE", "Relative start");
+  store.saveSnapshot(uuid, {
+    schemaVersion: 1,
+    kind: "case",
+    uuid,
+    id: "RELATIVE",
+    name: "Relative start",
+    revisionId: randomUUID(),
+    sections: [{ id: "main", name: "Main", steps: [
+      { id: "open", kind: "action", action: "goto", value: "/login" },
+      { id: "button", kind: "assert", property: "visibility", operator: "visible", target: { role: "button", name: "Sign in" } },
+    ] }],
+  });
+  const { spawnSync } = await import("node:child_process");
+  const cli = () => spawnSync(process.execPath, ["packages/backend/dist/cli.js", "run", "--workspace", join(root, "workspace.sqlite"), "--case", "RELATIVE", "--out", join(root, "cli")], { encoding: "utf8" });
+
+  await page.goto(editor.url);
+  await go(page, "Library");
+  await page.getByRole("button", { name: "Open RELATIVE" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.getByText(/Needs destination: give this case a start page/)).toBeVisible();
+  const refused = cli();
+  expect(refused.status, refused.stdout + refused.stderr).toBe(2);
+  expect(store.listRuns(uuid).filter((run) => run.outcome !== "blocked")).toEqual([]);
+
+  await page.reload();
+  store.setWorkspaceStartUrl(editor.workspaceId, VITE_URL);
+  const before = store.listRuns(uuid).length;
+  await go(page, "Library");
+  await page.getByRole("button", { name: "Open RELATIVE" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect.poll(() => store.listRuns(uuid).length, { timeout: 45_000 }).toBe(before + 1);
+  expect(store.listRuns(uuid)[0]?.outcome).toBe("passed");
+  expect(cli().status).toBe(0);
+});

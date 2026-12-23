@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { BrowserService } from "@atomy/backend";
+import { createServer } from "node:http";
 import { startEditor, type RunningEditor } from "../support/editor.js";
+import { freePort } from "../support/ports.js";
 import "../support/chrome-types.js";
 import { ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 
@@ -302,5 +305,125 @@ test.describe("one recorder strip through navigation (ST-2.2)", () => {
     expect(visibleDuringCapture).toBeUndefined();
 
     await editor.recorder.cancel(target);
+  });
+});
+
+async function serveLogin(port: number): Promise<() => Promise<void>> {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Practice</title><h1>Sign in</h1><button type=button>Continue</button>");
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", resolve);
+  });
+  return async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+}
+
+test.describe("a refused connection (ST-22.5)", () => {
+  let editor: RunningEditor;
+  let stopServer: (() => Promise<void>) | undefined;
+
+  test.afterEach(async () => {
+    await editor?.stop();
+    await stopServer?.();
+    stopServer = undefined;
+  });
+
+  for (const { channel, name, installed } of [
+    { channel: "chromium", name: "headed bundled Chromium", installed: true },
+    { channel: "chrome", name: "headed Google Chrome", installed: new BrowserService().installations.some((entry) => entry.channel === "chrome" && entry.available) },
+  ] as const) {
+    test(`${name} explains the refusal and opens on retry`, async ({ page }) => {
+      test.skip(!installed, `${name} is not installed`);
+      const browsers = new BrowserService({ settings: { authoring: "headed", replay: "headless", channel } });
+      editor = await startEditor({ browsers });
+      const port = await freePort();
+      const url = `http://127.0.0.1:${port}/login`;
+      await page.goto(editor.url);
+      await page.getByLabel("Case title").fill("Unsaved draft");
+      await page.getByLabel("Target URL").fill(url);
+      await page.getByRole("button", { name: "Open browser" }).click();
+
+      const detail = page.locator("#target-detail");
+      await expect(detail).toContainText(`Could not open ${url}. The connection was refused.`, { timeout: 20_000 });
+      await expect(detail).toContainText("Check the address");
+      await expect(detail).toContainText("start the application");
+      await expect(detail).not.toContainText("net::");
+      expect(editor.controller.page).toBeNull();
+      expect(editor.recorder.mode).toBe("idle");
+      await expect(page.getByRole("button", { name: "Record", exact: true })).toBeDisabled();
+
+      stopServer = await serveLogin(port);
+      await page.getByRole("button", { name: "Open browser" }).click();
+      await expect(page.getByText("Target open", { exact: true })).toBeVisible({ timeout: 20_000 });
+      await expect(detail).toHaveCount(0);
+      await expect(page.getByLabel("Target URL")).toHaveValue(url);
+      await expect(page.getByLabel("Case title")).toHaveValue("Unsaved draft");
+      expect(editor.browsers.settings.channel).toBe(channel);
+
+      const target = editor.controller.page!;
+      expect(target.context().pages()).toHaveLength(1);
+      expect(target.context().browser()!.contexts()).toHaveLength(1);
+      await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
+      const before = editor.recorder.steps().length;
+      await target.getByRole("button", { name: "Continue" }).click();
+      await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(before);
+      await page.getByRole("button", { name: "Finish", exact: true }).click();
+    });
+  }
+
+  test("a browser chosen after the refusal is the one that opens", async ({ page }) => {
+    const installed = new BrowserService();
+    test.skip(!installed.installations.some((entry) => entry.channel === "chrome" && entry.available), "Google Chrome is not installed");
+    editor = await startEditor();
+    const port = await freePort();
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`http://127.0.0.1:${port}/login`);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("The target could not be opened", { exact: true })).toBeVisible();
+
+    const panel = page.getByRole("region", { name: "Browser" });
+    await panel.getByLabel("Browser", { exact: true }).selectOption("chrome");
+    await panel.getByLabel("Viewport width").fill("1024");
+    await panel.getByRole("button", { name: "Use this browser" }).click();
+    await expect.poll(() => editor.browsers.settings.channel).toBe("chrome");
+    stopServer = await serveLogin(port);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible({ timeout: 20_000 });
+    const chrome = editor.browsers.installations.find((entry) => entry.channel === "chrome");
+    expect(editor.controller.page!.context().browser()!.version()).toBe(chrome!.build);
+    expect(editor.controller.page!.viewportSize()?.width).toBe(1024);
+  });
+
+  test("a refused reopen ends the recording and keeps what it captured", async ({ page }) => {
+    editor = await startEditor();
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}/login`;
+    stopServer = await serveLogin(port);
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(url);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Record", exact: true }).click();
+    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    const empty = editor.recorder.steps().length;
+    await editor.controller.page!.getByRole("button", { name: "Continue" }).click();
+    await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(empty);
+    const captured = JSON.stringify(editor.recorder.steps());
+
+    await stopServer();
+    stopServer = undefined;
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.locator("#target-detail")).toContainText("The connection was refused.");
+    expect(editor.recorder.mode).toBe("stopped");
+    expect(JSON.stringify(editor.recorder.steps())).toBe(captured);
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeDisabled();
+    await expect(page.getByRole("alert")).toHaveText(`Could not open ${url}`);
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(page.getByLabel("Recording kind")).toBeEnabled();
   });
 });

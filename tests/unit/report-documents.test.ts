@@ -229,7 +229,7 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
 
   it("links evidence relatively and explains a missing image", () => {
     const document = renderResults(definition(), run(), CONTEXT, [
-      { stepId: "shot", path: null, reason: "the step did not run" },
+      { occurrence: "case/verify/shot", stepId: "shot", path: null, reason: "the step did not run" },
     ]);
     expect(document).toContain("no image: the step did not run");
     expect(document).toContain("## Missing evidence");
@@ -238,7 +238,7 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
 
   it("uses a relative link for an image that exists", () => {
     const document = renderResults(definition(), run({ outcome: "passed", reason: null }), CONTEXT, [
-      { stepId: "shot", path: "Screenshots/01-shot.png", reason: null },
+      { occurrence: "case/verify/shot", stepId: "shot", path: "Screenshots/01-shot.png", reason: null },
     ]);
     expect(document).toContain("[image](Screenshots/01-shot.png)");
     // Every link is relative, so the folder still works after it is moved.

@@ -144,6 +144,17 @@ describe("parsing the command line (RUN-04, ST-18.1)", () => {
   });
 });
 
+describe("full case row planning", () => {
+  it("plans every selected row in table order using the case destination", async () => {
+    const uuid = store.createCase(workspace, "ROWS", "Rows");
+    const table = store.createDataset(workspace, "DATA", "Rows");
+    const data = store.saveDataset(table, { schemaVersion: 1, kind: "dataset", uuid: table, id: "DATA", name: "Rows", revisionId: randomUUID(), columns: [{ name: "value", type: "text", required: true }], rows: [{ id: "first", values: { value: "One" } }, { id: "second", values: { value: "Two" } }] });
+    store.saveSnapshot(uuid, { ...plainCase(uuid, "ROWS"), sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value: "http://127.0.0.1:5174/login" }] }], dataset: { uuid: table, revisionId: data.revisionId, rows: ["first", "second"] } });
+    expect(await runCli(["plan", "--workspace", file, "--case", "ROWS"], io(), deps())).toBe(EXIT_PASS);
+    expect(JSON.parse(out[0]!).plans.map((plan: { datasetRowId: string }) => plan.datasetRowId)).toEqual(["first", "second"]);
+  });
+});
+
 describe("validate and plan (ST-18.1)", () => {
   function seed(): string {
     const caseUuid = store.createCase(workspace, "LOGIN-001", "Successful login");

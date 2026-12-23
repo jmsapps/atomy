@@ -1245,6 +1245,28 @@ describe("format 3 exchange between two projects (ST-18.1, MVP-17)", () => {
     expect(vault.read("shot-1")).toEqual(IMAGE);
   });
 
+  it("rejects a suite identity owned by another project before writing", async () => {
+    const seeded = seed();
+    const sent = store.readSuiteRevision(seeded.suiteRevision)!;
+    const foreign = store.createWorkspace("Other project").id;
+    const received = { ...sent, revisionId: randomUUID(), name: "Changed suite" };
+    expect(() => store.importEntityRevision(foreign, "suite", received, false)).toThrow();
+    expect(store.readActiveSuite(sent.uuid)).toEqual(sent);
+    expect(store.readSuiteRevision(received.revisionId)).toBeNull();
+    expect(store.listCases(foreign)).toHaveLength(0);
+    const graph = graphFor([{ kind: "suite", revisionId: seeded.suiteRevision }], store.graphSources());
+    const pkg = await readGraphPackage(await writeGraphPackage(graph, assets, {
+      history: store.exportHistory(graph.entities.map((entity) => entity.revisionId)),
+    }));
+    const session = openImport(store, foreign, pkg);
+    const view = reviewImport(store, foreign, session);
+    expect(view.ready).toBe(false);
+    expect(view.problems).toContainEqual(expect.stringContaining("belongs to another project"));
+    expect(() => commitPackageImport(store, foreign, session, {}, view.basis)).toThrow();
+    expect(store.listCases(foreign)).toHaveLength(0);
+    expect(store.readActiveSuite(sent.uuid)).toEqual(sent);
+  });
+
   it("asks before replacing a suite that differs here", async () => {
     const seeded = seed();
     commit(await readGraphPackage(await exported("suite", seeded)));

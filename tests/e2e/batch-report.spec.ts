@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import ExcelJS from "exceljs";
-import type { BlockDefinition, CaseDefinition } from "@atomy/core";
+import type { BlockDefinition, CaseDefinition, Step } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -192,4 +192,83 @@ test("Instructions.md downloads for a case that has never run (DOC-01, ST-19.3)"
   const text = readFileSync(await download.path(), "utf8");
   expect(text).toContain("LOGIN-001");
   expect(editor.store.listBatches(editor.workspaceId, 5)).toEqual([]);
+});
+
+function visible(id: string, target: Step["target"]): Step {
+  return { id, kind: "assert", enabled: true, property: "visibility", operator: "visible", ...(target === undefined ? {} : { target }) };
+}
+
+function saveCase(id: string, uuid: string, steps: readonly Step[]): CaseDefinition {
+  const { store } = editor;
+  store.saveSnapshot(
+    uuid,
+    { schemaVersion: 1, kind: "case", uuid, id, name: id, revisionId: randomUUID(), sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", enabled: true, action: "goto", value: `${VITE_URL}/login` }, ...steps] }] },
+    { expectedActiveRevisionId: store.readActive(uuid)?.revisionId ?? null },
+  );
+  return store.readActive(uuid)!;
+}
+
+function tableColumn(document: string, heading: string, column: number): string[] {
+  const section = document.slice(document.indexOf(heading));
+  return section
+    .split("\n")
+    .filter((line) => line.startsWith("| ") && !line.startsWith("| # ") && !line.startsWith("| Block "))
+    .map((line) => line.split(" | ")[column]!);
+}
+
+test("a moved report keeps pinned, following and legacy suite revisions as they ran (ST-22.4)", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { store, workspaceId } = editor;
+  const blockUuid = store.createBlock(workspaceId, "BLK-SHOWN", "Something is shown");
+  const saveBlock = (step: Step) => {
+    const previous = store.readActiveBlock(blockUuid)?.revisionId ?? null;
+    store.saveBlock(blockUuid, { schemaVersion: 1, kind: "block", uuid: blockUuid, id: "BLK-SHOWN", name: "Something is shown", revisionId: randomUUID(), inputs: [], steps: [step] }, { expectedActiveRevisionId: previous });
+    return store.readActiveBlock(blockUuid)!.revisionId;
+  };
+  const pinned = saveBlock(visible("shown", { role: "button", name: "Sign in" }));
+  const use = (id: string, follow: "latest" | "pinned"): Step => ({
+    id, kind: "block", enabled: true, occurrenceId: id,
+    blockRef: { uuid: blockUuid, revisionId: pinned, id: "BLK-SHOWN", name: "Something is shown", follow },
+  });
+  const mixed = saveCase("MIXED-001", store.createCase(workspaceId, "MIXED-001", "MIXED-001"), [use("pin", "pinned"), use("follow", "latest")]);
+  const twice = store.createCase(workspaceId, "TWICE-001", "TWICE-001");
+  const older = saveCase("TWICE-001", twice, [visible("old", { role: "button", name: "Sign in" })]);
+  const newer = saveCase("TWICE-001", twice, [visible("new", { label: "Password" })]);
+  saveBlock(visible("shown", { label: "Email" }));
+
+  const suiteUuid = store.createSuite(workspaceId, "LEGACY", "Legacy");
+  store.saveSuite(suiteUuid, {
+    schemaVersion: 1, kind: "suite", uuid: suiteUuid, id: "LEGACY", name: "Legacy", revisionId: randomUUID(),
+    entries: [mixed, older, newer].map(({ uuid, revisionId }) => ({ caseUuid: uuid, revisionId })),
+  });
+
+  await page.goto(editor.url);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", { name: "Review suite Legacy" }).click();
+  await runReviewedSuite(page, 3);
+  const frozen = store.listBatches(workspaceId)[0]!.rows.map((row) => row.run!.steps.map((step) => step.instruction));
+  expect(frozen.map((steps) => steps.length)).toEqual([3, 2, 2]);
+  expect(new Set(frozen[0]).size).toBe(3);
+  saveBlock(visible("shown", { role: "heading", name: "Changed later" }));
+
+  const exported = await exportNewestBatch(page, "first");
+  await editor.stop();
+  const moved = join(root, "moved");
+  cpSync(exported, moved, { recursive: true });
+  rmSync(exported, { recursive: true, force: true });
+
+  for (const [index, folder] of ["mixed-001", "twice-001", "twice-001-2"].entries()) {
+    const read = (name: string) => readFileSync(filesUnder(moved).find((path) => path.endsWith(join(folder, name)))!, "utf8");
+    expect(tableColumn(read("Instructions.md"), "## Instructions", 2)).toEqual(frozen[index]);
+    expect(tableColumn(read("Results.md"), "## Steps", 2)).toEqual(frozen[index]);
+    expect(read("Results.md")).toContain("Outcome: Passed");
+  }
+  const rows = await resultRows(moved);
+  expect(rows.map((row) => row.tcid)).toEqual(["MIXED-001", "TWICE-001", "TWICE-001"]);
+  expect(rows[1]!.yaml).toContain(older.revisionId);
+  expect(rows[2]!.yaml).toContain(newer.revisionId);
+  for (const row of rows) {
+    expect(row.actual).toContain("Passed");
+    expect(row.yaml).not.toContain("Changed later");
+  }
 });

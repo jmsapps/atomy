@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { WorkspaceStore } from "@atomy/backend";
 import type { Step } from "@atomy/core";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -395,6 +395,28 @@ test("cancels a running batch and keeps it with its project (ST-14.2, MVP-15)", 
   expect(store.listWorkspaces().flatMap((project) => store.listBatches(project.id))).toHaveLength(1);
 });
 
+test("a single run keeps its project until it is finished or cancelled (ST-22.3)", async ({ page }) => {
+  editor = await startEditor({ store });
+  const elsewhere = store.createWorkspace("Elsewhere").id;
+  const slow = seedCase("SLOW", [OPEN, NEVER]);
+
+  await page.goto(editor.url);
+  await openCase(page, "SLOW");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.locator("#cancel-run")).toBeEnabled();
+  await openLibrary(page);
+  await page.getByLabel("Current project").selectOption(elsewhere);
+  await expect(page.getByText("Finish or cancel the run before switching project.").first()).toBeVisible();
+  await expect(page.getByLabel("Current project")).toHaveValue(editor.workspaceId);
+
+  await page.getByRole("button", { name: "Case", exact: true }).click();
+  await page.locator("#cancel-run").click();
+  await expect.poll(() => store.listRuns(slow)[0]?.outcome).toBe("cancelled");
+  await openLibrary(page);
+  await page.getByLabel("Current project").selectOption(elsewhere);
+  await expect(page.getByLabel("Current project")).toHaveValue(elsewhere);
+});
+
 test("explains a batch whose process was killed and never resubmits it (ST-14.2)", async ({ page }) => {
   store.setArchived(caseUuid, true);
   editor = await startEditor({ store });
@@ -419,3 +441,58 @@ test("explains a batch whose process was killed and never resubmits it (ST-14.2)
   expect(store.listBatches(editor.workspaceId)).toHaveLength(1);
   expect(store.listBatches(other)).toHaveLength(0);
 });
+
+for (const { name, order } of [
+  { name: "the only row", order: ["slow"] },
+  { name: "the last row", order: ["quick", "slow"] },
+  { name: "a middle row", order: ["quick", "slow", "queued"] },
+] as const) {
+  test(`cancelling ${name} agrees in the store, UI, report and CLI after a restart (ST-22.4)`, async ({ page }) => {
+    store.setArchived(caseUuid, true);
+    const reportsRoot = join(root, "reports");
+    editor = await startEditor({ store, reportsRoot });
+    for (const [index, kind] of order.entries()) {
+      seedCase(`${"ABC"[index]}-${kind.toUpperCase()}`, [OPEN, kind === "slow" ? NEVER : SHOWN]);
+    }
+    const wording = { quick: "Passed", slow: "Cancelled", queued: "Not executed" };
+    const queuedReason = "The batch was cancelled before this row started.";
+
+    await page.goto(editor.url);
+    await launchAll(page);
+    const progress = page.getByRole("group", { name: "Batch progress" });
+    await expect(progress).toContainText("-SLOW, step 2 of 2", { timeout: 30_000 });
+    await progress.getByRole("button", { name: "Cancel batch" }).click();
+    await expect(progress).toHaveCount(0);
+    await editor.stop();
+    editor = await startEditor({ store, reportsRoot });
+
+    const batch = store.listBatches(editor.workspaceId)[0]!;
+    expect([batch.status, batch.cancelledDispatch]).toEqual(["cancelled", true]);
+    expect(batch.rows.map((row) => row.run?.outcome)).toEqual(order.map((kind) => ({ quick: "passed", slow: "cancelled", queued: "not-executed" })[kind]));
+
+    await page.goto(editor.url);
+    await openLibrary(page);
+    await page.getByRole("button", { name: /^Batch .* Cancelled$/ }).click();
+    const rows = page.getByRole("table", { name: "Batch rows" }).getByRole("row");
+    for (const [index, kind] of order.entries()) {
+      await expect(rows.nth(index + 1)).toContainText(wording[kind]);
+      if (kind === "queued") await expect(rows.nth(index + 1)).toContainText(queuedReason);
+    }
+
+    await page.getByRole("button", { name: "Export this batch" }).click();
+    const folder = page.getByRole("status").filter({ hasText: "Report folder:" }).locator("code");
+    await expect(folder).toBeVisible({ timeout: 30_000 });
+    const exported = (await folder.textContent())!.trim();
+    const results = (from: string) => readdirSync(from, { recursive: true, encoding: "utf8" }).filter((path) => path.endsWith("Results.md")).sort().map((path) => readFileSync(join(from, path), "utf8"));
+    const documents = results(exported);
+    expect(documents).toHaveLength(order.length);
+    for (const [index, kind] of order.entries()) {
+      expect(documents[index]).toContain(`- Outcome: ${wording[kind]}`);
+      if (kind === "queued") expect(documents[index]).toContain(queuedReason);
+      const out = join(root, `cli-${index}`);
+      const cli = spawnSync(process.execPath, [CLI, "render", "--workspace", file, "--run", batch.rows[index]!.run!.runId, "--out", out, "--json"], { encoding: "utf8" });
+      expect(cli.status, cli.stdout + cli.stderr).toBe(kind === "quick" ? 0 : 2);
+      expect(results(out)[0]).toContain(`- Outcome: ${wording[kind]}`);
+    }
+  });
+}

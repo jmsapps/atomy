@@ -86,6 +86,7 @@ export function renderInstructions(
 }
 
 export interface EvidenceLink {
+  readonly occurrence: string;
   readonly stepId: string;
   /** Relative to the case folder, or null when no image exists. */
   readonly path: string | null;
@@ -134,9 +135,9 @@ export function renderResults(
   lines.push("| Block | Occurrence | Instruction | Expected | Observed | Result | Duration | Evidence |");
   lines.push("|---|---|---|---|---|---|---|---|");
 
-  const byStep = new Map(evidence.map((entry) => [entry.stepId, entry]));
+  const byOccurrence = new Map(evidence.map((entry) => [entry.occurrence, entry]));
   for (const step of run.steps) {
-    const link = byStep.get(step.stepId);
+    const link = byOccurrence.get(step.occurrence);
     const cell =
       link === undefined
         ? ""

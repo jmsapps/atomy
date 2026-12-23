@@ -3,6 +3,7 @@ import {
   originApproved,
   profileForTarget,
   type EventSource,
+  type LaunchPlan,
   type TargetProfile,
   type TargetState,
 } from "@atomy/core";
@@ -27,6 +28,13 @@ export interface TargetControllerOptions {
   readonly recorder?: RecorderSession;
 }
 
+function openingProblem(cause: unknown): string {
+  const message = cause instanceof Error ? cause.message.split("\n")[0] ?? "" : String(cause);
+  return message.includes("net::ERR_CONNECTION_REFUSED")
+    ? "The connection was refused. Check the address, and start the application if it is not running. Then choose Open browser again."
+    : message;
+}
+
 /**
  * Owns the separate target window (GUI-03). It opens a page and nothing more:
  * opening a destination never starts recording (GUI-02).
@@ -39,7 +47,7 @@ export class TargetController {
   #state: TargetState = "closed";
   #detail: string | undefined;
   readonly #browsers: BrowserService;
-  #viewport = { width: 1280, height: 720 };
+  #launched: LaunchPlan | null = null;
   readonly #navigationTimeoutMs: number;
   #editorOrigin: string | null = null;
   readonly #recorder: RecorderSession | undefined;
@@ -114,14 +122,10 @@ export class TargetController {
 
     try {
       await this.#closeWindow();
-      if (!this.#browser?.isConnected()) {
-        const launched = await this.#browsers.launch("recording");
-        this.#browser = launched.browser;
-        this.#viewport = launched.plan.viewport;
-      }
+      const { browser, viewport } = await this.#selectedBrowser();
       // A fresh isolated context every time: no editor token, storage or profile
       // is ever shared with the application under test (OPS-01).
-      this.#context = await this.#browser.newContext({ viewport: this.#viewport });
+      this.#context = await browser.newContext({ viewport });
       await this.#installInstrumentation(this.#context, profile.approvedOrigins);
       this.#page = await this.#context.newPage();
       this.#watchNavigation(this.#page);
@@ -132,11 +136,28 @@ export class TargetController {
       await this.#recorder?.mountChrome(this.#page);
       this.#publish("open");
     } catch (cause) {
+      const interrupted = this.#recorder?.mode === "recording" || this.#recorder?.mode === "paused";
+      if (interrupted) await this.#recorder?.finish(null);
       await this.#closeWindow();
-      const message = cause instanceof Error ? cause.message.split("\n")[0] ?? "" : String(cause);
-      this.#publish("failed", `Could not open ${url}. ${message}`);
+      this.#publish("failed", `Could not open ${url}. ${openingProblem(cause)}`);
       throw new AtomyError("environment", `Could not open ${url}`, "open-target");
     }
+  }
+
+  async #selectedBrowser(): Promise<{ browser: Browser; viewport: LaunchPlan["viewport"] }> {
+    const wanted = this.#browsers.resolve("recording");
+    const reusable =
+      this.#browser?.isConnected() === true &&
+      wanted.ok &&
+      wanted.plan.channel === this.#launched?.channel &&
+      wanted.plan.headless === this.#launched.headless;
+    if (this.#browser !== null && reusable) return { browser: this.#browser, viewport: wanted.plan.viewport };
+
+    await this.#closeBrowser();
+    const { browser, plan } = await this.#browsers.launch("recording");
+    this.#browser = browser;
+    this.#launched = plan;
+    return { browser, viewport: plan.viewport };
   }
 
   async closeTarget(): Promise<void> {
@@ -229,11 +250,16 @@ export class TargetController {
     if (context !== null) await context.close().catch(() => undefined);
   }
 
-  async dispose(): Promise<void> {
-    await this.#closeWindow();
+  async #closeBrowser(): Promise<void> {
     const browser = this.#browser;
     this.#browser = null;
+    this.#launched = null;
     if (browser !== null) await browser.close().catch(() => undefined);
+  }
+
+  async dispose(): Promise<void> {
+    await this.#closeWindow();
+    await this.#closeBrowser();
     this.#state = "closed";
     this.#profile = null;
   }

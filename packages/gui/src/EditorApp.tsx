@@ -208,6 +208,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [viewingPastRun, setViewingPastRun] = useState(false);
   const [diagnostic, setDiagnostic] = useState(false);
   const [batches, setBatches] = useState<BatchesEvent["batches"]>([]);
+  const directRun = useRef(false);
   const [batchProgress, setBatchProgress] = useState<BatchProgressEvent | null>(null);
   const [batchView, setBatchView] = useState<BatchView>({ batchId: null, outcome: "" });
   const [pastRevision, setPastRevision] = useState<number | null>(null);
@@ -301,6 +302,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         return;
       }
       if (event.type === "batch-progress") {
+        if (directRun.current) {
+          setPlace("library");
+          setBatchView({ batchId: event.batchId, outcome: "" });
+        }
         setBatchProgress(event);
         if (event.completed === 0) void channel.current?.send({ type: "list-batches" });
         return;
@@ -733,10 +738,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           const approval = await fetch(path + params, { method: "POST" });
           if (!approval.ok) throw new Error("The revision or target changed. Review the run again.");
         }
+        directRun.current = true;
         await send({ type: "run-case", caseUuid: openCaseUuid });
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
+        directRun.current = false;
         setRunning(false);
       }
     })();
@@ -1052,7 +1059,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     void send({ type: "preview-collection", selection: collectionSelection.current });
                   }
                 })}
-                onSave={(name, caseUuids, suiteUuid, expectedRevisionId) => void send({ type: "save-selection-suite", name, caseUuids, ...(suiteUuid === undefined ? {} : { suiteUuid }), ...(expectedRevisionId === undefined ? {} : { expectedRevisionId }) })}
+                onSave={async (name, caseUuids, suiteUuid, expectedRevisionId) => (await send({ type: "save-selection-suite", name, caseUuids, ...(suiteUuid === undefined ? {} : { suiteUuid }), ...(expectedRevisionId === undefined ? {} : { expectedRevisionId }) }))?.ok === true}
                 onCancel={() => void channel.current?.send({ type: "cancel-run" })}
                 onClearPreview={() => setCollectionPreview(null)}
                 onApprove={(token) => void send({ type: "approve-collection", token }).then(reviewCollectionAgain)}

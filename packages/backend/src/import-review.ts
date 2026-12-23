@@ -168,13 +168,14 @@ function versioned(graph: GraphPackage): VersionedDefinition[] {
 
 function suitesOf(
   store: WorkspaceStore,
+  workspaceId: string,
   graph: GraphPackage,
   decisions: PackageDecisions,
 ): readonly (ImportSuiteView & { readonly definition: SuiteDefinition })[] {
   const carried = new Set(graph.entities.map(({ definition }) => definition.revisionId));
   return graph.entities.flatMap(({ definition }) => {
     if (definition.kind !== "suite") return [];
-    const mine = store.getCase(definition.uuid);
+    const mine = store.project(workspaceId).getCase(definition.uuid);
     const active = mine?.activeRevisionId == null ? null : store.readSuiteRevision(mine.activeRevisionId);
     const changed = mine !== null && (active === null || suiteContent(active) !== suiteContent(definition));
     const wanted = decisions[definition.revisionId]?.choice;
@@ -191,9 +192,9 @@ function suitesOf(
           : wanted === "keep-mine" || wanted === "use-incoming" ? wanted : null,
       members: definition.entries.map((entry) => ({
         id: entry.id ?? entry.caseUuid,
-        status: store.getCase(entry.caseUuid)?.activeRevisionId === entry.revisionId
+        status: store.project(workspaceId).getCase(entry.caseUuid)?.activeRevisionId === entry.revisionId
           ? "matches your saved case"
-          : store.readRevision(entry.revisionId) !== null
+          : store.workspaceOf(entry.caseUuid) === workspaceId && store.readRevision(entry.revisionId) !== null
             ? "an earlier version of your case"
             : carried.has(entry.revisionId) ? "comes with this package" : "not available",
       })),
@@ -391,7 +392,13 @@ export function reviewImport(
       : [],
   );
   const problems = [...blockedDependencies(store, planned), ...taken];
-  const suites = suitesOf(store, session.graph, decisions);
+  const suites = suitesOf(store, workspaceId, session.graph, decisions);
+  for (const { definition } of suites) {
+    const owner = store.workspaceOf(definition.uuid);
+    if (owner !== null && owner !== workspaceId) {
+      problems.push(`Suite ${definition.id} belongs to another project.`);
+    }
+  }
   return {
     id: session.id,
     basis: basisOf(store, workspaceId),
@@ -515,7 +522,7 @@ function writeImport(
     for (const entry of planned) {
       if (WRITES.includes(entry.view.choice)) require(entry.combined ?? entry.incoming);
     }
-    for (const suite of suitesOf(store, session.graph, decisions)) {
+    for (const suite of suitesOf(store, workspaceId, session.graph, decisions)) {
       if (suite.choice !== "add" && suite.choice !== "use-incoming") continue;
       for (const { revisionId } of suite.definition.entries) {
         const member = planned.find((candidate) => candidate.item.revisionId === revisionId);
@@ -591,7 +598,7 @@ function writeImport(
       });
     }
 
-    for (const { definition, choice } of suitesOf(store, session.graph, decisions)) {
+    for (const { definition, choice } of suitesOf(store, workspaceId, session.graph, decisions)) {
       if (choice !== "add" && choice !== "use-incoming") {
         skipped.push(definition.id);
         continue;

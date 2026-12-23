@@ -161,6 +161,8 @@ test.describe("choosing the browser (ST-5.1, BROWSER-01)", () => {
 
     // It refuses rather than opening something else.
     await expect(page.getByText("The target could not be opened", { exact: true })).toBeVisible();
+    await expect(page.locator("#target-detail")).toContainText("Microsoft Edge is not available on this machine.");
+    await expect(page.locator("#target-detail")).not.toContainText("connection was refused");
     expect(editor.controller.page).toBeNull();
 
     // Selection is explicit: choosing an available browser is what unblocks it.

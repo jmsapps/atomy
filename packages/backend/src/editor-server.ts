@@ -60,6 +60,7 @@ import {
   type RunPlan,
   type CollectionSelection,
   type CollectionPreview,
+  type CollectionMember,
   type ServerEvent,
   rollUpVerdicts,
   type BatchMessage,
@@ -263,8 +264,8 @@ export class EditorServer {
   #cancelRun: AbortController | null = null;
   #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
-  #importSession: { session: ImportSession; migration: readonly string[] } | null = null;
-  readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview }>();
+  #importSession: { workspaceId: string; session: ImportSession; migration: readonly string[] } | null = null;
+  readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview; draftVersions: string }>();
   #unsubscribe: (() => void) | null = null;
   readonly #browsers: BrowserService;
   readonly #secrets: ProtectedStore;
@@ -381,7 +382,7 @@ export class EditorServer {
           const origin =
             definition === null
               ? undefined
-              : startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl;
+              : startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl ?? this.#projectStartUrl() ?? undefined;
           if (!definition) throw new Error("Save the case before running it.");
           if (origin === undefined) {
             // NAV-01: there is no destination to review yet. The run itself refuses
@@ -488,7 +489,7 @@ export class EditorServer {
             return;
           }
           const session = openImport(store, workspaceId, reading.graph, reading.placement);
-          this.#importSession = { session, migration: reading.notes };
+          this.#importSession = { workspaceId, session, migration: reading.notes };
           json(200, { ...reviewImport(store, workspaceId, session, {}, this.#options.assets), migration: reading.notes });
           return;
         }
@@ -496,14 +497,14 @@ export class EditorServer {
           this.#importSession = null;
           const { graph, migration } = await readImportPackage(request);
           const session = openImport(store, workspaceId, graph);
-          this.#importSession = { session, migration };
+          this.#importSession = { workspaceId, session, migration };
           json(200, { ...reviewImport(store, workspaceId, session, {}, this.#options.assets), migration });
           return;
         }
         if (request.method === "POST" &&
             ["/case-package/review", "/case-package/supply", "/case-package/commit"].includes(requested.pathname)) {
           const pending = this.#importSession;
-          if (!pending || requested.searchParams.get("id") !== pending.session.id) {
+          if (!pending || pending.workspaceId !== workspaceId || requested.searchParams.get("id") !== pending.session.id) {
             throw new Error("Review a package first.");
           }
           if (requested.pathname === "/case-package/supply") {
@@ -673,6 +674,10 @@ export class EditorServer {
         if (open === null) throw new Error("No target is open.");
         return open;
       };
+
+      if ("caseUuid" in command.body && !this.#project().owns(command.body.caseUuid)) {
+        throw new Error("That case is not in this project.");
+      }
 
       switch (command.body.type) {
         case "ping":
@@ -1021,7 +1026,7 @@ export class EditorServer {
             this.#store().discardRecording(recorder.sessionId);
             this.#publishRecordings();
           }
-          await recorder?.cancel(page());
+          await recorder?.cancel(controller.page);
           return ok();
 
         case "inspect":
@@ -1054,15 +1059,18 @@ export class EditorServer {
           return ok();
 
         case "save-selection-suite":
-          this.#store().saveSelectionSuite(this.#workspaceId(), command.body);
-          this.#publishCollections(socket);
+          try {
+            this.#store().saveSelectionSuite(this.#workspaceId(), command.body);
+          } finally {
+            this.#publishCollections(socket);
+          }
           return ok();
 
         case "preview-collection": {
           const selection = this.#resolveCollectionSelection(command.body.selection);
           const preview = this.#previewCollection(selection);
           const token = newUuid();
-          this.#collectionPreviews.set(socket, { token, workspaceId: this.#workspaceId(), selection: command.body.selection, preview });
+          this.#collectionPreviews.set(socket, { token, workspaceId: this.#workspaceId(), selection: command.body.selection, preview, draftVersions: this.#collectionDraftVersions(preview) });
           const references = [...new Set(preview.members.flatMap((member) => member.plans.flatMap((plan) => plan.requiredCredentials)))];
           const { values } = await this.#bindCredentials(references);
           const uses: { referenceId: string; destination: string; where: string }[] = [];
@@ -1072,7 +1080,8 @@ export class EditorServer {
             const blockers: string[] = member.planningProblem === undefined ? [] : [member.planningProblem];
             for (const plan of member.plans) {
               blockers.push(...preflight(plan, { credentials: [...values.keys()] }).map((item) => item.detail));
-              const origin = new URL(plan.baseUrl).origin;
+              const parsedOrigin = parseTargetUrl(plan.baseUrl);
+              const origin = parsedOrigin.ok ? parsedOrigin.origin : plan.baseUrl;
               declared.push(...this.#declaredReferences(plan));
               uses.push(...plan.requiredCredentials.filter((id) => !values.has(id))
                 .map((referenceId) => ({ referenceId, destination: origin, where: plan.tcid })));
@@ -1111,6 +1120,9 @@ export class EditorServer {
             freezeCollection(pending.preview, current, { runSavedDrafts: true });
             const store = this.#store();
             store.transaction(() => {
+              if (pending.draftVersions !== this.#collectionDraftVersions(current)) {
+                throw new Error("Drafts changed; review the selection again.");
+              }
               for (const member of current.members) {
                 const draft = store.readDraft(member.caseUuid);
                 if (draft === null) continue;
@@ -1127,62 +1139,7 @@ export class EditorServer {
             return ok();
           }
           const members = freezeCollection(pending.preview, current, { runSavedDrafts: command.body.runSavedDrafts });
-          const rows = members.flatMap((member) => member.plans.map((plan) => ({ plan, problem: member.planningProblem })));
-          const plans = rows.map((row) => row.plan);
-          const approvals = plans.map((plan) => !this.#awaitsApproval(plan));
-          const { values } = await this.#bindCredentials([...new Set(plans.flatMap((plan) => plan.requiredCredentials))]);
-          const bindings = plans.map((plan) => new Map([...values].filter(([id]) => plan.requiredCredentials.includes(id))));
-          freezeCollection(pending.preview, this.#previewCollection(this.#resolveCollectionSelection(pending.selection)), { runSavedDrafts: command.body.runSavedDrafts });
-          if (pending.workspaceId !== this.#workspaceId() || this.#cancelRun !== null) throw new Error("Review this selection again before running.");
-          const browser = this.#browsers.snapshot();
-          const controller = new AbortController();
-          this.#cancelRun = controller;
-          this.#collectionPreviews.delete(socket);
-          const workspaceId = pending.workspaceId;
-          const projectName = this.#store().listWorkspaces().find((project) => project.id === workspaceId)?.name ?? "";
-          const groupNames = members.flatMap((member) => member.plans.map(() => member.groupName));
-          let completed = 0;
-          try {
-            await runBatch({
-              store: this.#store(),
-              workspaceId,
-              frozen: pending.preview.snapshot,
-              signal: controller.signal,
-              members: rows.map(({ plan, problem }, index) => {
-                const blockedReason = problem ?? (approvals[index] ? undefined : "Review the imported case's target and credential mappings before running it.");
-                return { plan, groupName: groupNames[index]!, ...(blockedReason === undefined ? {} : { blockedReason }) };
-              }),
-              run: (plan, artifactsRoot, onStep) => runCase(plan, {
-                browsers: browser,
-                credentialValues: bindings[plans.indexOf(plan)]!,
-                signal: controller.signal,
-                artifactsRoot,
-                onProgress: onStep,
-              }),
-              onProgress: ({ active, ...progress }) => {
-                completed = progress.completed;
-                this.#batchProgress = {
-                  type: "batch-progress",
-                  projectName,
-                  ...progress,
-                  active: active === null ? null : {
-                    tcid: active.plan.tcid,
-                    datasetRowId: active.plan.datasetRowId,
-                    stepNumber: active.stepIndex + 1,
-                    stepCount: active.plan.steps.length,
-                    instruction: active.instruction,
-                  },
-                };
-                this.#broadcast(this.#batchProgress);
-              },
-            });
-          } finally {
-            this.#cancelRun = null;
-            this.#batchProgress = null;
-            this.#broadcast({ type: "collection-finished", completed, total: plans.length });
-            this.#publishLibrary({});
-            this.#publishBatches(socket);
-          }
+          await this.#runCollection(pending.selection, pending.preview, members, pending.workspaceId, socket);
           return ok();
         }
 
@@ -1219,6 +1176,10 @@ export class EditorServer {
             throw new Error("Finish or cancel the recording before switching project.");
           }
 
+          const batchRunning = this.#batchProgress !== null;
+          if (this.#cancelRun !== null && !batchRunning) {
+            throw new Error("Finish or cancel the run before switching project.");
+          }
           this.#selectedProject = wanted.id;
           this.#publishProjects();
           this.#publishLibrary({});
@@ -1621,7 +1582,7 @@ export class EditorServer {
 
         case "open-run": {
           const stored = this.#store().readRun(command.body.runId);
-          if (stored === null) throw new Error(`unknown run ${command.body.runId}`);
+          if (stored === null || !this.#project().owns(stored.caseUuid)) throw new Error(`unknown run ${command.body.runId}`);
           this.#send(socket, {
             type: "run-opened",
             summary: summaryOf(stored),
@@ -1645,6 +1606,64 @@ export class EditorServer {
     }
   }
 
+  async #runCollection(selection: CollectionSelection, preview: CollectionPreview, members: readonly CollectionMember[], workspaceId: string, socket: WebSocket): Promise<void> {
+    const rows = members.flatMap((member) => member.plans.map((plan) => ({ plan, problem: member.planningProblem })));
+    const plans = rows.map((row) => row.plan);
+    const approvals = plans.map((plan) => !this.#awaitsApproval(plan));
+    const { values } = await this.#bindCredentials([...new Set(plans.flatMap((plan) => plan.requiredCredentials))]);
+    const bindings = plans.map((plan) => new Map([...values].filter(([id]) => plan.requiredCredentials.includes(id))));
+    freezeCollection(preview, this.#previewCollection(this.#resolveCollectionSelection(selection)), { runSavedDrafts: true });
+    if (workspaceId !== this.#workspaceId() || this.#cancelRun !== null) throw new Error("Review this selection again before running.");
+    const browser = this.#browsers.snapshot();
+    const controller = new AbortController();
+    this.#cancelRun = controller;
+    this.#collectionPreviews.delete(socket);
+    const projectName = this.#store().listWorkspaces().find((project) => project.id === workspaceId)?.name ?? "";
+    const groupNames = members.flatMap((member) => member.plans.map(() => member.groupName));
+    let completed = 0;
+    try {
+      await runBatch({
+        store: this.#store(),
+        workspaceId,
+        frozen: preview.snapshot,
+        signal: controller.signal,
+        members: rows.map(({ plan, problem }, index) => {
+          const blockedReason = problem ?? (approvals[index] ? undefined : "Review the imported case's target and credential mappings before running it.");
+          return { plan, groupName: groupNames[index]!, ...(blockedReason === undefined ? {} : { blockedReason }) };
+        }),
+        run: (plan, artifactsRoot, onStep) => runCase(plan, {
+          browsers: browser,
+          credentialValues: bindings[plans.indexOf(plan)]!,
+          signal: controller.signal,
+          artifactsRoot,
+          onProgress: onStep,
+        }),
+        onProgress: ({ active, ...progress }) => {
+          completed = progress.completed;
+          this.#batchProgress = {
+            type: "batch-progress",
+            projectName,
+            ...progress,
+            active: active === null ? null : {
+              tcid: active.plan.tcid,
+              datasetRowId: active.plan.datasetRowId,
+              stepNumber: active.stepIndex + 1,
+              stepCount: active.plan.steps.length,
+              instruction: active.instruction,
+            },
+          };
+          this.#broadcast(this.#batchProgress);
+        },
+      });
+    } finally {
+      this.#cancelRun = null;
+      this.#batchProgress = null;
+      this.#broadcast({ type: "collection-finished", completed, total: plans.length });
+      this.#publishLibrary({});
+      this.#publishBatches(socket);
+    }
+  }
+
   /** MVP-32: resolves the diagnostic replay that is waiting at a breakpoint. */
   #releaseRun: (() => void) | null = null;
 
@@ -1657,7 +1676,17 @@ export class EditorServer {
     // RUN-01 / NAV-01: a case that owns its destination runs with the recorder
     // closed. Only a case that cannot name one needs an open window to borrow from.
     const profile = this.#options.controller.profile;
-    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? null;
+    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? this.#projectStartUrl();
+    const diagnostic = range.throughStepId !== undefined || range.sectionId !== undefined;
+    if (!diagnostic && definition.dataset !== undefined) {
+      const selection = { kind: "case", caseUuid } as const;
+      const preview = this.#previewCollection(selection);
+      if (preview.rowCount !== 1 || preview.members.some((member) => member.planningProblem !== undefined)) {
+        const members = freezeCollection(preview, preview, { runSavedDrafts: true });
+        await this.#runCollection(selection, preview, members, this.#workspaceId(), socket);
+        return;
+      }
+    }
     if (baseUrl === null) {
       throw new Error("Needs destination: give this case a start page, or open a browser to run it against.");
     }
@@ -1667,9 +1696,6 @@ export class EditorServer {
     }
 
 
-    const controller = new AbortController();
-    this.#cancelRun = controller;
-
     // RUN-01: the table revision the case pinned, read once, before anything runs.
     const dataset = store.datasetFor(definition);
     const rows = selectedRows(definition.dataset, dataset);
@@ -1677,50 +1703,50 @@ export class EditorServer {
       throw new Error("The rows this case selected are not in the table revision it pinned.");
     }
 
-    let plan;
+    const controller = new AbortController();
+    this.#cancelRun = controller;
     try {
-      plan = freezePlan(definition, {
-        baseUrl,
-        environmentLabel: profile?.environmentLabel ?? "Local",
-        approvedOrigins: profile?.approvedOrigins ?? [],
-        range,
-        resolveBlock: store.blockResolver(),
-        ...(rows[0] === undefined ? {} : { row: rows[0] }),
-      });
-    } catch (cause) {
-      // AT-06: a graph that cannot be resolved is a blocked run with the dependency
-      // path that explains it. No browser is asked for.
-      this.#cancelRun = null;
-      if (!(cause instanceof ExpansionError)) throw cause;
-      const record = blockedExpansion(
-        definition,
-        { baseUrl, environmentLabel: profile?.environmentLabel ?? "Local" },
-        cause,
-      );
-      store.recordRun({ ...record, groupName: this.#groupNameOf(caseUuid) });
-      this.#send(socket, {
-        type: "run-finished",
-        diagnostic: false,
-        caseUuid,
-        summary: summaryOf({ ...record, stale: false }),
-        steps: [],
-      });
-      this.#publishCase(caseUuid, socket, "saved");
-      this.#publishLibrary({});
-      return;
-    }
+      let plan;
+      try {
+        plan = freezePlan(definition, {
+          baseUrl,
+          environmentLabel: profile?.environmentLabel ?? "Local",
+          approvedOrigins: profile?.approvedOrigins ?? [],
+          range,
+          resolveBlock: store.blockResolver(),
+          ...(rows[0] === undefined ? {} : { row: rows[0] }),
+        });
+      } catch (cause) {
+        // AT-06: a graph that cannot be resolved is a blocked run with the dependency
+        // path that explains it. No browser is asked for.
+        if (!(cause instanceof ExpansionError)) throw cause;
+        const record = blockedExpansion(
+          definition,
+          { baseUrl, environmentLabel: profile?.environmentLabel ?? "Local" },
+          cause,
+        );
+        store.recordRun({ ...record, groupName: this.#groupNameOf(caseUuid) });
+        this.#send(socket, {
+          type: "run-finished",
+          diagnostic: false,
+          caseUuid,
+          summary: summaryOf({ ...record, stale: false }),
+          steps: [],
+        });
+        this.#publishCase(caseUuid, socket, "saved");
+        this.#publishLibrary({});
+        return;
+      }
 
-    // CRED-01: everything the run will fill, bound once. What is missing is
-    // listed together, with where it is used, before anything opens.
-    const resolved = await this.#credentialsFor(plan);
-    if (resolved.missing.length > 0) {
-      this.#cancelRun = null;
-      this.#publishCredentials();
-      this.#send(socket, { type: "credentials-missing", caseUuid, missing: this.#withEveryUse(resolved.missing) });
-      return;
-    }
+      // CRED-01: everything the run will fill, bound once. What is missing is
+      // listed together, with where it is used, before anything opens.
+      const resolved = await this.#credentialsFor(plan);
+      if (resolved.missing.length > 0) {
+        this.#publishCredentials();
+        this.#send(socket, { type: "credentials-missing", caseUuid, missing: this.#withEveryUse(resolved.missing) });
+        return;
+      }
 
-    try {
       const record = await runCase(plan, {
         credentialValues: resolved.values,
         browsers: this.#browsers,
@@ -2256,7 +2282,7 @@ export class EditorServer {
     const plans = store.listCases(this.#workspaceId()).flatMap((row) => {
       const definition = store.readActive(row.uuid);
       if (definition === null) return [];
-      const baseUrl = startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl;
+      const baseUrl = startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl ?? this.#projectStartUrl() ?? undefined;
       if (baseUrl === undefined) return [];
       try {
         const plan = freezePlan(definition, {
@@ -2361,6 +2387,13 @@ export class EditorServer {
     };
   }
 
+  #collectionDraftVersions(preview: CollectionPreview): string {
+    return createHash("sha256").update(JSON.stringify(preview.members.map((member) => {
+      const draft = this.#store().readDraft(member.caseUuid);
+      return [member.caseUuid, draft?.baseRevisionId, draft?.payload];
+    }))).digest("hex");
+  }
+
   #previewCollection(selection: CollectionSelection): CollectionPreview {
     const store = this.#store();
     const profile = this.#options.controller.profile;
@@ -2427,7 +2460,9 @@ export class EditorServer {
       throw cause;
     }
     const latest = store.latestRun(caseUuid);
-    return { destination: { proposed: latest === null ? null : new URL(store.readRun(latest.runId)!.baseUrl).origin } };
+    const target = latest === null ? null : store.readRun(latest.runId)?.baseUrl ?? null;
+    const parsed = target === null ? null : parseTargetUrl(target);
+    return { destination: { proposed: parsed?.ok === true ? parsed.origin : null } };
   }
 
   /**

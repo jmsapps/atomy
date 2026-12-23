@@ -87,6 +87,7 @@ export async function exportRunFolder(
         const source = step.evidencePath;
         if (source === undefined || !existsSync(source)) {
           evidence.push({
+            occurrence: step.occurrence,
             stepId: step.stepId,
             path: null,
             reason: source === undefined ? (step.reason ?? "no image was captured") : "the image is no longer available",
@@ -98,7 +99,7 @@ export async function exportRunFolder(
         const name = `${String(images).padStart(2, "0")}-${label}.png`;
         await mkdir(join(caseDirectory, "Screenshots"), { recursive: true });
         await copyFile(source, join(caseDirectory, "Screenshots", name));
-        evidence.push({ stepId: step.stepId, path: `Screenshots/${name}`, reason: null });
+        evidence.push({ occurrence: step.occurrence, stepId: step.stepId, path: `Screenshots/${name}`, reason: null });
       }
       documents.push(renderResults(definition, run, context, evidence));
     }
