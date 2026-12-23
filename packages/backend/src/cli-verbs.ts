@@ -223,7 +223,7 @@ function selected(
     if (row === undefined) return { plans: [], problems: [`No suite ${options.suite}.`] };
     const suite = store.readActiveSuite(row.uuid);
     if (suite === null) return { plans: [], problems: [`Suite ${options.suite} has no revision.`] };
-    const planned = planSuite(suite, store.suiteSources(), { baseUrl });
+    const planned = planSuite(suite, store.suiteSources(workspaceId), { baseUrl });
     return {
       plans: planned.members.map((member) => member.plan),
       problems: planned.problems.map((problem) => problem.reason),

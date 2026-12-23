@@ -18,6 +18,7 @@ import {
 import {
   newCredentialId,
   newUuid,
+  planSuite,
   type BlockDefinition,
   type CaseDefinition,
   type CredentialReference,
@@ -1045,6 +1046,69 @@ describe("one project's view of the library (ST-4.1)", () => {
 });
 
 describe("flat ordered groups inside a project (ST-4.2)", () => {
+  it("saves and edits ordered suite identities without changing a legacy pin", () => {
+    const first = store.createCase(workspace, "A", "First");
+    const second = store.createCase(workspace, "B", "Second");
+    const firstRev = store.saveSnapshot(first, definitionFor(first, "A"));
+    store.saveSnapshot(second, definitionFor(second, "B"));
+    const suiteUuid = store.createSuite(workspace, "LEGACY", "Legacy");
+    store.saveSuite(suiteUuid, {
+      schemaVersion: 1, kind: "suite", uuid: suiteUuid, id: "LEGACY", name: "Legacy", revisionId: newUuid(),
+      entries: [{ caseUuid: first, revisionId: firstRev.revisionId }],
+    });
+    const old = store.readActiveSuite(suiteUuid)!;
+    const edited = store.saveSelectionSuite(workspace, {
+      suiteUuid, name: "Updated", caseUuids: [second, first, second], expectedRevisionId: old.revisionId,
+    });
+    expect(edited.entries.map((entry) => entry.caseUuid)).toEqual([second, first]);
+    expect(edited.entries[0]?.follow).toBe(true);
+    expect(edited.entries[1]).toEqual(old.entries[0]);
+    expect(() => store.saveSelectionSuite(workspace, {
+      suiteUuid, name: "Stale", caseUuids: [first], expectedRevisionId: old.revisionId,
+    })).toThrow(StaleWriteError);
+    expect(store.readActiveSuite(suiteUuid)).toEqual(edited);
+    const foreign = store.createWorkspace("Other").id;
+    expect(() => store.saveSelectionSuite(foreign, { name: "No", caseUuids: [first] })).toThrow();
+  });
+  it("resolves following suites at launch while preserving legacy pins and project boundaries", () => {
+    const uuid = store.createCase(workspace, "A", "First");
+    const first = store.saveSnapshot(uuid, definitionFor(uuid, "A"), { expectedActiveRevisionId: null });
+    const suiteUuid = store.createSuite(workspace, "SUITE", "Suite");
+    const suite = {
+      schemaVersion: 2, kind: "suite" as const, uuid: suiteUuid, id: "SUITE", name: "Suite", revisionId: newUuid(),
+      entries: [{ caseUuid: uuid, revisionId: first.revisionId, follow: true }],
+    };
+    store.saveSuite(suiteUuid, suite);
+    const savedSuite = store.readActiveSuite(suiteUuid)!;
+    expect(savedSuite.entries[0]?.follow).toBe(true);
+    const before = planSuite(savedSuite, store.suiteSources(workspace), { baseUrl: "http://localhost:5174" });
+    const second = store.saveSnapshot(uuid, { ...store.readActive(uuid)!, name: "Revised" }, { expectedActiveRevisionId: first.revisionId });
+    const after = planSuite(savedSuite, store.suiteSources(workspace), { baseUrl: "http://localhost:5174" });
+    expect(before.members[0]?.plan.revisionId).toBe(first.revisionId);
+    expect(after.members[0]?.plan.revisionId).toBe(second.revisionId);
+    const pinned = { ...suite, entries: [{ caseUuid: uuid, revisionId: first.revisionId }] };
+    expect(planSuite(pinned, store.suiteSources(workspace), { baseUrl: "http://localhost:5174" }).members[0]?.plan.revisionId).toBe(first.revisionId);
+    const other = store.createWorkspace("Other").id;
+    expect(planSuite(suite, store.suiteSources(other), { baseUrl: "http://localhost:5174" }).problems).toHaveLength(1);
+    store.setArchived(uuid, true);
+    expect(planSuite(suite, store.suiteSources(workspace), { baseUrl: "http://localhost:5174" }).problems).toHaveLength(1);
+  });
+  it("returns the full ordered collection with draft and archive state, isolated by project", () => {
+    const project = store.project(workspace);
+    const group = project.createGroup("First");
+    const ungrouped = project.createCase("A", "Ungrouped");
+    const grouped = project.createCase("Z", "Grouped");
+    project.moveCase(grouped, group);
+    store.saveDraft(grouped, "{}", null);
+    store.setArchived(ungrouped, true);
+    const other = store.createWorkspace("Other").id;
+    store.createCase(other, "B", "Other project");
+
+    expect(store.collectionCases(workspace)).toEqual([
+      expect.objectContaining({ uuid: grouped, groupId: group, groupName: "First", hasDraft: true, archived: false }),
+      expect.objectContaining({ uuid: ungrouped, groupId: null, groupName: "Ungrouped", hasDraft: false, archived: true }),
+    ]);
+  });
   it("creates, renames and reorders groups, with Ungrouped always present", () => {
     const project = store.project(workspace);
     const accounts = project.createGroup("Accounts");

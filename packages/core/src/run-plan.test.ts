@@ -693,3 +693,70 @@ describe("a frozen plan and a followed block (ST-12.2, PROJ-05)", () => {
     expect(next.steps[0]?.occurrence).toBe(old.steps[0]?.occurrence);
   });
 });
+
+describe("collection selection (MVP-08, MVP-29)", () => {
+  it("resolves all scopes and freezes rows, group labels and revisions", async () => {
+    const { previewCollection, freezeCollection } = await import("./collection-plan.js");
+    const first = definition({ uuid: "a", revisionId: "a1", dataset: { uuid: "table", revisionId: "table1", rows: ["one", "two"] } });
+    const second = definition({ uuid: "b", revisionId: "b1" });
+    const third = definition({ uuid: "c", revisionId: "c1" });
+    const definitions = [first, second, third];
+    const cases = [
+      { uuid: "a", groupId: "A", groupName: "Group A", archived: false, hasDraft: false, activeRevisionId: "a1" },
+      { uuid: "b", groupId: "A", groupName: "Group A", archived: false, hasDraft: false, activeRevisionId: "b1" },
+      { uuid: "c", groupId: "B", groupName: "Group B", archived: false, hasDraft: false, activeRevisionId: "c1" },
+    ];
+    const sources = {
+      cases,
+      readRevision: (id: string) => definitions.find((item) => item.revisionId === id) ?? null,
+      readDataset: () => ({ schemaVersion: 1, kind: "dataset" as const, uuid: "table", id: "table", name: "table", revisionId: "table1", columns: [], rows: [{ id: "one", values: {} }, { id: "two", values: {} }] }),
+      resolveBlock: () => null,
+      destination: () => ({ baseUrl: "http://127.0.0.1:5174", environmentLabel: "Local", approvedOrigins: [] }),
+      launchSettings: { browser: "chromium" },
+    };
+    const preview = (selection: Parameters<typeof previewCollection>[0]) => previewCollection(selection, sources);
+    expect(preview({ kind: "case", caseUuid: "c" }).rowCount).toBe(1);
+    expect(preview({ kind: "checked", caseUuids: ["a", "c", "a"] }).rowCount).toBe(3);
+    expect(preview({ kind: "group", groupId: "A" }).rowCount).toBe(3);
+    expect(preview({ kind: "all" }).rowCount).toBe(4);
+    const before = preview({ kind: "all" });
+    const frozen = freezeCollection(before, preview({ kind: "all" }), { runSavedDrafts: false });
+    cases[0]!.groupName = "Changed";
+    expect(frozen[0]?.groupName).toBe("Group A");
+    expect(() => freezeCollection(before, preview({ kind: "all" }), { runSavedDrafts: false })).toThrow(/changed/);
+    expect(() => freezeCollection(preview({ kind: "checked", caseUuids: [] }), preview({ kind: "checked", caseUuids: [] }), { runSavedDrafts: false })).toThrow(/problems/);
+  });
+
+  it("keeps suite order and legacy pins, reports missing members, and requires a draft choice", async () => {
+    const { previewCollection, freezeCollection } = await import("./collection-plan.js");
+    const old = definition({ uuid: "a", revisionId: "old" });
+    const latest = definition({ uuid: "a", revisionId: "latest" });
+    const other = definition({ uuid: "b", revisionId: "other" });
+    const sources = {
+      cases: [
+        { uuid: "a", groupId: "A", groupName: "A", archived: false, hasDraft: true, activeRevisionId: "latest" },
+        { uuid: "b", groupId: "B", groupName: "B", archived: false, hasDraft: false, activeRevisionId: "other" },
+      ],
+      readRevision: (id: string) => [old, latest, other].find((item) => item.revisionId === id) ?? null,
+      readDataset: () => null,
+      resolveBlock: () => null,
+      destination: () => ({ baseUrl: "http://127.0.0.1:5174", environmentLabel: "Local", approvedOrigins: [] }),
+      launchSettings: {},
+    };
+    const suite = { kind: "suite" as const, entries: [{ caseUuid: "b" }, { caseUuid: "a", revisionId: "old" }] };
+    const preview = previewCollection(suite, sources);
+    expect(preview.members.map((member) => [member.caseUuid, member.plans[0]?.revisionId])).toEqual([["b", "other"], ["a", "old"]]);
+    expect(() => freezeCollection(preview, preview, { runSavedDrafts: false })).toThrow(/drafts/);
+    expect(freezeCollection(preview, preview, { runSavedDrafts: true })).toHaveLength(2);
+    const missing = previewCollection({ kind: "suite", entries: [{ caseUuid: "missing" }] }, sources);
+    expect(missing.problems).toEqual(["missing is missing or archived"]);
+    expect(() => freezeCollection(missing, missing, { runSavedDrafts: true })).toThrow(/problems/);
+    const unsaved = previewCollection({ kind: "all" }, {
+      ...sources,
+      cases: [...sources.cases, { uuid: "draft", groupId: null, groupName: "Ungrouped", archived: false, hasDraft: true, activeRevisionId: null }],
+    });
+    expect(unsaved.caseCount).toBe(3);
+    expect(unsaved.problems).toContain("draft has no saved revision");
+    expect(() => freezeCollection(unsaved, unsaved, { runSavedDrafts: true })).toThrow(/problems/);
+  });
+});

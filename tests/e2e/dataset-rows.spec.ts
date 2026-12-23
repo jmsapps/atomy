@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceStore } from "@atomy/backend";
-import type { CaseDefinition, DatasetDefinition } from "@atomy/core";
+import { freezeCollection, previewCollection, type CaseDefinition, type DatasetDefinition } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -103,6 +103,42 @@ test.afterEach(async () => {
   await editor?.stop();
   store.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+test("collection scopes freeze row membership and reject a stale group preview (ST-13.1, MVP-08)", async () => {
+  const project = store.createWorkspace("Collections").id;
+  const a = store.createGroup(project, "A");
+  const b = store.createGroup(project, "B");
+  const table = store.createDataset(project, "DATA", "Customers");
+  const dataset = store.saveDataset(table, { ...customers(table), revisionId: randomUUID() });
+  const one = store.createCase(project, "ONE", "Rows");
+  const two = store.createCase(project, "TWO", "Single");
+  const three = store.createCase(project, "THREE", "Other");
+  store.saveSnapshot(one, { ...searchCase(one), id: "ONE", dataset: { uuid: table, revisionId: dataset.revisionId, rows: ["ada", "bruno"] } });
+  const single = (uuid: string, id: string): CaseDefinition => ({
+    ...searchCase(uuid), id,
+    sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value: "/login" }] }],
+  });
+  store.saveSnapshot(two, single(two, "TWO"));
+  store.saveSnapshot(three, single(three, "THREE"));
+  store.moveCase(project, one, a);
+  store.moveCase(project, two, a);
+  store.moveCase(project, three, b);
+  const sources = () => ({
+    cases: store.collectionCases(project), readRevision: (id: string) => store.readRevision(id),
+    readDataset: (definition: CaseDefinition) => store.datasetFor(definition), resolveBlock: store.blockResolver(),
+    destination: () => ({ baseUrl: VITE_URL, environmentLabel: "Practice", approvedOrigins: [VITE_URL] }), launchSettings: {},
+  });
+  const preview = (selection: Parameters<typeof previewCollection>[0]) => previewCollection(selection, sources());
+  expect(preview({ kind: "case", caseUuid: three }).rowCount).toBe(1);
+  expect(preview({ kind: "checked", caseUuids: [one, three] }).rowCount).toBe(3);
+  expect(preview({ kind: "group", groupId: a }).rowCount).toBe(3);
+  const all = preview({ kind: "all" });
+  expect(all.rowCount).toBe(4);
+  const frozen = freezeCollection(all, preview({ kind: "all" }), { runSavedDrafts: false });
+  store.moveCase(project, one, b);
+  expect(frozen[0]?.groupName).toBe("A");
+  expect(() => freezeCollection(all, preview({ kind: "all" }), { runSavedDrafts: false })).toThrow(/changed/);
 });
 
 for (const target of TARGETS) {

@@ -516,3 +516,32 @@ test("a suite refuses an entry with no pinned revision and a repeated entry", ()
 
   expect(validateSuite({ ...base, entries: [] }).map((error) => error.field)).toContain("entries");
 });
+
+test("a following suite freezes the saved case revision at launch (ST-13.1, MVP-29)", async () => {
+  const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+  const first = store.saveSnapshot(uuid, sectionedCase(uuid));
+  const suiteUuid = store.createSuite(workspace, "FOLLOW", "Following");
+  store.saveSuite(suiteUuid, {
+    schemaVersion: 2, kind: "suite", uuid: suiteUuid, id: "FOLLOW", name: "Following", revisionId: randomUUID(),
+    entries: [{ caseUuid: uuid, revisionId: first.revisionId, follow: true }],
+  });
+  const suite = store.readActiveSuite(suiteUuid)!;
+  const frozen = planSuite(suite, store.suiteSources(workspace), { baseUrl: VITE_URL });
+  const original = store.readActive(uuid)!;
+  const changed: CaseDefinition = {
+    ...original,
+    sections: original.sections.map((section) => ({
+      ...section,
+      steps: section.steps.map((step) => step.id === "dashboard"
+        ? { ...step, target: { role: "heading", name: "Missing heading" } }
+        : step),
+    })),
+  };
+  const next = store.saveSnapshot(uuid, changed, { expectedActiveRevisionId: first.revisionId });
+  const later = planSuite(suite, store.suiteSources(workspace), { baseUrl: VITE_URL });
+  expect(frozen.members[0]?.plan.revisionId).toBe(first.revisionId);
+  expect(later.members[0]?.plan.revisionId).toBe(next.revisionId);
+  const options = { credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password }, headless: true, artifactsRoot: join(root, "runs"), timeoutMs: 1000 };
+  expect((await runSuite(frozen, options))[0]?.record.outcome).toBe("passed");
+  expect((await runSuite(later, options))[0]?.record.outcome).toBe("failed");
+});

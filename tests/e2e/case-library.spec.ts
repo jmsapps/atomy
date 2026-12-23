@@ -367,3 +367,66 @@ test.describe("projects and groups in the manager (ST-4.2)", () => {
     await expect(page.getByRole("cell", { name: "ACC-001", exact: true })).toHaveCount(0);
   });
 });
+
+test("runs and edits a cross-group suite with a hidden selected case (ST-13.2, MVP-29)", async ({ page }) => {
+  const { VITE_URL } = await import("../support/practice.js");
+  const { randomUUID } = await import("node:crypto");
+  const project = editor.workspaceId;
+  const a = store.createGroup(project, "A");
+  const b = store.createGroup(project, "B");
+  const seed = (id: string, group: string) => {
+    const uuid = store.createCase(project, id, id);
+    store.moveCase(project, uuid, group);
+    store.saveSnapshot(uuid, { schemaVersion: 1, kind: "case", uuid, id, name: id, revisionId: randomUUID(), sections: [{ id: "main", name: "Main", steps: [
+      { id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` },
+      { id: "check", kind: "assert", property: "visibility", operator: "visible", target: { role: "button", name: "Sign in" }, pauseBefore: true },
+    ] }] });
+    return uuid;
+  };
+  const first = seed("FIRST", a);
+  const second = seed("SECOND", b);
+  const blockUuid = store.createBlock(project, "CHECK", "Check sign in");
+  const block = { schemaVersion: 2, kind: "block" as const, uuid: blockUuid, id: "CHECK", name: "Check sign in", revisionId: randomUUID(), inputs: [], steps: [{ id: "check", kind: "assert" as const, property: "visibility" as const, operator: "visible" as const, target: { role: "button", name: "Sign in" } }] };
+  const blockRev = store.saveBlock(blockUuid, block).revisionId;
+  const secondDefinition = store.readActive(second)!;
+  store.saveSnapshot(second, { ...secondDefinition, sections: [{ id: "main", name: "Main", steps: [secondDefinition.sections[0]!.steps[0]!, { id: "use", kind: "block", occurrenceId: "use", blockRef: { uuid: blockUuid, revisionId: blockRev, follow: "latest" } }] }] });
+  await page.goto(editor.url);
+  await openLibrary(page);
+  await page.getByLabel("Select FIRST").check();
+  await page.getByLabel("Select SECOND").check();
+  await page.getByLabel("Search cases").fill("FIRST");
+  await expect(page.getByText("2 selected, 1 hidden by the filter")).toBeVisible();
+  await page.getByRole("button", { name: "Review selected" }).click();
+  await expect(page.getByText("2 cases · 2 rows")).toBeVisible();
+  await page.getByLabel("Suite name").fill("Cross group");
+  await page.getByRole("button", { name: "Save as suite" }).click();
+  await expect(page.getByRole("button", { name: "Review suite Cross group" })).toBeVisible();
+  const third = seed("THIRD", a);
+  const old = store.readActive(first)!;
+  const revised = store.saveSnapshot(first, { ...old, name: "Revised" });
+  await page.getByRole("button", { name: "Review suite Cross group" }).click();
+  await expect(page.getByText("2 cases · 2 rows")).toBeVisible();
+  await page.getByRole("button", { name: "Run reviewed selection" }).click();
+  await expect.poll(() => store.listRuns(first).length, { timeout: 30000 }).toBe(1);
+  store.saveBlock(blockUuid, { ...block, steps: [{ ...block.steps[0]!, target: { role: "button", name: "Changed button" } }] });
+  const savedSuite = store.readActiveSuite(store.listCases(project, { kind: "suite" })[0]!.uuid)!;
+  store.saveSelectionSuite(project, { suiteUuid: savedSuite.uuid, name: savedSuite.name, caseUuids: [first, second, third], expectedRevisionId: savedSuite.revisionId });
+  await expect.poll(() => store.listRuns(second).length, { timeout: 30000 }).toBe(1);
+  expect(store.listRuns(second)[0]?.outcome).toBe("passed");
+  expect(store.listRuns(first)[0]?.revisionId).toBe(revised.revisionId);
+  expect(store.listRuns(third)).toHaveLength(0);
+  expect(store.listRuns(first)[0]?.outcome).toBe("passed");
+  await page.getByRole("button", { name: "Review suite Cross group" }).click();
+  await expect(page.getByText("3 cases · 3 rows")).toBeVisible();
+  await page.getByRole("button", { name: "Run reviewed selection" }).click();
+  await expect.poll(() => store.listRuns(third).length, { timeout: 45000 }).toBe(1);
+  expect(store.listRuns(second)[0]?.outcome).toBe("failed");
+  await page.getByLabel("Search cases").fill("");
+  await page.getByRole("button", { name: "Suites", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Suites", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit suite Cross group" }).click();
+  await page.getByLabel("Select SECOND").uncheck();
+  await page.getByLabel("Select THIRD").check();
+  await page.getByRole("button", { name: "Save suite changes" }).click();
+  await expect.poll(() => store.readActiveSuite(store.listCases(project, { kind: "suite" })[0]!.uuid)?.entries.map((entry) => entry.caseUuid)).toEqual([first, third]);
+});

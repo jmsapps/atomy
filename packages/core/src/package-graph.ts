@@ -191,6 +191,10 @@ export function collectGraph(
       }
       seen.add(root.revisionId);
       for (const entry of suite.entries) {
+        if (entry.follow === true) {
+          problems.push(`suite ${suite.id} follows ${entry.id ?? entry.caseUuid}; export of following suites is not available yet`);
+          continue;
+        }
         walkCase(entry.revisionId, `suite ${suite.id} entry ${entry.id ?? entry.caseUuid}`);
       }
       emit("suite", suite);

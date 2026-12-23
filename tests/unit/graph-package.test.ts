@@ -259,6 +259,16 @@ describe("walking a dependency graph (PKG-02, ST-15.1)", () => {
     ]);
   });
 
+  it("refuses to export a following suite until its active dependencies can be packaged", () => {
+    const seeded = seed();
+    const original = store.readSuiteRevision(seeded.suiteRevision)!;
+    const graph = graphFor([{ kind: "suite", revisionId: seeded.suiteRevision }], {
+      ...store.graphSources(),
+      readSuite: () => ({ ...original, entries: original.entries.map((entry) => ({ ...entry, follow: true })) }),
+    });
+    expect(graph.problems).toEqual([expect.stringContaining("export of following suites is not available")]);
+  });
+
   it("writes every revision once, however many roots reach it", () => {
     const seeded = seed();
     const roots: GraphRoot[] = [

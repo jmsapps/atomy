@@ -96,6 +96,14 @@ export class BrowserService {
     return this.#settings;
   }
 
+  /** RUN-01: an active batch keeps its chosen browser even if the editor changes it. */
+  snapshot(): BrowserService {
+    return new BrowserService({
+      platform: this.#platform, settings: structuredClone(this.#settings), exists: this.#exists,
+      bundledPath: this.#bundledPath, launcher: this.#launcher,
+    });
+  }
+
   select(next: Partial<BrowserSettings>): { ok: true } | { ok: false; error: string } {
     const wanted: BrowserSettings = { ...this.#settings, ...next };
     const problem = viewportProblem(wanted.viewport);

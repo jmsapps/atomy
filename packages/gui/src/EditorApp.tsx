@@ -12,6 +12,9 @@ import type {
   DatasetSummary,
   OccurrenceExpandedEvent,
   CaseDefinition,
+  CollectionsEvent,
+  CollectionPreviewEvent,
+  CollectionSelection,
   FieldCandidateMessage,
   LibraryCaseRow,
   RecorderBoundaryMessage,
@@ -47,6 +50,7 @@ import { InstructionsPanel } from "./workspace/InstructionsPanel.js";
 import { ResultsPanel } from "./workspace/ResultsPanel.js";
 import { RecordingPanel } from "./workspace/RecordingPanel.js";
 import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
+import { CollectionPanel } from "./workspace/CollectionPanel.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { SharedBlockPanel } from "./workspace/SharedBlockPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
@@ -86,6 +90,7 @@ const MODE_WORDING: Record<RecordingMode, string> = {
 /** Reserved for later milestones. Each one explains itself rather than going nowhere. */
 const RESERVED = [
   { id: "library", label: "Library", note: "Saved cases arrive with local storage." },
+  { id: "suites", label: "Suites", note: "Saved case selections." },
   { id: "settings", label: "Settings", note: "Profiles and retention arrive with settings." },
 ] as const;
 
@@ -164,6 +169,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   // GUI-05: inspection is a mode of its own; Record returns from it.
   const [inspecting, setInspecting] = useState(false);
   const [library, setLibrary] = useState<readonly LibraryCaseRow[]>([]);
+  const [collections, setCollections] = useState<CollectionsEvent | null>(null);
+  const [collectionPreview, setCollectionPreview] = useState<CollectionPreviewEvent | null>(null);
+  const collectionSelection = useRef<CollectionSelection | null>(null);
+  const [collectionResult, setCollectionResult] = useState("");
   const [projects, setProjects] = useState<readonly ProjectRow[]>([]);
   const [groups, setGroups] = useState<readonly LibraryGroupRow[]>([]);
   const [ungrouped, setUngrouped] = useState(0);
@@ -270,8 +279,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setLibrary(event.cases);
         setGroups(event.groups ?? []);
         setUngrouped(event.ungrouped ?? 0);
+        void channel.current?.send({ type: "list-collections" });
         return;
       }
+      if (event.type === "collections") { setCollections(event); return; }
+      if (event.type === "collection-preview") { setCollectionPreview(event); return; }
+      if (event.type === "collection-finished") { setCollectionPreview(null); setCollectionResult(`${event.completed} of ${event.total} rows recorded`); return; }
       if (event.type === "recording-published") {
         setPublishing(false);
         setPublishError("");
@@ -773,8 +786,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       void send({ type: "list-datasets" });
       return;
     }
-    if (place !== "library" && place !== "reports") return;
+    if (place !== "library" && place !== "suites" && place !== "reports") return;
     void send({ type: "list-cases" });
+    void send({ type: "list-collections" });
     void send({ type: "list-projects" });
   }, [connected, place, send]);
   const recordable = connected && targetState === "open";
@@ -923,9 +937,24 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   setPlace("case");
                 }}
               />
-            ) : place === "library" ? (
+            ) : (place === "library" || place === "suites") ? (
               <>
-              <LibraryPanel
+              <CollectionPanel
+                key={projects.find((project) => project.current)?.id ?? "none"}
+                data={collections} visible={library} suitesOnly={place === "suites"} preview={collectionPreview} busy={busy}
+                onPreview={(selection) => { collectionSelection.current = selection; setCollectionResult(""); setCollectionPreview(null); void send({ type: "preview-collection", selection }); }}
+                onLaunch={(token, runSavedDrafts, saveDrafts) => void send({ type: "launch-collection", token, runSavedDrafts, ...(saveDrafts === undefined ? {} : { saveDrafts }) }).then((result) => {
+                  if (saveDrafts && result?.ok && collectionSelection.current !== null) {
+                    setCollectionPreview(null);
+                    void send({ type: "preview-collection", selection: collectionSelection.current });
+                  }
+                })}
+                onSave={(name, caseUuids, suiteUuid, expectedRevisionId) => void send({ type: "save-selection-suite", name, caseUuids, ...(suiteUuid === undefined ? {} : { suiteUuid }), ...(expectedRevisionId === undefined ? {} : { expectedRevisionId }) })}
+                onCancel={() => void channel.current?.send({ type: "cancel-run" })}
+                onClearPreview={() => setCollectionPreview(null)}
+              />
+              {collectionResult !== "" && <p role="status">{collectionResult}</p>}
+              {place === "library" && <><LibraryPanel
                 projects={projects}
                 groups={groups}
                 ungrouped={ungrouped}
@@ -937,6 +966,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   );
                 }}
                 onSwitchProject={(projectId) => {
+                  setCollectionPreview(null);
                   setProjectError("");
                   void send({ type: "switch-project", projectId }).then((result) => {
                     // PROJ-01: a refused switch keeps the project, and the draft,
@@ -1027,7 +1057,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 }}
               />
               <CasePackagePanel token={token} caseUuid={openCaseUuid} dirty={workspace.draft.dirty}
-                onImported={() => void send({ type: "list-cases" })} />
+                onImported={() => void send({ type: "list-cases" })} /></>}
               </>
             ) : (
             <section className="panel" aria-labelledby="reserved-heading">

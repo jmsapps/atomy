@@ -11,6 +11,7 @@ import {
   type Viewport,
 } from "./browsers.js";
 import type { SetupBoundary } from "./run-plan.js";
+import type { CollectionSelection } from "./collection-plan.js";
 
 /** GUI-07: typed commands, acknowledgements and status events over one authenticated channel. */
 
@@ -321,6 +322,33 @@ export interface RunCaseCommand {
   readonly sectionId?: string;
 }
 
+export type CollectionCommand =
+  | { readonly type: "list-collections" }
+  | { readonly type: "preview-collection"; readonly selection: CollectionSelection }
+  | { readonly type: "launch-collection"; readonly token: string; readonly runSavedDrafts: boolean; readonly saveDrafts?: boolean }
+  | { readonly type: "save-selection-suite"; readonly name: string; readonly caseUuids: readonly string[]; readonly suiteUuid?: string; readonly expectedRevisionId?: string };
+
+export interface CollectionsEvent {
+  readonly type: "collections";
+  readonly cases: readonly { uuid: string; tcid: string; name: string; groupId: string | null; groupName: string; archived: boolean; hasDraft: boolean; activeRevisionId: string | null }[];
+  readonly suites: readonly { uuid: string; name: string; revisionId: string; entries: readonly { caseUuid: string; revisionId: string; follow?: boolean }[] }[];
+}
+
+export interface CollectionPreviewEvent {
+  readonly type: "collection-preview";
+  readonly token: string;
+  readonly caseCount: number;
+  readonly rowCount: number;
+  readonly members: readonly { caseUuid: string; tcid: string; groupName: string; rows: number; hasDraft: boolean; blockers: readonly string[] }[];
+  readonly problems: readonly string[];
+}
+
+export interface CollectionFinishedEvent {
+  readonly type: "collection-finished";
+  readonly completed: number;
+  readonly total: number;
+}
+
 export interface OpenRunCommand {
   readonly type: "open-run";
   readonly runId: string;
@@ -394,6 +422,7 @@ export type CommandBody =
   | DuplicateCaseCommand
   | SaveDraftCommand
   | RunCaseCommand
+  | CollectionCommand
   | OpenRunCommand
   | CaptureCheckpointCommand
   | RecaptureCheckpointCommand
@@ -992,6 +1021,9 @@ export type ServerEvent =
   | RecorderEventMessage
   | FieldsEvent
   | LibraryEvent
+  | CollectionsEvent
+  | CollectionPreviewEvent
+  | CollectionFinishedEvent
   | CaseOpenedEvent
   | RunProgressEvent
   | RunFinishedEvent
@@ -1024,6 +1056,7 @@ export type ServerEvent =
 
 const SIMPLE_TYPES = new Set([
   "list-projects",
+  "list-collections",
   "close-target",
   "open-start-page",
   "refresh-browsers",
@@ -1100,6 +1133,28 @@ export function parseCommand(raw: unknown): Command | null {
 
   if (SIMPLE_TYPES.has(type)) {
     return { id, body: { type } as RecorderCommand };
+  }
+
+  if (type === "preview-collection") {
+    const selection = record["selection"];
+    if (typeof selection !== "object" || selection === null) return null;
+    const value = selection as Record<string, unknown>;
+    const kind = value["kind"];
+    if (kind === "all") return { id, body: { type, selection: { kind } } };
+    if (kind === "case" && typeof value["caseUuid"] === "string") return { id, body: { type, selection: { kind, caseUuid: value["caseUuid"] } } };
+    if (kind === "group" && (value["groupId"] === null || typeof value["groupId"] === "string")) return { id, body: { type, selection: { kind, groupId: value["groupId"] } } };
+    if (kind === "checked" && Array.isArray(value["caseUuids"]) && value["caseUuids"].every((item) => typeof item === "string")) return { id, body: { type, selection: { kind, caseUuids: value["caseUuids"] as string[] } } };
+    if (kind === "suite" && Array.isArray(value["entries"]) && value["entries"].every((item) => typeof item === "object" && item !== null && typeof item.caseUuid === "string" && (item.revisionId === undefined || typeof item.revisionId === "string"))) {
+      if (value["suiteUuid"] !== undefined && typeof value["suiteUuid"] !== "string") return null;
+      return { id, body: { type, selection: { kind, entries: value["entries"] as { caseUuid: string; revisionId?: string }[], ...(typeof value["suiteUuid"] === "string" ? { suiteUuid: value["suiteUuid"] } : {}) } } };
+    }
+    return null;
+  }
+  if (type === "launch-collection" && typeof record["token"] === "string" && typeof record["runSavedDrafts"] === "boolean") {
+    return { id, body: { type, token: record["token"], runSavedDrafts: record["runSavedDrafts"], ...(record["saveDrafts"] === true ? { saveDrafts: true } : {}) } };
+  }
+  if (type === "save-selection-suite" && typeof record["name"] === "string" && Array.isArray(record["caseUuids"]) && record["caseUuids"].every((item) => typeof item === "string") && (record["suiteUuid"] === undefined || typeof record["suiteUuid"] === "string") && (record["expectedRevisionId"] === undefined || typeof record["expectedRevisionId"] === "string")) {
+    return { id, body: { type, name: record["name"], caseUuids: record["caseUuids"] as string[], ...(typeof record["suiteUuid"] === "string" ? { suiteUuid: record["suiteUuid"] } : {}), ...(typeof record["expectedRevisionId"] === "string" ? { expectedRevisionId: record["expectedRevisionId"] } : {}) } };
   }
 
   if (type === "publish-recording") {

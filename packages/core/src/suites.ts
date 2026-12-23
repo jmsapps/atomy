@@ -8,6 +8,8 @@ import { freezePlan, type RunPlan, type RunRange } from "./run-plan.js";
 export interface SuiteEntry {
   readonly caseUuid: string;
   readonly revisionId: string;
+  /** True follows the active case revision; absent preserves a legacy pin. */
+  readonly follow?: boolean;
   readonly id?: string;
   /** EDIT-04: an entry may run a section or stop at a step, diagnostically. */
   readonly range?: RunRange;
@@ -48,10 +50,15 @@ export function validateSuite(suite: SuiteDefinition): readonly ValidationError[
   }
 
   const seen = new Set<string>();
+  const following = new Set<string>();
+  const cases = new Set<string>();
   for (const [index, entry] of suite.entries.entries()) {
     const path = `entries[${index}]`;
     if (entry.revisionId.trim() === "") {
       errors.push({ entity, path, field: "revisionId", reason: "a suite entry must pin a revision" });
+    }
+    if (entry.follow === true && suite.schemaVersion < 2) {
+      errors.push({ entity, path, field: "follow", reason: "following a case requires schema version 2" });
     }
     // The same case may appear twice only under different revisions or ranges.
     const key = `${entry.revisionId}|${entry.range?.sectionId ?? ""}|${entry.range?.throughStepId ?? ""}`;
@@ -59,6 +66,11 @@ export function validateSuite(suite: SuiteDefinition): readonly ValidationError[
       errors.push({ entity, path, field: "caseUuid", reason: `duplicate entry ${entry.id ?? entry.caseUuid}` });
     }
     seen.add(key);
+    if ((entry.follow === true && cases.has(entry.caseUuid)) || following.has(entry.caseUuid)) {
+      errors.push({ entity, path, field: "caseUuid", reason: `duplicate following entry ${entry.id ?? entry.caseUuid}` });
+    }
+    cases.add(entry.caseUuid);
+    if (entry.follow === true) following.add(entry.caseUuid);
   }
 
   return errors;
@@ -143,6 +155,7 @@ function rowKey(member: SuiteMember): string | null {
 
 export interface SuiteSources {
   readonly readRevision: (revisionId: string) => CaseDefinition | null;
+  readonly readActive?: (caseUuid: string) => CaseDefinition | null;
   readonly resolveBlock: BlockResolver;
   readonly readDataset: (definition: CaseDefinition) => DatasetDefinition | null;
 }
@@ -161,18 +174,24 @@ export function planSuite(
   const problems: SuiteProblem[] = [];
 
   for (const [entryIndex, entry] of suite.entries.entries()) {
-    const definition = sources.readRevision(entry.revisionId);
-    if (definition === null) {
+    const definition = entry.follow === true
+      ? (sources.readActive?.(entry.caseUuid) ?? null)
+      : sources.readRevision(entry.revisionId);
+    if (definition === null || definition.uuid !== entry.caseUuid) {
       problems.push({
         entryIndex,
-        reason: `${entry.id ?? entry.caseUuid} revision ${entry.revisionId} is not available`,
+        reason: entry.follow === true
+          ? `${entry.id ?? entry.caseUuid} has no available active revision`
+          : `${entry.id ?? entry.caseUuid} revision ${entry.revisionId} is not available`,
       });
       continue;
     }
 
     const dataset = sources.readDataset(definition);
     const rows = selectedRows(definition.dataset, dataset);
-    if (definition.dataset !== undefined && rows.length === 0) {
+    if (definition.dataset !== undefined && (dataset === null ||
+        dataset.uuid !== definition.dataset.uuid || dataset.revisionId !== definition.dataset.revisionId ||
+        rows.length === 0 || definition.dataset.rows.some((id) => !rows.some((row) => row.id === id)))) {
       problems.push({
         entryIndex,
         reason: `${definition.id} selected rows that are not in the table revision it pinned`,

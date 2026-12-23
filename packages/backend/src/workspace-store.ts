@@ -18,6 +18,7 @@ import {
   type GraphSources,
   type SuiteDefinition,
   type SuiteSources,
+  type CollectionCase,
   followsLatest,
   remapPins,
   type CredentialBinding,
@@ -627,6 +628,29 @@ export class WorkspaceStore {
     return Number(row["cases"]);
   }
 
+  /** RUN-01: complete project membership in group and case order, without UI filters. */
+  collectionCases(workspaceId: string): readonly CollectionCase[] {
+    return this.#prepare(
+      `SELECT c.uuid, c.group_id, c.archived, c.active_revision_id,
+              g.name AS group_name, d.case_uuid AS draft_case
+         FROM cases c
+    LEFT JOIN groups g ON g.id = c.group_id AND g.workspace_id = c.workspace_id
+    LEFT JOIN drafts d ON d.case_uuid = c.uuid
+        WHERE c.workspace_id = ? AND c.kind = 'case'
+     ORDER BY CASE WHEN g.id IS NULL THEN 1 ELSE 0 END, g.position, c.tcid, c.uuid`,
+    ).all(workspaceId).map((raw) => {
+      const row = raw as SqlRow;
+      return {
+        uuid: text(row, "uuid"),
+        groupId: optional(row, "group_id"),
+        groupName: optional(row, "group_name") ?? "Ungrouped",
+        archived: Number(row["archived"]) === 1,
+        hasDraft: optional(row, "draft_case") !== null,
+        activeRevisionId: optional(row, "active_revision_id"),
+      };
+    });
+  }
+
   createGroup(workspaceId: string, name: string): string {
     const trimmed = name.trim();
     if (trimmed === "") throw new Error("A group needs a name.");
@@ -1075,6 +1099,56 @@ export class WorkspaceStore {
     return active === null || active === undefined ? null : this.readSuiteRevision(active);
   }
 
+  /** PROJ-06: membership follows identities unless an existing entry explicitly pins a revision. */
+  saveSelectionSuite(workspaceId: string, input: {
+    readonly suiteUuid?: string;
+    readonly name: string;
+    readonly caseUuids: readonly string[];
+    readonly expectedRevisionId?: string | null;
+  }): SuiteDefinition {
+    return this.#transaction(() => {
+      const name = input.name.trim();
+      if (name === "") throw new Error("A suite needs a name.");
+      const ids = [...new Set(input.caseUuids)];
+      if (ids.length === 0) throw new Error("A suite needs at least one case.");
+      const available = new Map(this.listCases(workspaceId).map((item) => [item.uuid, item]));
+      for (const id of ids) {
+        const row = available.get(id);
+        if (row === undefined || row.activeRevisionId === null) {
+          throw new Error(`Save or remove ${id} before adding it to a suite.`);
+        }
+      }
+      let suiteUuid = input.suiteUuid;
+      let prior: SuiteDefinition | null = null;
+      if (suiteUuid !== undefined) {
+        const row = this.listCases(workspaceId, { kind: "suite" }).find((item) => item.uuid === suiteUuid);
+        if (row === undefined) throw new Error("That suite is not in this project.");
+        if (input.expectedRevisionId === undefined || row.activeRevisionId !== input.expectedRevisionId) {
+          throw new StaleWriteError(input.expectedRevisionId ?? null, row.activeRevisionId);
+        }
+        prior = this.readActiveSuite(suiteUuid);
+        if (prior === null) throw new Error("The saved suite is unavailable.");
+      } else {
+        suiteUuid = this.createSuite(workspaceId, `SUITE-${newUuid()}`, name);
+      }
+      const entries = ids.flatMap((id) => {
+        const existing = prior?.entries.filter((entry) => entry.caseUuid === id) ?? [];
+        if (existing.length > 0) return existing;
+        const row = available.get(id)!;
+        return [{ caseUuid: id, revisionId: row.activeRevisionId!, id: row.tcid, follow: true }];
+      });
+      const suite: SuiteDefinition = {
+        schemaVersion: 2, kind: "suite", uuid: suiteUuid,
+        id: prior?.id ?? this.getCase(suiteUuid)!.tcid, name,
+        revisionId: prior?.revisionId ?? newUuid(), entries,
+        ...(prior?.description === undefined ? {} : { description: prior.description }),
+        ...(prior?.parallel === undefined ? {} : { parallel: prior.parallel }),
+      };
+      const revision = this.saveSuite(suiteUuid, suite, { expectedActiveRevisionId: prior?.revisionId ?? null });
+      return this.readSuiteRevision(revision.revisionId)!;
+    });
+  }
+
   /** STORE-03: run a caller's work as one transaction, rolled back on any failure. */
   transaction<T>(work: () => T): T {
     return this.#transaction(work);
@@ -1144,9 +1218,23 @@ export class WorkspaceStore {
   }
 
   /** RUN-02: the one snapshot every member of a suite run is read from. */
-  suiteSources(): SuiteSources {
+  suiteSources(workspaceId?: string): SuiteSources {
+    const projectCases = workspaceId === undefined
+      ? null
+      : new Set(this.listCases(workspaceId).map((row) => row.uuid));
     return {
-      readRevision: (revisionId) => this.readRevision(revisionId),
+      readRevision: (revisionId) => {
+        const definition = this.readRevision(revisionId);
+        if (definition === null) return null;
+        const row = this.getCase(definition.uuid);
+        return row === null || row.archived || row.kind !== "case" ||
+          (projectCases !== null && !projectCases.has(definition.uuid)) ? null : definition;
+      },
+      readActive: (caseUuid) => {
+        const row = this.getCase(caseUuid);
+        return row === null || row.archived || row.kind !== "case" ||
+          (projectCases !== null && !projectCases.has(caseUuid)) ? null : this.readActive(caseUuid);
+      },
       resolveBlock: this.blockResolver(),
       readDataset: (definition) => this.datasetFor(definition),
     };

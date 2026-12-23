@@ -11,6 +11,7 @@ export * from "./blocks.js";
 export * from "./datasets.js";
 export * from "./definition.js";
 export * from "./run-plan.js";
+export * from "./collection-plan.js";
 export * from "./suites.js";
 export * from "./package-graph.js";
 export * from "./assertions.js";

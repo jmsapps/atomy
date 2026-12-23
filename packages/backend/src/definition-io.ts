@@ -424,6 +424,7 @@ export const SUITE_SCHEMA = {
         properties: {
           caseUuid: { type: "string", minLength: 1 },
           revisionId: { type: "string", minLength: 36, maxLength: 36 },
+          follow: { type: "boolean" },
           id: { type: "string" },
           independent: { type: "boolean" },
           range: {
