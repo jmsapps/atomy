@@ -150,7 +150,7 @@ export async function runBatch(options: BatchOptions): Promise<BatchResult> {
               : unstartedRecord(plan, "The browser could not complete this row.", "blocked"),
           );
       }
-      record = { ...record, runId: planned[position]!.runId };
+      record = { ...record, runId: planned[position]!.runId, groupName: members[position]!.groupName };
       store.completeBatchRow(batchId, position, record);
       records.push(record);
       progress(null);

@@ -306,6 +306,8 @@ export interface DuplicateCaseCommand {
 export interface ExportReportCommand {
   readonly type: "export-report";
   readonly caseUuids: readonly string[];
+  readonly batchId?: string;
+  readonly runId?: string;
 }
 
 export interface CaptureCheckpointCommand {
@@ -331,6 +333,7 @@ export type CollectionCommand =
   | { readonly type: "list-batches" }
   | { readonly type: "preview-collection"; readonly selection: CollectionSelection }
   | { readonly type: "launch-collection"; readonly token: string; readonly runSavedDrafts: boolean; readonly saveDrafts?: boolean }
+  | { readonly type: "approve-collection"; readonly token: string }
   | { readonly type: "save-selection-suite"; readonly name: string; readonly caseUuids: readonly string[]; readonly suiteUuid?: string; readonly expectedRevisionId?: string };
 
 export interface CollectionsEvent {
@@ -346,6 +349,8 @@ export interface CollectionPreviewEvent {
   readonly rowCount: number;
   readonly members: readonly { caseUuid: string; tcid: string; groupName: string; rows: number; hasDraft: boolean; blockers: readonly string[] }[];
   readonly problems: readonly string[];
+  readonly missing: readonly MissingBinding[];
+  readonly approvals: readonly { origin: string; tcids: readonly string[] }[];
 }
 
 export interface CollectionFinishedEvent {
@@ -1199,6 +1204,9 @@ export function parseCommand(raw: unknown): Command | null {
   if (type === "launch-collection" && typeof record["token"] === "string" && typeof record["runSavedDrafts"] === "boolean") {
     return { id, body: { type, token: record["token"], runSavedDrafts: record["runSavedDrafts"], ...(record["saveDrafts"] === true ? { saveDrafts: true } : {}) } };
   }
+  if (type === "approve-collection" && typeof record["token"] === "string") {
+    return { id, body: { type, token: record["token"] } };
+  }
   if (type === "save-selection-suite" && typeof record["name"] === "string" && Array.isArray(record["caseUuids"]) && record["caseUuids"].every((item) => typeof item === "string") && (record["suiteUuid"] === undefined || typeof record["suiteUuid"] === "string") && (record["expectedRevisionId"] === undefined || typeof record["expectedRevisionId"] === "string")) {
     return { id, body: { type, name: record["name"], caseUuids: record["caseUuids"] as string[], ...(typeof record["suiteUuid"] === "string" ? { suiteUuid: record["suiteUuid"] } : {}), ...(typeof record["expectedRevisionId"] === "string" ? { expectedRevisionId: record["expectedRevisionId"] } : {}) } };
   }
@@ -1662,7 +1670,16 @@ export function parseCommand(raw: unknown): Command | null {
   if (type === "export-report") {
     const caseUuids = record["caseUuids"];
     if (!Array.isArray(caseUuids) || caseUuids.some((entry) => typeof entry !== "string")) return null;
-    return { id, body: { type: "export-report", caseUuids: caseUuids as string[] } };
+    const { batchId, runId } = record;
+    return {
+      id,
+      body: {
+        type: "export-report",
+        caseUuids: caseUuids as string[],
+        ...(typeof batchId === "string" ? { batchId } : {}),
+        ...(typeof runId === "string" ? { runId } : {}),
+      },
+    };
   }
 
   if (type === "capture-checkpoint") {

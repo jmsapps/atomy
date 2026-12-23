@@ -63,6 +63,8 @@ export interface RunRecord {
   readonly profile: string | null;
   readonly browser: string | null;
   readonly blockPins: readonly string[];
+  /** RUN-03: the group the case sat in when the run was dispatched. */
+  readonly groupName?: string | null;
   readonly steps: readonly RunStepRecord[];
 }
 

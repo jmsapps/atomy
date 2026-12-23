@@ -85,6 +85,7 @@ export const PRACTICE_SHEETS: readonly SheetSpec[] = [
 ];
 
 export async function seedPracticeCases(store: WorkspaceStore, workspaceId: string, file: string): Promise<void> {
+  const groups = new Map<string, string>();
   for (const row of (await readWorkbook(file)).rows) {
     const uuid = store.createCase(workspaceId, row.tcid, row.name);
     store.saveSnapshot(uuid, {
@@ -101,6 +102,8 @@ export async function seedPracticeCases(store: WorkspaceStore, workspaceId: stri
         { id: "manual-1", kind: "manual", enabled: true, description: row.steps, expected: row.expected },
       ] }],
     });
+    groups.set(row.sheet, groups.get(row.sheet) ?? store.createGroup(workspaceId, row.sheet));
+    store.moveCase(workspaceId, uuid, groups.get(row.sheet)!);
     store.setSourceSnapshot(uuid, JSON.stringify(snapshotOf(row)));
   }
 }

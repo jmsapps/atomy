@@ -72,16 +72,22 @@ QA-Report-<run-id>/
     Results.md
 ```
 
-`Test-Results.xlsx` keeps your tab names, tab order and row order. Each row carries
-the **original imported wording**, not a regenerated version, and an *Actual Result*
-that begins with the outcome and says what was actually observed.
+`Test-Results.xlsx` has one tab per group and nine columns: the eight above plus
+`YAML`, the exact definition that ran. *Actual Result* begins with the outcome,
+says what was observed and points at the case's folder. A blank *Req ID* stays
+blank. Exporting again never overwrites an earlier folder.
+
+To export a whole run, use **Export this batch** under **Library** → **Batches**.
+It reports the cases as they ran, even if they have since moved or changed. To get
+instructions for cases without running them, use **Reports** →
+**Download Instructions.md**.
 
 ## 6. Take it offline
 
 Move the whole folder somewhere else — another directory, a USB stick, a colleague's
 machine. Then, with the practice apps **stopped** and the editor **closed**:
 
-- open `Test-Results.xlsx` and check the eight headers and one row per TCID
+- open `Test-Results.xlsx` and check the nine headers and one row per TCID
 - open `login/login-001/Results.md` and follow its screenshot link
 - confirm `0007` still reads `0007`, not `7`
 
@@ -95,7 +101,7 @@ The export refuses to finish if it finds one.
 
 ## What you should have
 
-- Two tabs imported, with their wording intact
+- Two tabs imported, with their wording readable in each case
 - One case automated over its imported prose, with the original revision still readable
 - A report folder containing **every** selected case, including the ones that never ran
 - A workbook that opens offline with its identifiers intact

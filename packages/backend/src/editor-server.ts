@@ -95,8 +95,9 @@ import {
 } from "@atomy/core";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { exportRunFolder, type ExportSelection } from "./report-export.js";
-import type { SourceSnapshot } from "./workbook.js";
+import { exportRunFolder } from "./report-export.js";
+import { selectBatch, selectLatest, selectRun } from "./report-selection.js";
+import { renderInstructions } from "./report-documents.js";
 import type { Page } from "playwright";
 
 function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
@@ -447,6 +448,29 @@ export class EditorServer {
             "cache-control": "no-store",
             "content-disposition": 'attachment; filename="atomy-cases.xlsx"',
           }).end(workbook);
+          return;
+        }
+        if (requested.pathname === "/case-package/instructions" && request.method === "GET") {
+          const secrets = await this.#boundValues();
+          const document = selectLatest(store, workspaceId, requested.searchParams.getAll("case"))
+            .map((entry) => {
+              const active = store.readActive(entry.definition.uuid)!;
+              return renderInstructions(active, {
+                tcid: active.id,
+                revisionNumber: store.getCase(active.uuid)?.activeNumber ?? null,
+                revisionId: active.revisionId,
+                profile: "desktop",
+                environmentLabel: this.#options.controller.profile?.environmentLabel ?? "Local",
+                datasetLabel: null,
+              }, { resolveBlock: store.blockResolver(), dataset: store.datasetFor(active) });
+            })
+            .join("\n");
+          if (document === "") throw new Error("Select at least one saved case.");
+          if (secrets.some((value) => document.includes(value))) {
+            throw new Error("A selected case contains a saved or session credential.");
+          }
+          response.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store",
+            "content-disposition": 'attachment; filename="Instructions.md"' }).end(document);
           return;
         }
         if (requested.pathname === "/case-package/workbook" && request.method === "POST") {
@@ -1040,11 +1064,19 @@ export class EditorServer {
           this.#collectionPreviews.set(socket, { token, workspaceId: this.#workspaceId(), selection: command.body.selection, preview });
           const references = [...new Set(preview.members.flatMap((member) => member.plans.flatMap((plan) => plan.requiredCredentials)))];
           const { values } = await this.#bindCredentials(references);
+          const uses: { referenceId: string; destination: string; where: string }[] = [];
+          const declared: CredentialReference[] = [];
+          const unapproved = new Map<string, Set<string>>();
           const members = preview.members.map((member) => {
             const blockers: string[] = member.planningProblem === undefined ? [] : [member.planningProblem];
             for (const plan of member.plans) {
               blockers.push(...preflight(plan, { credentials: [...values.keys()] }).map((item) => item.detail));
-              if (this.#store().isImportedRevision(plan.revisionId) && !this.#approvedPackageRuns.has(this.#reviewKey(plan.revisionId, plan.baseUrl))) {
+              const origin = new URL(plan.baseUrl).origin;
+              declared.push(...this.#declaredReferences(plan));
+              uses.push(...plan.requiredCredentials.filter((id) => !values.has(id))
+                .map((referenceId) => ({ referenceId, destination: origin, where: plan.tcid })));
+              if (this.#awaitsApproval(plan)) {
+                unapproved.set(origin, (unapproved.get(origin) ?? new Set()).add(plan.tcid));
                 blockers.push("Review the imported case's target and credential mappings before running it.");
               }
             }
@@ -1052,7 +1084,20 @@ export class EditorServer {
             if (!browser.ok) blockers.push(`${browser.reason} ${browser.remedy}`);
             return { caseUuid: member.caseUuid, tcid: member.plans[0]?.tcid ?? member.caseUuid, groupName: member.groupName, rows: member.plans.length, hasDraft: member.hasDraft, blockers: [...new Set(blockers)] };
           });
-          this.#send(socket, { type: "collection-preview", token, caseCount: preview.caseCount, rowCount: preview.rowCount, members, problems: preview.problems });
+          this.#send(socket, {
+            type: "collection-preview", token, caseCount: preview.caseCount, rowCount: preview.rowCount, members, problems: preview.problems,
+            missing: missingBindings(uses, declared, []),
+            approvals: [...unapproved].map(([origin, tcids]) => ({ origin, tcids: [...tcids] })),
+          });
+          return ok();
+        }
+
+        case "approve-collection": {
+          const pending = this.#collectionPreviews.get(socket);
+          if (pending === undefined || pending.token !== command.body.token || pending.workspaceId !== this.#workspaceId()) throw new Error("Review this selection again before approving it.");
+          for (const plan of pending.preview.members.flatMap((member) => member.plans)) {
+            if (this.#awaitsApproval(plan)) this.#approvedPackageRuns.add(this.#reviewKey(plan.revisionId, plan.baseUrl));
+          }
           return ok();
         }
 
@@ -1083,7 +1128,7 @@ export class EditorServer {
           const members = freezeCollection(pending.preview, current, { runSavedDrafts: command.body.runSavedDrafts });
           const rows = members.flatMap((member) => member.plans.map((plan) => ({ plan, problem: member.planningProblem })));
           const plans = rows.map((row) => row.plan);
-          const approvals = plans.map((plan) => !this.#store().isImportedRevision(plan.revisionId) || this.#approvedPackageRuns.has(this.#reviewKey(plan.revisionId, plan.baseUrl)));
+          const approvals = plans.map((plan) => !this.#awaitsApproval(plan));
           const { values } = await this.#bindCredentials([...new Set(plans.flatMap((plan) => plan.requiredCredentials))]);
           const bindings = plans.map((plan) => new Map([...values].filter(([id]) => plan.requiredCredentials.includes(id))));
           freezeCollection(pending.preview, this.#previewCollection(this.#resolveCollectionSelection(pending.selection)), { runSavedDrafts: command.body.runSavedDrafts });
@@ -1525,22 +1570,12 @@ export class EditorServer {
 
         case "export-report": {
           const store = this.#store();
-          const selections: ExportSelection[] = [];
-          for (const caseUuid of command.body.caseUuids) {
-            const row = store.getCase(caseUuid);
-            const definition = store.readActive(caseUuid);
-            if (row === null || definition === null) continue;
-            const latest = store.latestRun(caseUuid);
-            selections.push({
-              definition,
-              source:
-                row.sourceSnapshot === null
-                  ? null
-                  : (JSON.parse(row.sourceSnapshot) as SourceSnapshot),
-              run: latest === null ? store.readRun("") : store.readRun(latest.runId),
-              revisionNumber: row.activeNumber,
-            });
-          }
+          const { batchId, runId, caseUuids } = command.body;
+          const selections = batchId !== undefined
+            ? selectBatch(store, this.#workspaceId(), batchId)
+            : runId !== undefined
+              ? selectRun(store, this.#workspaceId(), runId)
+              : selectLatest(store, this.#workspaceId(), caseUuids);
           if (selections.length === 0) throw new Error("Select at least one case to export.");
 
           // CRED-02: no bound value reaches an export, whether it came from the
@@ -1548,7 +1583,7 @@ export class EditorServer {
           const secrets = await this.#boundValues();
           const result = await exportRunFolder(selections, {
             destination: this.#options.reportsRoot ?? join(homedir(), ".atomy", "reports"),
-            runId: selections.find((entry) => entry.run !== null)?.run?.runId ?? newUuid(),
+            runId: batchId ?? selections.find((entry) => entry.runs.length > 0)?.runs[0]?.runId ?? newUuid(),
             ...(secrets.length === 0 ? {} : { secrets }),
             onProgress: (done, total, tcid) => {
               this.#send(socket, { type: "export-progress", done, total, tcid });
@@ -1661,7 +1696,7 @@ export class EditorServer {
         { baseUrl, environmentLabel: profile?.environmentLabel ?? "Local" },
         cause,
       );
-      store.recordRun(record);
+      store.recordRun({ ...record, groupName: this.#groupNameOf(caseUuid) });
       this.#send(socket, {
         type: "run-finished",
         diagnostic: false,
@@ -1709,7 +1744,7 @@ export class EditorServer {
         },
       });
 
-      store.recordRun(record);
+      store.recordRun({ ...record, groupName: this.#groupNameOf(caseUuid) });
       this.#send(socket, {
         type: "run-finished",
         diagnostic: plan.diagnostic,
@@ -2012,6 +2047,10 @@ export class EditorServer {
     return id;
   }
 
+  #groupNameOf(caseUuid: string): string {
+    return this.#store().collectionCases(this.#workspaceId()).find((member) => member.uuid === caseUuid)?.groupName ?? "";
+  }
+
   #project(): ProjectView {
     return this.#store().project(this.#workspaceId());
   }
@@ -2240,6 +2279,10 @@ export class EditorServer {
         .map(({ tcid }) => tcid)
         .sort(),
     }));
+  }
+
+  #awaitsApproval(plan: RunPlan): boolean {
+    return this.#store().isImportedRevision(plan.revisionId) && !this.#approvedPackageRuns.has(this.#reviewKey(plan.revisionId, plan.baseUrl));
   }
 
   #declaredReferences(plan: RunPlan): readonly CredentialReference[] {

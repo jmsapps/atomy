@@ -173,6 +173,7 @@ export interface StoredRunStep {
 }
 
 export interface StoredRunSummary {
+  readonly groupName?: string | null;
   readonly runId: string;
   readonly caseUuid: string;
   readonly revisionId: string;
@@ -476,6 +477,7 @@ export class WorkspaceStore {
       ["profile", "TEXT"],
       ["browser", "TEXT"],
       ["block_pins", "TEXT"],
+      ["group_name", "TEXT"],
     ]) {
       if (!runColumns.includes(name!)) {
         this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
@@ -1807,8 +1809,8 @@ export class WorkspaceStore {
     this.#prepare(
       `INSERT INTO runs (run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
                          started_at, duration_ms, outcome, reason, steps, dataset_row, profile,
-                         browser, block_pins)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         browser, block_pins, group_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       record.runId,
       record.caseUuid,
@@ -1826,6 +1828,7 @@ export class WorkspaceStore {
       record.profile ?? null,
       record.browser ?? null,
       JSON.stringify(record.blockPins ?? []),
+      record.groupName ?? null,
     );
   }
 
@@ -1998,13 +2001,14 @@ export class WorkspaceStore {
   readRun(runId: string): StoredRun | null {
     const row = this.#prepare(
       `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-              started_at, duration_ms, outcome, reason, steps, dataset_row, profile, browser, block_pins
+              started_at, duration_ms, outcome, reason, steps, dataset_row, profile, browser, block_pins, group_name
          FROM runs WHERE run_id = ?`,
     ).get(runId) as SqlRow | undefined;
     if (row === undefined) return null;
     const active = this.getCase(text(row, "case_uuid"))?.activeRevisionId ?? null;
     return {
       ...this.#toRun(row, active),
+      groupName: optional(row, "group_name"),
       steps: JSON.parse(text(row, "steps")) as readonly StoredRunStep[],
     };
   }

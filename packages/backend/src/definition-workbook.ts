@@ -7,6 +7,7 @@ import {
   SUPPORTED_SCHEMA_VERSIONS,
   validateRevisionBundle,
   type BlockDefinition,
+  type BlockResolver,
   type CaseDefinition,
   type DatasetDefinition,
   type HistoryRecord,
@@ -179,8 +180,17 @@ function sheetName(wanted: string, taken: ReadonlySet<string>): string {
   return candidate;
 }
 
-function cellsFor(definition: CaseDefinition, store: WorkspaceStore): { steps: string; expected: string } {
-  const rows = manualRows(definition, store.blockResolver(), store.datasetFor(definition));
+export interface WorkbookCase {
+  readonly definition: CaseDefinition;
+  readonly groupName: string;
+  readonly resolveBlock: BlockResolver;
+  readonly dataset: DatasetDefinition | null;
+  readonly history: readonly HistoryRecord[];
+  readonly actualResult: string;
+}
+
+function cellsFor({ definition, resolveBlock, dataset }: WorkbookCase): { steps: string; expected: string } {
+  const rows = manualRows(definition, resolveBlock, dataset);
   const lines = (render: (step: (typeof rows)[number]["steps"][number]) => readonly string[]): string =>
     rows
       .flatMap((row) => {
@@ -194,38 +204,63 @@ function cellsFor(definition: CaseDefinition, store: WorkspaceStore): { steps: s
   };
 }
 
+export function dependenciesFor(definition: CaseDefinition, resolveBlock: BlockResolver, dataset: DatasetDefinition | null) {
+  return walkDependencies(definition, resolveBlock, dataset);
+}
+
 export async function writeDefinitionWorkbook(
   store: WorkspaceStore,
   workspaceId: string,
   options: { readonly caseUuids?: readonly string[]; readonly secrets?: readonly string[] } = {},
 ): Promise<Buffer> {
   const wanted = options.caseUuids === undefined ? null : new Set(options.caseUuids);
-  const members = store
+  const cases = store
     .collectionCases(workspaceId)
-    .filter((member) => !member.archived && member.activeRevisionId !== null && (wanted?.has(member.uuid) ?? true));
-  if (members.length === 0) throw new Error("There is no saved case to export.");
+    .filter((member) => !member.archived && member.activeRevisionId !== null && (wanted?.has(member.uuid) ?? true))
+    .map((member): WorkbookCase => {
+      const definition = store.readRevision(member.activeRevisionId!)!;
+      const resolveBlock = store.blockResolver();
+      const dataset = store.datasetFor(definition);
+      const { dependencies } = walkDependencies(definition, resolveBlock, dataset);
+      return {
+        definition,
+        groupName: member.groupName,
+        resolveBlock,
+        dataset,
+        history: store.exportHistory([definition.revisionId, ...dependencies.map((entry) => entry.revisionId)]),
+        actualResult: "Not executed",
+      };
+    });
+  if (cases.length === 0) throw new Error("There is no saved case to export.");
+  return writeCaseWorkbook(cases, options.secrets);
+}
 
-  const groups = new Map<string, { name: string; sheet: string; cases: CaseDefinition[] }>();
+/** XLSX-01: one sheet per group in the order given, one literal row per case. */
+export async function writeCaseWorkbook(
+  cases: readonly WorkbookCase[],
+  secrets: readonly string[] = [],
+): Promise<Buffer> {
+  const groups = new Map<string, { name: string; sheet: string; cases: WorkbookCase[] }>();
   const taken = new Set<string>();
-  for (const member of members) {
-    const key = member.groupId ?? "";
-    let group = groups.get(key);
+  for (const entry of cases) {
+    let group = groups.get(entry.groupName);
     if (group === undefined) {
-      const sheet = sheetName(member.groupName, taken);
+      const sheet = sheetName(entry.groupName, taken);
       taken.add(sheet.toLowerCase());
-      group = { name: member.groupName, sheet, cases: [] };
-      groups.set(key, group);
+      group = { name: entry.groupName, sheet, cases: [] };
+      groups.set(entry.groupName, group);
     }
-    group.cases.push(store.readRevision(member.activeRevisionId!)!);
+    group.cases.push(entry);
   }
 
   const problems: string[] = [];
   const sheets = [...groups.values()].map((group, groupIndex) => ({
     name: group.sheet,
-    rows: group.cases.map((definition, caseIndex) => {
-      const found = walkDependencies(definition, store.blockResolver(), store.datasetFor(definition));
+    rows: group.cases.map((entry, caseIndex) => {
+      const { definition } = entry;
+      const found = walkDependencies(definition, entry.resolveBlock, entry.dataset);
       problems.push(...found.problems.map((problem) => `${definition.id}: ${problem}`));
-      const manual = found.problems.length === 0 ? cellsFor(definition, store) : { steps: "", expected: "" };
+      const manual = found.problems.length === 0 ? cellsFor(entry) : { steps: "", expected: "" };
       const values = [
         definition.id,
         definition.reqId ?? "",
@@ -234,7 +269,7 @@ export async function writeDefinitionWorkbook(
         (definition.preconditions ?? []).join("\n"),
         manual.steps,
         manual.expected,
-        "Not executed",
+        entry.actualResult,
         stringify(
           {
             formatVersion: FORMAT,
@@ -244,7 +279,7 @@ export async function writeDefinitionWorkbook(
             dependencies: found.dependencies.map(toPortable),
             resolutions: found.resolutions,
             assets: assetsOf([definition, ...found.dependencies]),
-            history: store.exportHistory([definition.revisionId, ...found.dependencies.map((entry) => entry.revisionId)]),
+            history: entry.history,
           },
           { aliasDuplicateObjects: false, lineWidth: 0 },
         ),
@@ -254,7 +289,7 @@ export async function writeDefinitionWorkbook(
         if (value.length > MAX_CELL) {
           problems.push(`${where} is too large for a workbook cell; export a ZIP and Instructions.md instead`);
         }
-        if (options.secrets?.some((secret) => secret !== "" && value.includes(secret))) {
+        if (secrets.some((secret) => secret !== "" && value.includes(secret))) {
           problems.push(`${where} contains a session credential`);
         }
       });

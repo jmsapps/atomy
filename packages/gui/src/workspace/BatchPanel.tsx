@@ -22,6 +22,8 @@ export interface BatchPanelProps {
   onView(view: BatchView): void;
   onOpenRun(runId: string): void;
   onCancel(): void;
+  onExport(batchId: string): void;
+  readonly exportedTo: string | null;
 }
 
 function tally(outcomes: readonly string[]): string {
@@ -103,6 +105,10 @@ export function BatchPanel(props: BatchPanelProps): ReactNode {
         <>
           <p>{`Rows: ${tally(open.rows.flatMap((row) => (row.outcome === null ? [] : [row.outcome])))}`}</p>
           <p>{`Cases: ${caseOutcomes(open)}`}</p>
+          <button type="button" disabled={open.outcome === null} onClick={() => props.onExport(open.batchId)}>
+            Export this batch
+          </button>
+          {props.exportedTo !== null && <p role="status">Report folder: <code>{props.exportedTo}</code></p>}
           <div className="field">
             <label htmlFor="batch-outcome">Show rows</label>
             <select

@@ -695,6 +695,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     return result;
   }, []);
 
+  const reviewCollectionAgain = (): void => {
+    if (collectionSelection.current === null) return;
+    setCollectionPreview(null);
+    void send({ type: "preview-collection", selection: collectionSelection.current });
+  };
+
   const connected = connection === "open";
 
   function beginRun(): void {
@@ -963,6 +969,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   setExportResult(null);
                   void send({ type: "export-report", caseUuids });
                 }}
+                onInstructions={(caseUuids) => {
+                  const params = new URLSearchParams([["token", token], ...caseUuids.map((id) => ["case", id])]);
+                  void (async () => {
+                    const response = await fetch("/case-package/instructions?" + params);
+                    if (!response.ok) {
+                      setError(((await response.json()) as { error?: string }).error ?? "The instructions could not be written.");
+                      return;
+                    }
+                    const url = URL.createObjectURL(await response.blob());
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.download = "Instructions.md";
+                    link.click();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  })();
+                }}
               />
             ) : place === "data" ? (
               <DataPanel
@@ -1033,7 +1055,24 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 onSave={(name, caseUuids, suiteUuid, expectedRevisionId) => void send({ type: "save-selection-suite", name, caseUuids, ...(suiteUuid === undefined ? {} : { suiteUuid }), ...(expectedRevisionId === undefined ? {} : { expectedRevisionId }) })}
                 onCancel={() => void channel.current?.send({ type: "cancel-run" })}
                 onClearPreview={() => setCollectionPreview(null)}
+                onApprove={(token) => void send({ type: "approve-collection", token }).then(reviewCollectionAgain)}
               />
+              {collectionPreview !== null && collectionPreview.missing.length > 0 && (
+                <MissingValuesPanel
+                  missing={collectionPreview.missing}
+                  entries={savedValues}
+                  available={vault.available}
+                  busy={busy}
+                  onUse={(entry, fromReferenceId) =>
+                    void send({ type: "bind-credential", referenceId: entry.referenceId, fromReferenceId,
+                      role: entry.role, site: entry.site, field: entry.field })}
+                  onCreate={(entry, localName, value) =>
+                    void send({ type: "save-credential", referenceId: entry.referenceId, role: entry.role,
+                      site: entry.site, field: entry.field, localName, value })}
+                  onRun={reviewCollectionAgain}
+                  onCancel={() => setCollectionPreview(null)}
+                />
+              )}
               {collectionResult !== "" && <p role="status">{collectionResult}</p>}
               <BatchPanel
                 batches={batches}
@@ -1042,6 +1081,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 onView={setBatchView}
                 onOpenRun={(runId) => void send({ type: "open-run", runId }).then(() => setPlace("case"))}
                 onCancel={() => void channel.current?.send({ type: "cancel-run" })}
+                onExport={(batchId) => {
+                  setExportResult(null);
+                  void send({ type: "export-report", caseUuids: [], batchId });
+                }}
+                exportedTo={exportResult?.folder ?? null}
               />
               {place === "library" && <><LibraryPanel
                 projects={projects}
@@ -2373,6 +2417,17 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       onRun={() => requestedRun.current()}
                       onCancel={() => setMissingValues(null)}
                     />
+                  )}
+                  {tab === "results" && viewingPastRun && runSummary !== null && (
+                    <>
+                      <button type="button" className="secondary" onClick={() => {
+                        setExportResult(null);
+                        void send({ type: "export-report", caseUuids: [], runId: runSummary.runId });
+                      }}>
+                        Export this run
+                      </button>
+                      {exportResult !== null && <p role="status">Report folder: <code>{exportResult.folder}</code></p>}
+                    </>
                   )}
                   {tab === "instructions" ? (
                     <InstructionsPanel workspace={workspace} />

@@ -6,6 +6,7 @@ import { parseTargetUrl, planSuite, freezePlan, type RunPlan,
 import { runBatch } from "./batch.js";
 import { runCase, runSuite } from "./runner.js";
 import { exportRunFolder } from "./report-export.js";
+import { selectRun } from "./report-selection.js";
 import { WorkspaceStore, type WorkspaceRow } from "./workspace-store.js";
 
 /** RUN-04: zero only for a complete pass, 1 for failed checks, 2 for everything else. */
@@ -388,9 +389,9 @@ async function render(
     io.err(`No run ${options.run}.`);
     return EXIT_BLOCKED;
   }
-  const row = store.getCase(run.caseUuid);
-  const definition = store.readRevision(run.revisionId);
-  if (row === null || definition === null) {
+  const workspaceId = store.listWorkspaces().find((entry) =>
+    store.collectionCases(entry.id).some((member) => member.uuid === run.caseUuid))?.id;
+  if (workspaceId === undefined) {
     io.err("That run's case or revision is no longer here.");
     return EXIT_BLOCKED;
   }
@@ -398,18 +399,11 @@ async function render(
   let result;
   try {
     result = await deps.exportRunFolder(
-      [
-        {
-          definition,
-          source: row.sourceSnapshot === null ? null : (JSON.parse(row.sourceSnapshot) as never),
-          run,
-          revisionNumber: row.activeNumber,
-        },
-      ],
+      selectRun(store, workspaceId, run.runId),
       { destination: options.out, runId: run.runId, environmentLabel: run.environmentLabel },
     );
   } catch (cause) {
-    // LIB-05 refuses an export with required metadata missing. That is an answer,
+    // XLSX-01 refuses an export it cannot write whole. That is an answer,
     // not a crash: report it and return the blocked code.
     const message = cause instanceof Error ? cause.message : String(cause);
     report(io, options, { command: "render", ok: false, problem: message }, [message]);

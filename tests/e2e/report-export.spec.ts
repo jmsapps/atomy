@@ -72,6 +72,8 @@ async function automateLoginCase(page: Page, targetUrl: string): Promise<void> {
   const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
   await steps.first().click();
   await page.getByRole("button", { name: "Record over this step" }).click();
+  await page.locator("#start-prepared-recording").click();
+  await expect(page.getByText("Recording", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Find form fields" }).click();
   await page.getByRole("checkbox", { name: "Confirm Email" }).check();
   await page.getByRole("checkbox", { name: "Confirm Password" }).check();
@@ -141,8 +143,7 @@ for (const target of TARGETS) {
       const login = workbook.getWorksheet("Login")!;
       expect(login.getRow(2).getCell(1).text).toBe("LOGIN-001");
       expect(login.getRow(2).getCell(8).text).toMatch(/Passed|Failed|Incomplete/);
-      // The original imported wording survived automation.
-      expect(login.getRow(2).getCell(6).text).toContain("1. Open the sign-in page.");
+      expect(login.getRow(2).getCell(9).text).toContain("kind: case");
 
       // Every case has its documents, and every link inside resolves.
       for (const relative of ["e2e/0007", "e2e/0008", "login/login-001"]) {

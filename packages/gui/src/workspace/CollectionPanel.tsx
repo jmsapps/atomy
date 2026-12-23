@@ -12,6 +12,7 @@ export function CollectionPanel(props: {
   onSave(name: string, caseUuids: readonly string[], suiteUuid?: string, expectedRevisionId?: string): void;
   onCancel(): void;
   onClearPreview(): void;
+  onApprove(token: string): void;
 }): ReactNode {
   const [selected, setSelected] = useState<readonly string[]>([]);
   const [name, setName] = useState("");
@@ -58,6 +59,10 @@ export function CollectionPanel(props: {
         <p>{`${member.groupName} · ${member.tcid} · ${member.rows} rows${member.hasDraft ? " · unpublished changes" : ""}`}</p>
         {member.blockers.map((blocker) => <p className="error" key={blocker}>{blocker}</p>)}
       </div>)}
+      {props.preview.approvals.length > 0 && <div>
+        {props.preview.approvals.map((approval) => <p key={approval.origin}>{`${approval.origin} · imported cases ${approval.tcids.join(", ")}`}</p>)}
+        <button type="button" disabled={props.busy} onClick={() => props.onApprove(props.preview!.token)}>Approve these destinations</button>
+      </div>}
       <button type="button" disabled={props.busy || props.preview.problems.length > 0 || props.preview.caseCount === 0} onClick={() => props.onLaunch(props.preview!.token, true)}>
         {props.preview.members.some((item) => item.hasDraft) ? "Run saved revisions" : "Run reviewed selection"}
       </button>
