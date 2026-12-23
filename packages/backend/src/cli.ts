@@ -120,7 +120,13 @@ async function main(): Promise<void> {
     }
   }
 
-  const store = new WorkspaceStore(options.workspace);
+  let store: WorkspaceStore;
+  try {
+    store = new WorkspaceStore(options.workspace);
+  } catch (cause) {
+    console.error(`atomy: ${cause instanceof Error ? cause.message : String(cause)}`);
+    process.exit(2);
+  }
   const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Default workspace");
   const recorder = new RecorderSession();
   const browsers = new BrowserService({

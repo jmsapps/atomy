@@ -156,7 +156,13 @@ export async function runCli(
     return EXIT_BLOCKED;
   }
 
-  const store = deps.openStore(options.workspace);
+  let store: WorkspaceStore;
+  try {
+    store = deps.openStore(options.workspace);
+  } catch (cause) {
+    io.err(cause instanceof Error ? cause.message : String(cause));
+    return EXIT_BLOCKED;
+  }
   try {
     const chosen = selectProject(store.listWorkspaces(), options.project);
     if (!chosen.ok) {

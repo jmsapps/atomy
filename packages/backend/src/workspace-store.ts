@@ -28,10 +28,12 @@ import {
   remapPins,
   type CredentialBinding,
   type CredentialReference,
+  startingOrigin,
 } from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
+import { groupByWorksheet, predatesProjects, preserveOriginal, refuseNewerStore, STORE_VERSION, withPortableReferences } from "./store-upgrade.js";
 
 // node:sqlite is loaded through createRequire because bundlers do not yet recognise
 // it as a Node builtin and try to resolve a package called "sqlite".
@@ -257,9 +259,12 @@ export class DuplicateTcidError extends Error {
   }
 }
 
-const SCHEMA = `
+const PRAGMAS = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+`;
+
+const SCHEMA = `
 
 CREATE TABLE IF NOT EXISTS workspaces (
   id         TEXT PRIMARY KEY,
@@ -370,6 +375,10 @@ CREATE TABLE IF NOT EXISTS import_receipts (
   receipt      TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS legacy_revisions (
+  revision_id TEXT PRIMARY KEY
+);
+
 CREATE TABLE IF NOT EXISTS imported_revisions (
   revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id)
 );
@@ -425,8 +434,28 @@ export class WorkspaceStore {
   constructor(file: string) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.#db = new DatabaseSync(file);
-    this.#db.exec(SCHEMA);
-    this.#migrate();
+    try {
+      this.#upgrade(file);
+    } catch (cause) {
+      this.#db.close();
+      throw cause;
+    }
+  }
+
+  #upgrade(file: string): void {
+    refuseNewerStore(this.#db, file);
+    const legacy = predatesProjects(this.#db);
+    if (legacy) preserveOriginal(this.#db, file);
+    this.#db.exec(PRAGMAS);
+    this.#transaction(() => {
+      this.#db.exec(SCHEMA);
+      this.#migrate();
+      if (legacy) {
+        groupByWorksheet(this.#db, (workspaceId, name) => this.createGroup(workspaceId, name));
+        this.#db.exec("INSERT OR IGNORE INTO legacy_revisions SELECT revision_id FROM revisions");
+      }
+      this.#db.exec(`PRAGMA user_version = ${STORE_VERSION}`);
+    });
   }
 
   /** A workspace written before shared blocks existed has no kind column. */
@@ -1377,6 +1406,18 @@ export class WorkspaceStore {
     return pinned !== null && pinned.uuid === binding.uuid ? pinned : null;
   }
 
+  #isLegacyRevision(revisionId: string): boolean {
+    return this.#prepare("SELECT 1 FROM legacy_revisions WHERE revision_id = ?").get(revisionId) !== undefined;
+  }
+
+  #withPortableReferences(caseUuid: string, definition: CaseDefinition): CaseDefinition {
+    const workspaceId = this.workspaceOf(caseUuid)!;
+    const lastRun = this.latestRun(caseUuid);
+    const site = startingOrigin(definition) ?? (lastRun === null ? null : this.readRun(lastRun.runId)!.baseUrl)
+      ?? this.listWorkspaces().find((project) => project.id === workspaceId)?.startUrl ?? null;
+    return site === null ? definition : withPortableReferences(definition, workspaceId, new URL(site).origin);
+  }
+
   #publish(
     caseUuid: string,
     definition: CaseDefinition | BlockDefinition | DatasetDefinition | SuiteDefinition,
@@ -1407,7 +1448,10 @@ export class WorkspaceStore {
 
       // Each saved snapshot gets a fresh revision UUID (DATA-02).
       const revisionId = newUuid();
-      const stored = { ...definition, revisionId };
+      const portable = definition.kind === "case" && actual !== null && this.#isLegacyRevision(actual)
+        ? this.#withPortableReferences(caseUuid, definition)
+        : definition;
+      const stored = { ...portable, revisionId };
 
       // PROJ-04: a first save has no parents at all; every later one names the
       // revision it was published from. Local numbering never stands in for this.

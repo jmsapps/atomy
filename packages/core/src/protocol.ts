@@ -706,6 +706,7 @@ export interface LibraryCaseRow {
   readonly activeNumber: number | null;
   readonly hasDraft: boolean;
   readonly lastRun: RunSummaryMessage | null;
+  readonly destination?: { readonly proposed: string | null };
 }
 
 export interface LibraryGroupRow {

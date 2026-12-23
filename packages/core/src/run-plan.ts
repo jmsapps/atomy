@@ -221,6 +221,11 @@ export function startingOrigin(definition: CaseDefinition): string | null {
   return null;
 }
 
+export function opensRelativePage(plan: RunPlan): boolean {
+  const first = plan.steps.find((planned) => BROWSER_KINDS.has(planned.step.kind))?.step;
+  return first?.kind === "action" && first.action === "goto" && (first.value ?? "").trim().startsWith("/");
+}
+
 export type BlockerKind =
   | "missing-credential"
   | "unsupported-action"

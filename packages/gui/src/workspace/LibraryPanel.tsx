@@ -113,7 +113,14 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
               {props.cases.map((row) => (
                 <tr key={row.uuid}>
                   <td>{row.tcid}</td>
-                  <td>{row.name}</td>
+                  <td>
+                    {row.name}
+                    {row.destination !== undefined && (
+                      <p className="error">
+                        {`Needs destination${row.destination.proposed === null ? "" : ` · last ran against ${row.destination.proposed}`}`}
+                      </p>
+                    )}
+                  </td>
                   <td>{row.activeNumber === null ? "unsaved" : `v${row.activeNumber}`}</td>
                   <td>
                     {row.lastRun === null

@@ -46,6 +46,7 @@ import {
   PROTOCOL_VERSION,
   isLegacyAlias,
   missingBindings,
+  opensRelativePage,
   newCredentialId,
   resolveInstructions,
   slugify,
@@ -2409,8 +2410,24 @@ export class EditorServer {
           const latest = store.latestRun(row.uuid);
           return latest === null ? null : summaryOf(latest);
         })(),
+        ...this.#missingDestination(row.uuid),
       })),
     });
+  }
+
+  #missingDestination(caseUuid: string): { destination?: { proposed: string | null } } {
+    const store = this.#store();
+    const definition = store.readActive(caseUuid);
+    if (definition === null || startingOrigin(definition) !== null || this.#projectStartUrl() !== null) return {};
+    try {
+      const plan = freezePlan(definition, { baseUrl: "http://unconfirmed.invalid", resolveBlock: store.blockResolver() });
+      if (!opensRelativePage(plan)) return {};
+    } catch (cause) {
+      if (cause instanceof ExpansionError) return {};
+      throw cause;
+    }
+    const latest = store.latestRun(caseUuid);
+    return { destination: { proposed: latest === null ? null : new URL(store.readRun(latest.runId)!.baseUrl).origin } };
   }
 
   /**

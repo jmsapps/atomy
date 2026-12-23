@@ -30,3 +30,4 @@ export * from "./report-export.js";
 export * from "./migration.js";
 export * from "./incoming.js";
 export * from "./revision-comparison.js";
+export * from "./store-upgrade.js";

@@ -922,7 +922,7 @@ describe("portable revision history from the first save (ST-1.2)", () => {
       INSERT INTO cases (uuid, workspace_id, tcid, name, active_revision_id, created_at)
         VALUES ('case-1', 'ws', 'LOGIN-001', 'Successful login', 'rev-1', '2026-01-01');
       INSERT INTO revisions (revision_id, case_uuid, number, definition, created_at)
-        VALUES ('rev-1', 'case-1', 1, '{"kind":"case"}', '2026-01-01');
+        VALUES ('rev-1', 'case-1', 1, '{"schemaVersion":1,"kind":"case","uuid":"6f1d9c1e-0000-4000-8000-000000000001","id":"LOGIN-001","name":"Successful login","revisionId":"6f1d9c1e-0000-4000-8000-000000000002","sections":[{"id":"main","name":"Main","steps":[{"id":"open","kind":"action","enabled":true,"action":"goto","value":"/login"}]}]}', '2026-01-01');
     `);
     db.close();
 
