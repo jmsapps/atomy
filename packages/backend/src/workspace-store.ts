@@ -1319,6 +1319,7 @@ export class WorkspaceStore {
       readBlock: (revisionId) => this.readBlockRevision(revisionId),
       readDataset: (revisionId) => this.readDatasetRevision(revisionId),
       readSuite: (revisionId) => this.readSuiteRevision(revisionId),
+      resolveBlock: this.blockResolver(),
     };
   }
 

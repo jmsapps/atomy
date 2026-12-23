@@ -1,4 +1,4 @@
-import { MAX_BLOCK_DEPTH, type BlockBinding, type BlockDefinition } from "./blocks.js";
+import { followsLatest, MAX_BLOCK_DEPTH, type BlockBinding, type BlockDefinition } from "./blocks.js";
 import type { CaseDefinition } from "./definition.js";
 import type { DatasetDefinition } from "./datasets.js";
 import type { SuiteDefinition } from "./suites.js";
@@ -38,6 +38,8 @@ export interface GraphSources {
   readonly readBlock: (revisionId: string) => BlockDefinition | null;
   readonly readDataset: (revisionId: string) => DatasetDefinition | null;
   readonly readSuite: (revisionId: string) => SuiteDefinition | null;
+  /** PROJ-05: a following reference exports whatever it resolves to now. */
+  readonly resolveBlock?: (binding: BlockBinding) => BlockDefinition | null;
 }
 
 export interface PackageGraph {
@@ -128,15 +130,18 @@ export function collectGraph(
       problems.push(`${where} nests deeper than ${MAX_BLOCK_DEPTH} blocks`);
       return;
     }
-    if (seen.has(binding.revisionId)) return;
-    const block = sources.readBlock(binding.revisionId);
+    const block =
+      followsLatest(binding) && sources.resolveBlock !== undefined
+        ? sources.resolveBlock(binding)
+        : sources.readBlock(binding.revisionId);
     if (block === null) {
       problems.push(
         `${where} pins block ${binding.id ?? binding.uuid} revision ${binding.revisionId}, which is not available to export`,
       );
       return;
     }
-    seen.add(binding.revisionId);
+    if (seen.has(block.revisionId)) return;
+    seen.add(block.revisionId);
 
     // Depth first: a nested pin is written before the block that needs it.
     for (const step of block.steps) {

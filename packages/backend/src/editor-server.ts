@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { writeCasePackage } from "./case-package.js";
+import type { AssetVault } from "./asset-vault.js";
+import { graphFor, writeGraphPackage } from "./graph-package.js";
 import { readDefinitionWorkbook, writeDefinitionWorkbook } from "./definition-workbook.js";
 import {
   commitPackageImport,
@@ -21,7 +22,7 @@ import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 import {
   blockRevisionDiff,
@@ -197,6 +198,8 @@ export interface EditorServerOptions {
   readonly recorder?: RecorderSession;
   /** Supplying a store enables the LIB, EDIT and STORE commands. */
   readonly store?: WorkspaceStore;
+  /** STORE-02: where approved images live; imports and exports go through it. */
+  readonly assets?: AssetVault;
   readonly workspaceId?: string;
   /** Runs are headed for QA; automated verification sets this. */
   readonly runHeadless?: boolean;
@@ -406,10 +409,11 @@ export class EditorServer {
           if (!store.listCases(workspaceId).some((item) => item.uuid === uuid)) throw new Error("Case unavailable.");
           const definition = store.readActive(uuid);
           if (!definition) throw new Error("Save a case revision before exporting.");
-          const source = toCaseYaml(definition);
-          const secrets = this.#options.recorder?.credentials;
-          if (secrets && [secrets.username, secrets.password].some((value) => value && source.includes(value))) {
-            throw new Error("The case contains a session credential. Remove it and save before export.");
+          const graph = graphFor([{ kind: "case", revisionId: definition.revisionId }], store.graphSources());
+          const source = graph.entities.map((entity) => toCaseYaml(entity.definition)).reverse().join("---\n");
+          const secrets = await this.#boundValues();
+          if (secrets.some((value) => source.includes(value))) {
+            throw new Error("The case contains a saved or session credential. Remove it and save before export.");
           }
           if (requested.searchParams.get("reviewed") !== "yes") {
             json(200, { source, revisionId: definition.revisionId });
@@ -418,17 +422,25 @@ export class EditorServer {
           if (requested.searchParams.get("revision") !== definition.revisionId) {
             throw new Error("The active revision changed. Review it again before exporting.");
           }
-          const archive = await writeCasePackage(definition, store.blockResolver(), (ids) => store.exportHistory(ids));
+          const group = store.collectionCases(workspaceId).find((member) => member.uuid === uuid);
+          const archive = await writeGraphPackage(
+            graph,
+            { readAsset: (assetId) => this.#options.assets?.read(assetId) ?? null },
+            {
+              echoes: secrets,
+              history: store.exportHistory(graph.entities.map((entity) => entity.revisionId)),
+              ...(group === undefined ? {} : { groups: new Map([[definition.revisionId, group.groupName]]) }),
+            },
+          );
           response.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store",
             "content-disposition": 'attachment; filename="atomy-case.zip"' }).end(archive);
           return;
         }
         if (requested.pathname === "/case-package/workbook-export" && request.method === "GET") {
           const chosen = requested.searchParams.getAll("case");
-          const secrets = this.#options.recorder?.credentials;
           const workbook = await writeDefinitionWorkbook(store, workspaceId, {
             ...(chosen.length === 0 ? {} : { caseUuids: chosen }),
-            secrets: secrets ? [secrets.username, secrets.password] : [],
+            secrets: await this.#boundValues(),
           });
           response.writeHead(200, {
             "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -439,14 +451,20 @@ export class EditorServer {
         }
         if (requested.pathname === "/case-package/workbook" && request.method === "POST") {
           this.#importSession = null;
-          const reading = await readDefinitionWorkbook(await readUpload(request, 50_000_000));
+          const reading = await readDefinitionWorkbook(
+            await readUpload(request, 50_000_000),
+            (assetId, sha256) => {
+              const bytes = this.#options.assets?.read(assetId);
+              return bytes != null && createHash("sha256").update(bytes).digest("hex") === sha256;
+            },
+          );
           if (!reading.ok) {
             json(200, { workbookProblems: reading.problems });
             return;
           }
           const session = openImport(store, workspaceId, reading.graph, reading.placement);
           this.#importSession = { session, migration: reading.notes };
-          json(200, { ...reviewImport(store, workspaceId, session), migration: reading.notes });
+          json(200, { ...reviewImport(store, workspaceId, session, {}, this.#options.assets), migration: reading.notes });
           return;
         }
         if (requested.pathname === "/case-package/preview" && request.method === "POST") {
@@ -454,7 +472,7 @@ export class EditorServer {
           const { graph, migration } = await readImportPackage(request);
           const session = openImport(store, workspaceId, graph);
           this.#importSession = { session, migration };
-          json(200, { ...reviewImport(store, workspaceId, session), migration });
+          json(200, { ...reviewImport(store, workspaceId, session, {}, this.#options.assets), migration });
           return;
         }
         if (request.method === "POST" &&
@@ -466,7 +484,7 @@ export class EditorServer {
           if (requested.pathname === "/case-package/supply") {
             const { graph } = await readImportPackage(request);
             pending.session = supplyShared(pending.session, graph);
-            json(200, { ...reviewImport(store, workspaceId, pending.session), migration: pending.migration });
+            json(200, { ...reviewImport(store, workspaceId, pending.session, {}, this.#options.assets), migration: pending.migration });
             return;
           }
           const body = JSON.parse((await readUpload(request, 2_000_000)).toString("utf-8")) as {
@@ -475,12 +493,12 @@ export class EditorServer {
           };
           if (requested.pathname === "/case-package/review") {
             json(200, {
-              ...reviewImport(store, workspaceId, pending.session, body.decisions),
+              ...reviewImport(store, workspaceId, pending.session, body.decisions, this.#options.assets),
               migration: pending.migration,
             });
             return;
           }
-          const receipt = commitPackageImport(store, workspaceId, pending.session, body.decisions ?? {}, body.basis ?? "");
+          const receipt = commitPackageImport(store, workspaceId, pending.session, body.decisions ?? {}, body.basis ?? "", this.#options.assets);
           this.#publishLibrary({});
           json(200, receipt);
           return;
@@ -715,6 +733,19 @@ export class EditorServer {
           return;
         }
 
+        case "bind-credential": {
+          const project = this.#project();
+          const { referenceId, fromReferenceId, role, site, field } = command.body;
+          const source = project.credentialFor(fromReferenceId);
+          if (source === null) throw new Error("That saved value is not bound in this project.");
+          project.bindCredential(
+            { id: referenceId, role, site, field },
+            { localName: source.localName, handle: source.handle },
+          );
+          this.#publishCredentials();
+          return ok();
+        }
+
         case "rename-credential":
           this.#project().renameCredential(command.body.referenceId, command.body.localName);
           this.#publishCredentials();
@@ -737,7 +768,9 @@ export class EditorServer {
         case "revoke-credential": {
           const handle = this.#project().revokeCredential(command.body.referenceId);
           // CRED-01: revocation stops dependent work and clears what was held.
-          if (handle !== null) await this.#secrets.erase(handle).catch(() => undefined);
+          if (handle !== null && !this.#project().listCredentials().some((entry) => entry.handle === handle)) {
+            await this.#secrets.erase(handle).catch(() => undefined);
+          }
           this.#cancelRun?.abort();
           this.#publishCredentials();
           return ok();
@@ -1645,7 +1678,10 @@ export class EditorServer {
     // listed together, with where it is used, before anything opens.
     const resolved = await this.#credentialsFor(plan);
     if (resolved.missing.length > 0) {
-      this.#send(socket, { type: "credentials-missing", caseUuid, missing: resolved.missing });
+      this.#cancelRun = null;
+      this.#publishCredentials();
+      this.#send(socket, { type: "credentials-missing", caseUuid, missing: this.#withEveryUse(resolved.missing) });
+      return;
     }
 
     try {
@@ -2172,6 +2208,38 @@ export class EditorServer {
       if (value !== "") values.push(value);
     }
     return values.filter((value) => value !== "");
+  }
+
+  /** CRED-01: name every case here that fills the same value at the same destination. */
+  #withEveryUse(missing: readonly MissingBinding[]): readonly MissingBinding[] {
+    const store = this.#store();
+    const plans = store.listCases(this.#workspaceId()).flatMap((row) => {
+      const definition = store.readActive(row.uuid);
+      if (definition === null) return [];
+      const baseUrl = startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl;
+      if (baseUrl === undefined) return [];
+      try {
+        const plan = freezePlan(definition, {
+          baseUrl,
+          environmentLabel: "Local",
+          approvedOrigins: [],
+          resolveBlock: store.blockResolver(),
+        });
+        return [{ tcid: row.tcid, plan }];
+      } catch (cause) {
+        if (cause instanceof ExpansionError) return [];
+        throw cause;
+      }
+    });
+    const originOf = (url: string): string => new URL(url).origin;
+    return missing.map((entry) => ({
+      ...entry,
+      site: originOf(entry.site),
+      usedBy: plans
+        .filter(({ plan }) => plan.requiredCredentials.includes(entry.referenceId) && originOf(plan.baseUrl) === originOf(entry.site))
+        .map(({ tcid }) => tcid)
+        .sort(),
+    }));
   }
 
   #declaredReferences(plan: RunPlan): readonly CredentialReference[] {

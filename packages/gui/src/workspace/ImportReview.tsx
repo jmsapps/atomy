@@ -35,7 +35,7 @@ export interface Item {
   impact: { following: Affected[]; pinned: Affected[] } | null;
   incoming: string;
   local: string | null;
-  placement: { sheet: string; row: number; group: string; from: string | null; move: boolean } | null;
+  placement: { sheet: string; row: number | null; group: string; from: string | null; move: boolean } | null;
 }
 
 interface Affected {
@@ -49,7 +49,15 @@ export interface ImportView {
   id: string;
   basis: string;
   items: Item[];
-  suites: { id: string; isNew: boolean }[];
+  suites: {
+    revisionId: string;
+    id: string;
+    isNew: boolean;
+    changed: boolean;
+    choice: string | null;
+    members: { id: string; status: string }[];
+  }[];
+  missingImages: string[];
   problems: string[];
   ready: boolean;
   migration: string[];
@@ -158,8 +166,9 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
         else headings.current.delete(item.revisionId);
       }}>{item.id} — {item.name}</h4>
       <p>{OUTCOMES[item.outcome] ?? item.outcome}{item.root ? "" : " (dependency)"}</p>
-      {item.placement && <p>Sheet {item.placement.sheet}, row {item.placement.row}
-        {item.placement.from === null ? `. Goes into ${item.placement.group}.` : "."}</p>}
+      {item.placement && <p>{item.placement.row === null
+        ? `Group ${item.placement.group} in this package.`
+        : `Sheet ${item.placement.sheet}, row ${item.placement.row}${item.placement.from === null ? `. Goes into ${item.placement.group}.` : "."}`}</p>}
       {movable(item) && <label>
         <input type="checkbox" checked={decisions[item.revisionId]?.move ?? item.placement!.move}
           onChange={(event) => decide(item.revisionId, { move: event.target.checked })} />
@@ -233,9 +242,19 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
             : item.choice === "copy" ? "will be imported as a copy" : "the version already here stays active"}
       </li>)}
     </ul>}
-    {view.suites.length > 0 && <ul aria-label="Suites">
-      {view.suites.map((suite) => <li key={suite.id}>{suite.id} — {suite.isNew ? "will be added" : "already here, kept"}</li>)}
-    </ul>}
+    {view.suites.map((suite) => <article key={suite.revisionId} aria-label={`suite ${suite.id}`}>
+      <h4>{suite.id} — {suite.isNew ? "will be added" : suite.changed ? "differs from your suite" : "unchanged"}</h4>
+      <ul aria-label={`Members of ${suite.id}`}>
+        {suite.members.map((member) => <li key={member.id}>{member.id}: {member.status}</li>)}
+      </ul>
+      {suite.changed && <fieldset>
+        <legend>Decision for {suite.id}</legend>
+        {["keep-mine", "use-incoming"].map((choice) => <label key={choice}>
+          <input type="radio" name={`choice-${suite.revisionId}`} checked={(decisions[suite.revisionId]?.choice ?? suite.choice) === choice}
+            onChange={() => decide(suite.revisionId, { choice })} /> {CHOICES[choice]}
+        </label>)}
+      </fieldset>}
+    </article>)}
     {view.items.some((item) => item.reason?.includes("is not available")) && <label>
       Supply an earlier ZIP holding the shared version
       <input type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {
@@ -244,6 +263,17 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
         if (file) onSupply(file);
       }} />
     </label>}
+    {view.missingImages.length > 0 && <div>
+      <p>Baseline images are missing for {view.missingImages.join(", ")}.</p>
+      <label>
+        Supply the full ZIP holding the images
+        <input type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) onSupply(file);
+        }} />
+      </label>
+    </div>}
     {view.problems.length > 0 && <ul aria-label="Import problems">
       {view.problems.map((problem) => <li key={problem}>{problem}</li>)}
     </ul>}

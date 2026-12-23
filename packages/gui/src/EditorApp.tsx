@@ -43,6 +43,7 @@ import {
   removeStep,
   slugify,
   stageBlock,
+  type MissingBinding,
 } from "@atomy/core";
 import { connect, type Connection, type ConnectionState } from "./connection.js";
 import { useWorkspace, type RecordingMode } from "./workspace/useWorkspace.js";
@@ -68,6 +69,7 @@ import {
   type PendingCredentialRequest,
   type SavedValueEntry,
 } from "./workspace/SavedValuePanel.js";
+import { MissingValuesPanel } from "./workspace/MissingValuesPanel.js";
 import { DataPanel } from "./workspace/DataPanel.js";
 
 interface SessionInfo {
@@ -125,6 +127,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [recorderSteps, setRecorderSteps] = useState<readonly RecorderStep[]>([]);
   const [gapFlagged, setGapFlagged] = useState(false);
   const [pauseReason, setPauseReason] = useState<string | null>(null);
+  const [missingValues, setMissingValues] = useState<{ caseUuid: string; missing: readonly MissingBinding[] } | null>(null);
+  const requestedRun = useRef<() => void>(() => undefined);
   const [savedValues, setSavedValues] = useState<readonly SavedValueEntry[]>([]);
   const [vault, setVault] = useState<{ available: boolean; reason: string | null }>({
     available: false,
@@ -387,10 +391,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         return;
       }
       if (event.type === "credentials-missing") {
-        setError(
-          `This run needs ${event.missing.length} saved ${event.missing.length === 1 ? "value" : "values"}: ` +
-            event.missing.map((entry) => `${entry.field} at ${entry.site}`).join(", "),
-        );
+        setMissingValues({ caseUuid: event.caseUuid, missing: event.missing });
         return;
       }
       if (event.type === "browsers") {
@@ -695,6 +696,51 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   }, []);
 
   const connected = connection === "open";
+
+  function beginRun(): void {
+    setMissingValues(null);
+    setRunSteps([]);
+    setRunSummary(null);
+    setRunning(true);
+    setTab("results");
+  }
+
+  function runOpenCase(): void {
+    if (openCaseUuid === null) return;
+    requestedRun.current = runOpenCase;
+    beginRun();
+    void (async () => {
+      const params = new URLSearchParams({ token, case: openCaseUuid });
+      const path = "/case-package/run-review?";
+      try {
+        const response = await fetch(path + params);
+        const review = await response.json() as {
+          required?: boolean; revisionId: string; origin: string; error?: string;
+          credentialSteps: { field: string; reference: string }[];
+        };
+        if (!response.ok) throw new Error(review.error ?? "Run review failed.");
+        if (review.required) {
+          const mappings = review.credentialSteps.map(({ field, reference }) => field + " → " + reference);
+          if (!window.confirm(["Run imported case against " + review.origin + "?", ...mappings].join("\n"))) return;
+          params.set("revision", review.revisionId);
+          params.set("origin", review.origin);
+          const approval = await fetch(path + params, { method: "POST" });
+          if (!approval.ok) throw new Error("The revision or target changed. Review the run again.");
+        }
+        await send({ type: "run-case", caseUuid: openCaseUuid });
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setRunning(false);
+      }
+    })();
+  }
+
+  function runThrough(caseUuid: string, throughStepId: string): void {
+    requestedRun.current = () => runThrough(caseUuid, throughStepId);
+    beginRun();
+    void send({ type: "run-case", caseUuid, throughStepId }).then(() => setRunning(false));
+  }
 
   // PROJ-05: a staged block only exists because a step references it. If that step
   // is undone or deleted, the definition goes with it rather than being published.
@@ -1323,38 +1369,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     id="run-case"
                     type="button"
                     disabled={busy || running || openCaseUuid === null}
-                    onClick={() => {
-                      if (openCaseUuid === null) return;
-                      setRunSteps([]);
-                      setRunSummary(null);
-                      setRunning(true);
-                      setTab("results");
-                      void (async () => {
-                        const params = new URLSearchParams({ token, case: openCaseUuid });
-                        const path = "/case-package/run-review?";
-                        try {
-                          const response = await fetch(path + params);
-                          const review = await response.json() as {
-                            required?: boolean; revisionId: string; origin: string; error?: string;
-                            credentialSteps: { field: string; reference: string }[];
-                          };
-                          if (!response.ok) throw new Error(review.error ?? "Run review failed.");
-                          if (review.required) {
-                            const mappings = review.credentialSteps.map(({ field, reference }) => field + " → " + reference);
-                            if (!window.confirm(["Run imported case against " + review.origin + "?", ...mappings].join("\n"))) return;
-                            params.set("revision", review.revisionId);
-                            params.set("origin", review.origin);
-                            const approval = await fetch(path + params, { method: "POST" });
-                            if (!approval.ok) throw new Error("The revision or target changed. Review the run again.");
-                          }
-                          await send({ type: "run-case", caseUuid: openCaseUuid });
-                        } catch (cause) {
-                          setError(cause instanceof Error ? cause.message : String(cause));
-                        } finally {
-                          setRunning(false);
-                        }
-                      })();
-                    }}
+                    onClick={runOpenCase}
                   >
                     Run
                   </button>
@@ -2275,13 +2290,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                         if (openCaseUuid === null) return;
                         const stepId = rangePreview.throughStepId;
                         setRangePreview(null);
-                        setRunSteps([]);
-                        setRunSummary(null);
-                        setRunning(true);
-                        setTab("results");
-                        void send({ type: "run-case", caseUuid: openCaseUuid, throughStepId: stepId }).then(
-                          () => setRunning(false),
-                        );
+                        runThrough(openCaseUuid, stepId);
                       }}
                     >
                       Run this range
@@ -2348,6 +2357,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     <button type="button" className="secondary" onClick={() => setPlace("library")}>
                       Back to batch results
                     </button>
+                  )}
+                  {missingValues !== null && missingValues.caseUuid === openCaseUuid && (
+                    <MissingValuesPanel
+                      missing={missingValues.missing}
+                      entries={savedValues}
+                      available={vault.available}
+                      busy={busy}
+                      onUse={(entry, fromReferenceId) =>
+                        void send({ type: "bind-credential", referenceId: entry.referenceId, fromReferenceId,
+                          role: entry.role, site: entry.site, field: entry.field })}
+                      onCreate={(entry, localName, value) =>
+                        void send({ type: "save-credential", referenceId: entry.referenceId, role: entry.role,
+                          site: entry.site, field: entry.field, localName, value })}
+                      onRun={() => requestedRun.current()}
+                      onCancel={() => setMissingValues(null)}
+                    />
                   )}
                   {tab === "instructions" ? (
                     <InstructionsPanel workspace={workspace} />

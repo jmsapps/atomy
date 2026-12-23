@@ -1,3 +1,4 @@
+import { followsLatest } from "./blocks.js";
 import type { BlockBinding, BlockDefinition } from "./blocks.js";
 import type { Step } from "./case-draft.js";
 import type { DatasetDefinition } from "./datasets.js";
@@ -169,8 +170,11 @@ function checkDependencies(
     return found?.kind === kind && found.uuid === uuid;
   };
   for (const definition of carried.values()) {
-    for (const { uuid, revisionId, id } of blockReferences(definition)) {
-      if (!present("block", uuid, revisionId)) {
+    for (const reference of blockReferences(definition)) {
+      const { uuid, revisionId, id } = reference;
+      const resolved = followsLatest(reference) &&
+        [...carried.values()].some((entry) => entry.kind === "block" && entry.uuid === uuid);
+      if (!resolved && !present("block", uuid, revisionId)) {
         problems.push(`${definition.id} needs block ${id ?? uuid} revision ${revisionId}, which is missing`);
       }
     }

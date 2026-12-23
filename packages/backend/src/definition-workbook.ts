@@ -289,7 +289,7 @@ export interface WorkbookIssue {
 
 export interface Placement {
   readonly sheet: string;
-  readonly row: number;
+  readonly row: number | null;
   readonly group: string;
 }
 

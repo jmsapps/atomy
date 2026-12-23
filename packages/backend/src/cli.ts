@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { AssetVault } from "./asset-vault.js";
 import { parseTargetUrl } from "@atomy/core";
 import { EditorServer } from "./editor-server.js";
 import { resolveGuiRoot } from "./gui-root.js";
@@ -132,6 +133,7 @@ async function main(): Promise<void> {
     recorder,
     store,
     browsers,
+    assets: new AssetVault(`${options.workspace}.files`),
     workspaceId: workspace.id,
     port: options.port,
     ...(options.reports === undefined ? {} : { reportsRoot: options.reports }),

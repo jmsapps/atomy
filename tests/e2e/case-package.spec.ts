@@ -2,6 +2,9 @@ import { expect, test } from "@playwright/test";
 import { startEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { writeCasePackage } from "../../packages/backend/src/case-package.js";
 import {
   commitPackageImport, graphFor, openImport, readGraphPackage, reviewImport, WorkspaceStore, writeGraphPackage,
@@ -186,8 +189,8 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
     };
     const pack = async (from: WorkspaceStore, project: string) => {
       const graph = graphFor(from.libraryRoots(project), from.graphSources());
-      return writeGraphPackage(graph, { readAsset: () => null }, [],
-        from.exportHistory(graph.entities.map((entity) => entity.revisionId)));
+      return writeGraphPackage(graph, { readAsset: () => null },
+        { history: from.exportHistory(graph.entities.map((entity) => entity.revisionId)) });
     };
 
     const values = create("TC-01", [total, check("menu", "Menu")]);
@@ -267,4 +270,117 @@ test("offers no selective combination without the shared version (ST-16.2)", asy
     await expect(page.getByRole("radio", { name: "Use incoming" })).toBeVisible();
     await expect(page.getByRole("radio", { name: "Combine changes" })).toHaveCount(0);
   } finally { await editor.stop(); }
+});
+
+test("asks once for what ten uses of Login need and keeps private data out of both formats (ST-18.3, MVP-30)", async ({ page }) => {
+  const source = await startEditor({ prefillUrl: VITE_URL + "/login" });
+  const target = await startEditor({ prefillUrl: VITE_URL + "/login" });
+  try {
+    const email = "cred_" + "a".repeat(32);
+    const password = "cred_" + "b".repeat(32);
+    const credentials = [
+      { id: email, role: "username" as const, site: VITE_URL, field: "Email" },
+      { id: password, role: "password" as const, site: VITE_URL, field: "Password" },
+    ];
+    const blockUuid = source.store.createBlock(source.workspaceId, "BLK-LOGIN", "Sign in");
+    const block = source.store.saveBlock(blockUuid, {
+      schemaVersion: 1, kind: "block", uuid: blockUuid, id: "BLK-LOGIN", name: "Sign in", revisionId: randomUUID(),
+      inputs: [{ name: "email", type: "credential", required: true }, { name: "password", type: "credential", required: true }],
+      steps: [
+        { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+        { id: "user", kind: "action", enabled: true, action: "fill", target: { label: "Email" }, value: "{input: email}" },
+        { id: "secret", kind: "action", enabled: true, action: "fill", target: { label: "Password" }, value: "{input: password}" },
+        { id: "submit", kind: "action", enabled: true, action: "click", target: { role: "button", name: "Sign in" } },
+      ],
+    });
+    const uuids = Array.from({ length: 10 }, (_, index) => {
+      const tcid = `LOGIN-${String(index + 1).padStart(2, "0")}`;
+      const uuid = source.store.createCase(source.workspaceId, tcid, tcid);
+      const shared = login(uuid);
+      source.store.saveSnapshot(uuid, {
+        ...shared, id: tcid, name: tcid, credentials,
+        sections: [{ id: "main", name: "Main", steps: [
+          { id: "sign-in", kind: "block", enabled: true, occurrenceId: "sign-in",
+            blockRef: { uuid: blockUuid, revisionId: block.revisionId, id: "BLK-LOGIN", follow: "latest" },
+            bindings: { email: `{credential: ${email}}`, password: `{credential: ${password}}` } },
+          ...shared.sections[0]!.steps.filter((step) => step.id === "dashboard" || step.id === "evidence"),
+        ] }],
+      });
+      return uuid;
+    });
+    const bindings = target.store.project(target.workspaceId);
+    for (const [index, name] of ["Email", "Password"].entries()) {
+      const handle = `unrelated-${index}`;
+      await target.secrets.write(handle, "unrelated-private-value");
+      bindings.bindCredential({ ...credentials[index]!, id: "cred_" + String(index).repeat(32) },
+        { localName: name, handle });
+    }
+    await target.secrets.write("local-email", PRACTICE_ACCOUNT.email);
+    bindings.bindCredential({ ...credentials[0]!, id: "cred_" + "c".repeat(32) },
+      { localName: "My admin email", handle: "local-email" });
+
+    const graph = graphFor(source.store.libraryRoots(source.workspaceId), source.store.graphSources());
+    await page.goto(target.url);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByLabel("Import case ZIP").setInputFiles({
+      name: "ten.zip", mimeType: "application/zip",
+      buffer: await writeGraphPackage(graph, { readAsset: () => null }),
+    });
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await page.getByRole("button", { name: "Open LOGIN-01" }).click();
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Saved values this run needs" });
+    await expect(panel.getByRole("group")).toHaveCount(2);
+    const everyUse = uuids.map((_, index) => `LOGIN-${String(index + 1).padStart(2, "0")}`).join(", ");
+    for (const field of ["Email", "Password"]) {
+      await expect(panel.getByRole("group", { name: field })).toContainText(`at ${VITE_URL}. Used by ${everyUse}.`);
+    }
+    await expect(panel.getByRole("button", { name: "Continue run" })).toBeDisabled();
+    expect(target.store.latestRun(uuids[0]!)).toBeNull();
+
+    const user = panel.getByRole("group", { name: "Email" });
+    await user.getByLabel("Existing value").selectOption({ label: `My admin email (username, ${VITE_URL})` });
+    await user.getByRole("button", { name: "Use for Email" }).click();
+    const secret = panel.getByRole("group", { name: "Password" });
+    await secret.getByLabel("New local name").fill("My admin password");
+    await secret.getByLabel("New value").fill(PRACTICE_ACCOUNT.password);
+    await secret.getByRole("button", { name: "Save for Password" }).click();
+    await panel.getByRole("button", { name: "Continue run" }).click();
+    await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 45_000 });
+    const first = target.store.latestRun(uuids[0]!)!;
+    for (const stepId of ["dashboard", "evidence"]) {
+      expect(target.store.readRun(first.runId)!.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
+    }
+
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect.poll(() => target.store.latestRun(uuids[0]!)!.runId).not.toBe(first.runId);
+    await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 45_000 });
+    await expect(panel).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    const download = async (button: string): Promise<Buffer> => {
+      const waiting = page.waitForEvent("download");
+      await page.getByRole("button", { name: button }).click();
+      return readFileSync((await (await waiting).path())!);
+    };
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load((await download("Export project workbook")) as unknown as ArrayBuffer);
+    await page.getByRole("button", { name: "Review case export" }).click();
+    const archive = await JSZip.loadAsync(await download("Download reviewed ZIP"));
+    const exported = [
+      JSON.stringify(workbook.worksheets.map((sheet) => sheet.getSheetValues())),
+      ...(await Promise.all(Object.values(archive.files).map((file) => file.async("string")))),
+    ].join("\n");
+    expect(exported).toContain(email);
+    for (const secretText of [PRACTICE_ACCOUNT.email, PRACTICE_ACCOUNT.password, "My admin", "unrelated", "local-email"]) {
+      expect(exported).not.toContain(secretText);
+    }
+  } finally {
+    await source.stop();
+    await target.stop();
+  }
 });

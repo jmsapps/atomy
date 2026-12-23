@@ -1,10 +1,10 @@
 import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
 /** OPS-03: the three version lines, each moving on its own. */
-export const PACKAGE_FORMAT = 2;
+export const PACKAGE_FORMAT = 3;
 export const APP_VERSION = "0.1.0";
 
-export const SUPPORTED_PACKAGE_FORMATS: readonly number[] = [1, PACKAGE_FORMAT];
+export const SUPPORTED_PACKAGE_FORMATS: readonly number[] = [1, 2, PACKAGE_FORMAT];
 
 export type VersionVerdict = "current" | "migratable" | "unsupported";
 

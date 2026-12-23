@@ -11,10 +11,21 @@ import {
   runSuite,
   WorkspaceStore,
   writeGraphPackage,
+  commitPackageImport,
+  openImport,
+  readDefinitionWorkbook,
+  reviewImport,
+  runCase,
+  writeDefinitionWorkbook,
+  type ImportSession,
+  type PackageDecisions,
   type AssetSource,
 } from "@atomy/backend";
 import {
+  defaultCheckpoint,
+  freezePlan,
   planSuite,
+  selectedRows,
   type BlockDefinition,
   type CaseDefinition,
   type DatasetDefinition,
@@ -362,3 +373,153 @@ test("a workspace reopened after each failure shows the original or the whole im
   importGraph(reviewer, reviewerWorkspace, pkg, { accept });
   expect(reopened()).toEqual({ cases: 1, blocks: 1, suites: 1 });
 });
+
+type Format = "workbook" | "zip";
+
+async function send(from: WorkspaceStore, workspaceId: string, format: Format): Promise<Buffer> {
+  if (format === "workbook") return writeDefinitionWorkbook(from, workspaceId);
+  const graph = graphFor(from.libraryRoots(workspaceId), from.graphSources());
+  return writeGraphPackage(graph, noAssets, {
+    history: from.exportHistory(graph.entities.map((entity) => entity.revisionId)),
+  });
+}
+
+async function receive(to: WorkspaceStore, workspaceId: string, format: Format, bytes: Buffer) {
+  if (format === "zip") return openImport(to, workspaceId, await readGraphPackage(bytes));
+  const reading = await readDefinitionWorkbook(bytes);
+  if (!reading.ok) throw new Error(reading.problems.map((problem) => problem.reason).join("; "));
+  return openImport(to, workspaceId, reading.graph, reading.placement);
+}
+
+function commit(to: WorkspaceStore, workspaceId: string, session: ImportSession, decisions: PackageDecisions = {}) {
+  const view = reviewImport(to, workspaceId, session, decisions);
+  return commitPackageImport(to, workspaceId, session, decisions, view.basis);
+}
+
+const heading = (id: string, name: string) => ({
+  id, kind: "assert" as const, enabled: true, property: "visibility" as const, operator: "visible" as const,
+  target: { role: "heading", name },
+});
+
+function editSteps(store: WorkspaceStore, uuid: string, edit: (steps: Steps) => Steps, extra: Partial<CaseDefinition> = {}): string {
+  const current = store.readActive(uuid)!;
+  return store.saveSnapshot(uuid, {
+    ...current, ...extra, revisionId: randomUUID(),
+    sections: [{ ...current.sections[0]!, steps: edit(current.sections[0]!.steps) }],
+  }).revisionId;
+}
+
+type Steps = CaseDefinition["sections"][number]["steps"];
+
+for (const [out, back] of [["workbook", "zip"], ["zip", "workbook"]] as const) {
+  test(`${out} out and ${back} back reach the same decisions and combined graph (ST-18.2, MVP-20)`, async () => {
+    const blockUuid = author.createBlock(authorWorkspace, "BLK-LOGIN", "Sign in");
+    const block = author.saveBlock(blockUuid, { ...loginBlock(blockUuid), revisionId: randomUUID() });
+    const datasetUuid = author.createDataset(authorWorkspace, "DATA-CUSTOMERS", "Practice customers");
+    const dataset = author.saveDataset(datasetUuid, { ...customers(datasetUuid), revisionId: randomUUID() });
+    const create = (tcid: string): string => {
+      const uuid = author.createCase(authorWorkspace, tcid, tcid);
+      const seeded = searchCase(uuid, {
+        block: { uuid: blockUuid, revisionId: block.revisionId },
+        dataset: { uuid: datasetUuid, revisionId: dataset.revisionId },
+      });
+      author.saveSnapshot(uuid, {
+        ...seeded, id: tcid, name: tcid,
+        dataset: { ...seeded.dataset!, rows: ["ada"] },
+        sections: [{ ...seeded.sections[0]!, steps: seeded.sections[0]!.steps.map((step) =>
+          step.blockRef === undefined ? step : { ...step, blockRef: { ...step.blockRef, follow: "latest" as const } }) }],
+      });
+      return uuid;
+    };
+    const first = create("CUST-001");
+    const second = create("CUST-002");
+    commit(reviewer, reviewerWorkspace,
+      await receive(reviewer, reviewerWorkspace, out, await send(author, authorWorkspace, out)));
+    const older = await send(reviewer, reviewerWorkspace, back);
+
+    const mine = editSteps(author, first, (steps) => [
+      ...steps, { id: "shot", kind: "screenshot", enabled: true, caption: "Filtered list",
+        checkpoint: {
+          ...defaultCheckpoint("shot", "Filtered list"),
+          viewport: { width: 1280, height: 720 },
+          recordedScroll: { x: 0, y: 0 },
+          landmarks: [{ target: { role: "heading", name: "Customers" }, bounds: { x: 40, y: 220, width: 220, height: 40 },
+            visibility: "full", containers: [], fixed: false, required: true, removed: false }],
+        } },
+    ]);
+    const theirs = editSteps(reviewer, first, (steps) => [...steps, heading("check", "Customers")]);
+    const theirBlock = reviewer.saveBlock(blockUuid, {
+      ...reviewer.readActiveBlock(blockUuid)!, name: "Sign in and land", revisionId: randomUUID(),
+    });
+    const theirDataset = reviewer.saveDataset(datasetUuid, {
+      ...reviewer.readDatasetRevision(dataset.revisionId)!, name: "Customers, renamed", revisionId: randomUUID(),
+    });
+    const current = reviewer.readActive(second)!;
+    const theirSecond = editSteps(reviewer, second, (steps) => steps, {
+      dataset: { ...current.dataset!, revisionId: theirDataset.revisionId },
+    });
+    const returned = await send(reviewer, reviewerWorkspace, back);
+
+    const session = await receive(author, authorWorkspace, back, returned);
+    const open = reviewImport(author, authorWorkspace, session);
+    expect(Object.fromEntries(open.items.filter((item) => item.outcome !== "unchanged")
+      .map((item) => [`${item.id} ${item.revisionId}`, item.outcome]))).toEqual({
+      [`CUST-001 ${theirs}`]: "both-edited",
+      [`CUST-002 ${theirSecond}`]: "update",
+      [`BLK-LOGIN ${theirBlock.revisionId}`]: "update",
+      [`DATA-CUSTOMERS ${theirDataset.revisionId}`]: "update",
+    });
+
+    const untouched = () => JSON.stringify(author.importBasis(authorWorkspace));
+    const before = untouched();
+    const decisions: PackageDecisions = {
+      [theirs]: { choice: "combine" },
+      [theirBlock.revisionId]: { choice: "use-incoming" },
+      [theirDataset.revisionId]: { choice: "use-incoming" },
+    };
+    reviewImport(author, authorWorkspace, session, decisions);
+    expect(untouched()).toBe(before);
+
+    const stale = reviewImport(author, authorWorkspace, session, decisions);
+    author.saveDraft(second, "{}", author.readActive(second)!.revisionId);
+    expect(() => commitPackageImport(author, authorWorkspace, session, decisions, stale.basis)).toThrow("changed");
+    expect(author.readActive(first)!.revisionId).toBe(mine);
+
+    const pending = reviewImport(author, authorWorkspace, session, decisions);
+    const order = pending.items.find((item) => item.revisionId === theirs)!.combination!.changes
+      .find((change) => change.type === "order")!;
+    const checkFirst = [...order.options!.map((option) => option.id)]
+      .sort((left, right) => Number(right.includes("check")) - Number(left.includes("check")));
+    decisions[theirs] = { choice: "combine", combine: { [order.key]: { order: checkFirst } } };
+    commit(author, authorWorkspace, session, decisions);
+
+    const combined = author.readActive(first)!;
+    expect(combined.sections[0]!.steps.slice(-2).map((step) => step.id)).toEqual(["check", "shot"]);
+    expect(author.lineage(combined.revisionId)!.parentRevisionIds).toEqual([mine, theirs]);
+    expect(author.readActive(second)!.revisionId).toBe(theirSecond);
+    expect(author.readActiveBlock(blockUuid)!.revisionId).toBe(theirBlock.revisionId);
+    expect(author.readDatasetRevision(theirDataset.revisionId)!.name).toBe("Customers, renamed");
+    expect(author.readDatasetRevision(dataset.revisionId)!.name).toBe("Practice customers");
+
+    for (const repeated of [returned, older]) {
+      const again = await receive(author, authorWorkspace, back, repeated);
+      expect(commit(author, authorWorkspace, again).landed).toEqual([]);
+    }
+
+    const [row] = selectedRows(combined.dataset, author.datasetFor(combined));
+    const record = await runCase(
+      freezePlan(combined, {
+        baseUrl: VITE_URL, environmentLabel: "Practice", resolveBlock: author.blockResolver(), row: row!,
+      }),
+      {
+        credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password },
+        headless: true,
+        artifactsRoot: join(root, "artifacts"),
+      },
+    );
+    expect(record.outcome, JSON.stringify(record)).toBe("passed");
+    for (const stepId of ["check", "shot"]) {
+      expect(record.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
+    }
+  });
+}

@@ -13,6 +13,9 @@ import {
   stageMigration,
   compareIncoming,
   openImport,
+  readDefinitionWorkbook,
+  writeDefinitionWorkbook,
+  supplyShared,
   reviewImport,
   graphFor,
   payloadPath,
@@ -412,7 +415,7 @@ describe("the package itself (PKG-03, AT-11)", () => {
       requirements: { credentials: string[]; assets: { assetId: string; sha256: string }[] };
     };
 
-    expect(manifest.formatVersion).toBe(2);
+    expect(manifest.formatVersion).toBe(3);
     expect(manifest.files).toHaveLength(5);
     expect(manifest.files.every((file) => file.sha256.length === 64 && file.bytes > 0)).toBe(true);
     expect(manifest.requirements.credentials).toEqual(["qa.username"]);
@@ -442,7 +445,7 @@ describe("the package itself (PKG-03, AT-11)", () => {
   it("refuses to export content that carries a session value (PKG-04)", async () => {
     const seeded = seed();
     const graph = graphFor([{ kind: "case", revisionId: seeded.caseRevision }], store.graphSources());
-    await expect(writeGraphPackage(graph, assets, ["Ada Fairweather"])).rejects.toThrow(
+    await expect(writeGraphPackage(graph, assets, { echoes: ["Ada Fairweather"] })).rejects.toThrow(
       /Review and remove private content/,
     );
   });
@@ -1051,7 +1054,7 @@ describe("reviewing and committing an import (ST-16.1, ST-16.3, TEAM-02..04)", (
   async function send(from: WorkspaceStore, workspaceId: string, revisionIds: readonly string[]) {
     const graph = graphFor(revisionIds.map((revisionId) => ({ kind: "case" as const, revisionId })), from.graphSources());
     const history = from.exportHistory(graph.entities.map((entity) => entity.revisionId));
-    return readGraphPackage(await writeGraphPackage(graph, assets, [], history));
+    return readGraphPackage(await writeGraphPackage(graph, assets, { history }));
   }
 
   function save(store: WorkspaceStore, uuid: string, steps: CaseDefinition["sections"][number]["steps"]): string {
@@ -1192,5 +1195,117 @@ describe("reviewing and committing an import (ST-16.1, ST-16.3, TEAM-02..04)", (
     commitPackageImport(alice, aliceWorkspace, session, local, reviewImport(alice, aliceWorkspace, session, local).basis);
     expect(alice.getCase(blockUuid)!.activeRevisionId).toBe(v1);
     expect(alice.readBlockRevision(v2)).toBeNull();
+  });
+});
+
+describe("format 3 exchange between two projects (ST-18.1, MVP-17)", () => {
+  let recipient: WorkspaceStore;
+  let recipientWorkspace: string;
+  let vault: AssetVault;
+
+  beforeEach(() => {
+    recipient = new WorkspaceStore(":memory:");
+    recipientWorkspace = recipient.createWorkspace("Recipient").id;
+    vault = new AssetVault(join(root, "format-3"));
+  });
+
+  afterEach(() => recipient.close());
+
+  async function exported(kind: "case" | "suite" = "suite", seeded = seed()) {
+    const revisionId = kind === "case" ? seeded.caseRevision : seeded.suiteRevision;
+    const graph = graphFor([{ kind, revisionId }], store.graphSources());
+    return writeGraphPackage(graph, assets, {
+      history: store.exportHistory(graph.entities.map((entity) => entity.revisionId)),
+      groups: new Map([[seeded.caseRevision, "Accounts"]]),
+    });
+  }
+
+  function commit(pkg: Awaited<ReturnType<typeof readGraphPackage>>, decisions = {}) {
+    const session = openImport(recipient, recipientWorkspace, pkg);
+    const view = reviewImport(recipient, recipientWorkspace, session, decisions, vault);
+    return commitPackageImport(recipient, recipientWorkspace, session, decisions, view.basis, vault);
+  }
+
+  it("carries the group, pins, dataset, suite, resolutions and image", async () => {
+    const seeded = seed();
+    const bytes = await exported("suite", seeded);
+    const manifest = JSON.parse(await (await JSZip.loadAsync(bytes)).file("manifest.json")!.async("string"));
+    expect(manifest.resolutions.map((entry: { occurrence: string }) => entry.occurrence)).toEqual([
+      "login-1",
+      "login-1/credentials",
+    ]);
+
+    commit(await readGraphPackage(bytes));
+
+    expect(recipient.readRevision(seeded.caseRevision)).toEqual(store.readRevision(seeded.caseRevision));
+    expect(recipient.readBlockRevision(seeded.blockRevision)).toEqual(store.readBlockRevision(seeded.blockRevision));
+    expect(recipient.readDatasetRevision(seeded.datasetRevision)).not.toBeNull();
+    expect(recipient.readSuiteRevision(seeded.suiteRevision)).toEqual(store.readSuiteRevision(seeded.suiteRevision));
+    expect(recipient.collectionCases(recipientWorkspace).map((entry) => entry.groupName)).toEqual(["Accounts"]);
+    expect(vault.read("shot-1")).toEqual(IMAGE);
+  });
+
+  it("asks before replacing a suite that differs here", async () => {
+    const seeded = seed();
+    commit(await readGraphPackage(await exported("suite", seeded)));
+    const sent = store.readSuiteRevision(seeded.suiteRevision)!;
+    const renamed = { ...sent, revisionId: randomUUID(), name: "Their smoke run" };
+    store.importEntityRevision(workspace, "suite", renamed, false);
+    const pkg = await readGraphPackage(await exported("suite", { ...seeded, suiteRevision: renamed.revisionId }));
+
+    const session = openImport(recipient, recipientWorkspace, pkg);
+    const open = reviewImport(recipient, recipientWorkspace, session, {}, vault);
+    expect(open.ready).toBe(false);
+    expect(open.suites[0]).toMatchObject({ changed: true, choice: null });
+    expect(open.suites[0]!.members.map((member) => member.status)).toEqual(["matches your saved case"]);
+
+    commit(pkg, { [renamed.revisionId]: { choice: "keep-mine" } });
+    expect(recipient.readSuiteRevision(seeded.suiteRevision)).not.toBeNull();
+    expect(recipient.readSuiteRevision(renamed.revisionId)).toBeNull();
+    commit(pkg, { [renamed.revisionId]: { choice: "use-incoming" } });
+    expect(recipient.readSuiteRevision(renamed.revisionId)?.name).toBe("Their smoke run");
+  });
+
+  it.each(["assets/shot-1.png", "datasets/"])("rejects a package without %s", async (missing) => {
+    const archive = await JSZip.loadAsync(await exported("case"));
+    const manifest = JSON.parse(await archive.file("manifest.json")!.async("string")) as { files: { path: string }[] };
+    for (const file of manifest.files.filter((entry) => entry.path.startsWith(missing))) archive.remove(file.path);
+    manifest.files = manifest.files.filter((entry) => !entry.path.startsWith(missing));
+    archive.file("manifest.json", JSON.stringify(manifest));
+
+    await expect(readGraphPackage(await archive.generateAsync({ type: "nodebuffer" }))).rejects.toThrow(
+      /incomplete|missing the approved image/,
+    );
+  });
+
+  it("rejects a destination carrying credentials and keeps a reviewed absolute one", async () => {
+    const uuid = store.createCase(workspace, "NAV-001", "Destination");
+    const save = (value: string) => store.saveSnapshot(uuid, {
+      schemaVersion: 1, kind: "case", uuid, id: "NAV-001", name: "Destination", revisionId: randomUUID(),
+      sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value, enabled: true }] }],
+    });
+    const send = (revisionId: string) =>
+      writeGraphPackage(graphFor([{ kind: "case", revisionId }], store.graphSources()), assets);
+
+    await expect(send(save("https://user:secret@example.test/login").revisionId)).rejects.toThrow(/credentials/);
+    await expect(send(save("javascript:alert(1)").revisionId)).rejects.toThrow(/destination/);
+    const kept = await readGraphPackage(await send(save("https://example.test/login").revisionId));
+    expect(kept.entities[0]!.definition).toEqual(store.readActive(uuid));
+  });
+
+  it("takes a baseline from a ZIP supplied to a workbook review", async () => {
+    const seeded = seed();
+    const reading = await readDefinitionWorkbook(
+      await writeDefinitionWorkbook(store, workspace, { caseUuids: [store.readRevision(seeded.caseRevision)!.uuid] }),
+    );
+    if (!reading.ok) throw new Error(reading.problems.map((problem) => problem.reason).join("; "));
+    const session = openImport(recipient, recipientWorkspace, reading.graph, reading.placement);
+    expect(reviewImport(recipient, recipientWorkspace, session, {}, vault).missingImages).toEqual(["CUST-001"]);
+
+    const supplied = supplyShared(session, await readGraphPackage(await exported("case", seeded)));
+    const view = reviewImport(recipient, recipientWorkspace, supplied, {}, vault);
+    expect(view.missingImages).toEqual([]);
+    commitPackageImport(recipient, recipientWorkspace, supplied, {}, view.basis, vault);
+    expect(vault.read("shot-1")).toEqual(IMAGE);
   });
 });

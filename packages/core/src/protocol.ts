@@ -65,6 +65,16 @@ export interface SaveCredentialCommand {
   readonly value: string;
 }
 
+/** CRED-01: map a portable reference to a value this project already holds. */
+export interface BindCredentialCommand {
+  readonly type: "bind-credential";
+  readonly referenceId: string;
+  readonly fromReferenceId: string;
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly field: string;
+}
+
 export interface RenameCredentialCommand {
   readonly type: "rename-credential";
   readonly referenceId: string;
@@ -376,6 +386,7 @@ export type CommandBody =
   | SetProjectUrlCommand
   | ListCredentialsCommand
   | SaveCredentialCommand
+  | BindCredentialCommand
   | RenameCredentialCommand
   | RevealCredentialCommand
   | RevokeCredentialCommand
@@ -1280,6 +1291,24 @@ export function parseCommand(raw: unknown): Command | null {
         field: record["field"] as string,
         localName: record["localName"] as string,
         value: record["value"] as string,
+      },
+    };
+  }
+
+  if (type === "bind-credential") {
+    if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
+    for (const field of ["referenceId", "fromReferenceId", "site", "field"]) {
+      if (typeof record[field] !== "string") return null;
+    }
+    return {
+      id,
+      body: {
+        type: "bind-credential",
+        referenceId: record["referenceId"] as string,
+        fromReferenceId: record["fromReferenceId"] as string,
+        role: record["role"] as CredentialRole,
+        site: record["site"] as string,
+        field: record["field"] as string,
       },
     };
   }

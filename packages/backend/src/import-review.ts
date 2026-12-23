@@ -16,9 +16,11 @@ import {
   type IncomingChoice,
   type IncomingItem,
   type IncomingOutcome,
+  type SuiteDefinition,
   type VersionedDefinition,
 } from "@atomy/core";
 import { toCaseYaml } from "./definition-io.js";
+import type { AssetVault } from "./asset-vault.js";
 import { UNGROUPED, type Placement } from "./definition-workbook.js";
 import { applyRemap } from "./graph-import.js";
 import type { GraphPackage } from "./graph-package.js";
@@ -45,7 +47,7 @@ export interface ImportSession {
 
 export interface ImportPlacement {
   readonly sheet: string;
-  readonly row: number;
+  readonly row: number | null;
   readonly group: string;
   readonly from: string | null;
   readonly move: boolean;
@@ -74,11 +76,21 @@ export interface ImportItemView {
   readonly placement: ImportPlacement | null;
 }
 
+export interface ImportSuiteView {
+  readonly revisionId: string;
+  readonly id: string;
+  readonly isNew: boolean;
+  readonly changed: boolean;
+  readonly choice: IncomingChoice | null;
+  readonly members: readonly { readonly id: string; readonly status: string }[];
+}
+
 export interface ImportView {
   readonly id: string;
   readonly basis: string;
   readonly items: readonly ImportItemView[];
-  readonly suites: readonly { id: string; isNew: boolean }[];
+  readonly suites: readonly ImportSuiteView[];
+  readonly missingImages: readonly string[];
   readonly problems: readonly string[];
   readonly ready: boolean;
 }
@@ -130,24 +142,68 @@ export function openImport(
   graph: GraphPackage,
   placement?: ReadonlyMap<string, Placement>,
 ): ImportSession {
-  const session = { id: randomUUID(), graph, supplied: [], ...(placement === undefined ? {} : { placement }) };
+  const placed = placement ?? groupPlacement(graph);
+  const session = { id: randomUUID(), graph, supplied: [], ...(placed === undefined ? {} : { placement: placed }) };
   const comparison = compareIncoming(store, workspaceId, bundleOf(session));
   if (!comparison.ok) throw new Error(comparison.problems.join("; "));
   return session;
 }
 
 export function supplyShared(session: ImportSession, earlier: GraphPackage): ImportSession {
-  return { ...session, supplied: [...session.supplied, ...versioned(earlier)] };
+  return {
+    ...session,
+    graph: { ...session.graph, assets: [...session.graph.assets, ...earlier.assets] },
+    supplied: [...session.supplied, ...versioned(earlier)],
+  };
+}
+
+function groupPlacement(graph: GraphPackage): ReadonlyMap<string, Placement> | undefined {
+  if (graph.groups === undefined) return undefined;
+  return new Map([...graph.groups].map(([revisionId, group]) => [revisionId, { sheet: group, row: null, group }]));
 }
 
 function versioned(graph: GraphPackage): VersionedDefinition[] {
   return graph.entities.flatMap(({ definition }) => (definition.kind === "suite" ? [] : [definition]));
 }
 
-function suitesOf(store: WorkspaceStore, graph: GraphPackage) {
-  return graph.entities.flatMap(({ definition }) =>
-    definition.kind === "suite" ? [{ definition, isNew: store.getCase(definition.uuid) === null }] : [],
-  );
+function suitesOf(
+  store: WorkspaceStore,
+  graph: GraphPackage,
+  decisions: PackageDecisions,
+): readonly (ImportSuiteView & { readonly definition: SuiteDefinition })[] {
+  const carried = new Set(graph.entities.map(({ definition }) => definition.revisionId));
+  return graph.entities.flatMap(({ definition }) => {
+    if (definition.kind !== "suite") return [];
+    const mine = store.getCase(definition.uuid);
+    const active = mine?.activeRevisionId == null ? null : store.readSuiteRevision(mine.activeRevisionId);
+    const changed = mine !== null && (active === null || suiteContent(active) !== suiteContent(definition));
+    const wanted = decisions[definition.revisionId]?.choice;
+    return [{
+      definition,
+      revisionId: definition.revisionId,
+      id: definition.id,
+      isNew: mine === null,
+      changed,
+      choice: mine === null
+        ? "add"
+        : !changed
+          ? "skip"
+          : wanted === "keep-mine" || wanted === "use-incoming" ? wanted : null,
+      members: definition.entries.map((entry) => ({
+        id: entry.id ?? entry.caseUuid,
+        status: store.getCase(entry.caseUuid)?.activeRevisionId === entry.revisionId
+          ? "matches your saved case"
+          : store.readRevision(entry.revisionId) !== null
+            ? "an earlier version of your case"
+            : carried.has(entry.revisionId) ? "comes with this package" : "not available",
+      })),
+    }];
+  });
+}
+
+function suiteContent(suite: SuiteDefinition): string {
+  const { revisionId: _revision, ...content } = suite;
+  return toCaseYaml({ ...content, revisionId: "" });
 }
 
 function bundleOf(session: ImportSession) {
@@ -326,6 +382,7 @@ export function reviewImport(
   workspaceId: string,
   session: ImportSession,
   decisions: PackageDecisions = {},
+  vault?: AssetVault,
 ): ImportView {
   const planned = plan(store, workspaceId, session, decisions);
   const taken = planned.flatMap((entry) =>
@@ -334,14 +391,56 @@ export function reviewImport(
       : [],
   );
   const problems = [...blockedDependencies(store, planned), ...taken];
+  const suites = suitesOf(store, session.graph, decisions);
   return {
     id: session.id,
     basis: basisOf(store, workspaceId),
     items: planned.map((entry) => entry.view),
-    suites: suitesOf(store, session.graph).map(({ definition, isNew }) => ({ id: definition.id, isNew })),
+    suites: suites.map(({ definition: _definition, ...view }) => view),
+    missingImages: missingImages(session, vault),
     problems,
-    ready: problems.length === 0 && planned.every((entry) => entry.view.needs.length === 0),
+    ready:
+      problems.length === 0 &&
+      planned.every((entry) => entry.view.needs.length === 0) &&
+      suites.every((suite) => suite.choice !== null),
   };
+}
+
+function baselinesOf(session: ImportSession) {
+  return versioned(session.graph).flatMap((definition) =>
+    stepsIn(definition).flatMap((step) => {
+      const baseline = step.checkpoint?.baseline;
+      return baseline === undefined ? [] : [{ id: definition.id, ...baseline }];
+    }),
+  );
+}
+
+function suppliedImages(session: ImportSession): ReadonlyMap<string, Buffer> {
+  return new Map(session.graph.assets.map((asset) => [asset.assetId, asset.bytes]));
+}
+
+const digest = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+function missingImages(session: ImportSession, vault: AssetVault | undefined): readonly string[] {
+  const supplied = suppliedImages(session);
+  return [...new Set(baselinesOf(session).flatMap((baseline) => {
+    const bytes = supplied.get(baseline.assetId) ?? vault?.read(baseline.assetId) ?? null;
+    return bytes !== null && digest(bytes) === baseline.sha256 ? [] : [baseline.id];
+  }))];
+}
+
+function stageImages(session: ImportSession, vault: AssetVault): void {
+  vault.discardStaged();
+  const supplied = suppliedImages(session);
+  for (const baseline of baselinesOf(session)) {
+    const bytes = supplied.get(baseline.assetId);
+    if (bytes === undefined) continue;
+    const existing = vault.read(baseline.assetId);
+    if (existing !== null && digest(existing) !== baseline.sha256) {
+      throw new Error(`The image ${baseline.assetId} already holds different content here.`);
+    }
+    vault.stage(baseline.assetId, bytes, baseline.sha256);
+  }
 }
 
 function sheetOrder(session: ImportSession, placement: Placement): number {
@@ -364,6 +463,25 @@ function dependenciesFirst(store: WorkspaceStore, planned: readonly Planned[]): 
 }
 
 export function commitPackageImport(
+  store: WorkspaceStore,
+  workspaceId: string,
+  session: ImportSession,
+  decisions: PackageDecisions,
+  basis: string,
+  vault?: AssetVault,
+): PackageImportReceipt {
+  if (vault !== undefined) stageImages(session, vault);
+  try {
+    const receipt = writeImport(store, workspaceId, session, decisions, basis);
+    vault?.commitStaged();
+    return receipt;
+  } catch (cause) {
+    vault?.discardStaged();
+    throw cause;
+  }
+}
+
+function writeImport(
   store: WorkspaceStore,
   workspaceId: string,
   session: ImportSession,
@@ -396,6 +514,15 @@ export function commitPackageImport(
     };
     for (const entry of planned) {
       if (WRITES.includes(entry.view.choice)) require(entry.combined ?? entry.incoming);
+    }
+    for (const suite of suitesOf(store, session.graph, decisions)) {
+      if (suite.choice !== "add" && suite.choice !== "use-incoming") continue;
+      for (const { revisionId } of suite.definition.entries) {
+        const member = planned.find((candidate) => candidate.item.revisionId === revisionId);
+        if (member === undefined) continue;
+        needed.add(revisionId);
+        require(member.incoming);
+      }
     }
 
     if (session.graph.history !== undefined) {
@@ -464,13 +591,21 @@ export function commitPackageImport(
       });
     }
 
-    for (const { definition, isNew } of suitesOf(store, session.graph)) {
-      if (!isNew) {
+    for (const { definition, choice } of suitesOf(store, session.graph, decisions)) {
+      if (choice !== "add" && choice !== "use-incoming") {
         skipped.push(definition.id);
         continue;
       }
-      const added = store.importEntityRevision(workspaceId, "suite", definition, false);
-      landed.push({ kind: "suite", id: added.id, revisionId: added.revisionId, outcome: "added" });
+      const remapped = applyRemap(definition, substitutions) as SuiteDefinition;
+      const suite = {
+        ...remapped,
+        entries: remapped.entries.map((entry) => {
+          const moved = substitutions.get(entry.revisionId);
+          return moved === undefined ? entry : { ...entry, caseUuid: moved.uuid, revisionId: moved.revisionId };
+        }),
+      };
+      const added = store.importEntityRevision(workspaceId, "suite", suite, false);
+      landed.push({ kind: "suite", id: added.id, revisionId: added.revisionId, outcome: added.outcome });
     }
 
     const moved: string[] = [];

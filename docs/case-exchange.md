@@ -1,27 +1,35 @@
 # Exchange a saved case
 
-1. Open a saved standalone case. Go to **Library** and choose **Review case export** under **Case packages**.
-2. Review the saved YAML for private text or values. Edit and save the case if anything needs removing. Choose **Download reviewed ZIP** when ready.
-3. In the recipient's Atomy workspace, choose the ZIP under **Import case ZIP**. Review the incoming definition and choose **Add case**.
-4. Open the imported case, enter the recipient's session credentials, and open the recipient's target. Click **Run** and confirm the target origin and credential mappings when prompted.
-5. The recipient can edit, save and export the case again. Import the returned ZIP in the original workspace. Review **Changed fields** for the old and new values and **Section moves** for reordering. You can also inspect both full YAML definitions. Then choose **Keep existing**, **Replace active revision** or **Import as copy**. Replacing preserves the previous revision in history.
+1. Open a saved case. Go to **Library** and choose **Review case export** under **Case packages**.
+2. Review the saved YAML for private text or values. Choose **Download reviewed ZIP**.
+3. In the recipient's Atomy, choose the ZIP under **Import case ZIP**. Make any decisions it asks for, then choose **Confirm import**. Nothing is written before that.
+4. Open the imported case, open the recipient's browser and click **Run**. Confirm the destination when asked.
+5. If values are missing, **Saved values this run needs** lists each one with its site, field and the cases using it. Pick an existing value or save a new one, then choose **Continue run**.
+6. The recipient can edit and export the case again. Importing it back shows **Update**, or a conflict you can combine when both sides edited.
 
-A package contains the saved definition, credential references and every shared block the case pins. Run artifacts and preview images remain local. Reports has a separate results-folder export.
+A package holds the case, the blocks and table it uses, approved baseline images, history and the group name. It holds references to saved values, never the values or their local names. Run results stay local; Reports has its own export.
 
-## Cases that use a shared block
+**Export project workbook** carries the same definitions without images. If an import says baseline images are missing, supply the ZIP in that review.
 
-A case that references a block carries that block's **exact pinned revision** inside the ZIP, so the recipient runs the steps the case travelled with. The import review lists them under **Blocks this case pins**.
+A block that follows latest travels as the revision it resolved to. A pinned block travels as the pinned revision. If you already have the block, your active revision changes only when you choose **Use incoming** for it.
 
-- If the recipient has never seen the block, it is added and becomes that block's active revision.
-- If the recipient already has the block, the pinned revision is added to its history and the recipient's **active revision does not change**. No case already in that workspace is upgraded by an import.
-- If the recipient already uses that revision identifier for something else, the incoming block is taken as a copy under a free block ID, and the imported case's references are pointed at the copy.
+## Reset between M6 practice runs
 
-Export is refused if the case pins a block revision that is no longer in the workspace: fix the reference, or detach that occurrence, and save a new revision first.
+1. Stop Atomy.
+2. Delete the recipient's practice workspace file and its `.files` folder beside it.
+3. Start Atomy again with the same `--workspace` path. It opens empty, with no bound values.
 
-To move a block onto a newer revision, use **Blocks → Cases behind this revision** and choose the cases to publish to. Each chosen case gets a new revision; the rest keep the revision they pinned.
+The values saved in the operating system's protected storage are not removed by this. Revoke them in Atomy before step 1 if the machine should forget them.
 
-If an older case has an absolute address in its opening navigation, change the step value to a path such as `/login` and save a new revision before exporting. Use **Open target** to set the base URL at replay time.
+## Rejected imports
 
+| What is wrong | What happens |
+|---|---|
+| A file was altered, or a dependency or approved image is missing | The ZIP is refused and nothing is written. |
+| A page destination carries a user name or password, or is not a web address | The export or import is refused. |
+| The library or a draft changed after the review | **Confirm import** is refused. Review again. |
+| The review is cancelled | Nothing is written. |
+| The same or an older revision returns | Nothing is published. |
 
 For automated verification, use a fresh pair of fixture ports if your practice apps are already running:
 

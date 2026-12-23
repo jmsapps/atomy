@@ -87,7 +87,7 @@ test("a current package needs no migration and says so (OPS-03)", async ({ page 
     await page.getByLabel("Import case ZIP").setInputFiles(zip);
 
     const summary = page.getByRole("list", { name: "Versions and migration" });
-    await expect(summary).toContainText("Package format 2 is current");
+    await expect(summary).toContainText("Package format 3 is current");
     await expect(summary).not.toContainText("carry its pinned blocks as a graph");
 
     await page.getByRole("button", { name: "Confirm import" }).click();

@@ -1,4 +1,5 @@
 import {
+  AssetVault,
   BrowserService,
   FakeProtectedStore,
   EditorServer,
@@ -32,6 +33,8 @@ export interface StartEditorOptions {
   readonly browsers?: BrowserService;
   /** CRED-01: a stand-in protected store. It establishes mapping rules only (U-1). */
   readonly secrets?: FakeProtectedStore;
+  /** STORE-02: an image vault, for tests that exchange baselines. */
+  readonly assets?: AssetVault;
 }
 
 const GUI_ROOT = resolve(process.cwd(), "packages/gui/dist");
@@ -55,6 +58,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     secrets,
     workspaceId: workspace.id,
     runHeadless: true,
+    ...(options.assets === undefined ? {} : { assets: options.assets }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.prefillUrl === undefined ? {} : { prefillUrl: options.prefillUrl }),
   });

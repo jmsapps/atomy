@@ -18,6 +18,9 @@ import { readCasePackage } from "./case-package.js";
 import { toCaseYaml } from "./definition-io.js";
 import {
   decodePayload,
+  groupsOf,
+  isGraphFormat,
+  verifyComplete,
   kindForPath,
   historyOf,
   manifestRoots,
@@ -123,6 +126,7 @@ interface StagedPayloads {
   readonly roots: readonly GraphRoot[];
   readonly assets: readonly { assetId: string; bytes: Buffer }[];
   readonly history?: readonly unknown[];
+  readonly groups?: ReadonlyMap<string, string>;
 }
 
 function describeRaw(raw: Record<string, unknown>): string {
@@ -152,7 +156,7 @@ async function liftCasePackage(bytes: Buffer): Promise<StagedPayloads> {
  * at an older schema is one this build's validator would reject outright.
  */
 async function stageGraphPayloads(bytes: Buffer): Promise<StagedPayloads> {
-  const { manifest, staged, paths } = await verifyGraphArchive(bytes, (found) => found === PACKAGE_FORMAT);
+  const { manifest, staged, paths } = await verifyGraphArchive(bytes, isGraphFormat);
 
   const payloads: RawPayload[] = [];
   const assets: { assetId: string; bytes: Buffer }[] = [];
@@ -181,6 +185,7 @@ async function stageGraphPayloads(bytes: Buffer): Promise<StagedPayloads> {
     roots: manifestRoots(manifest, (revisionId) => carried.has(revisionId)),
     assets,
     ...historyOf(manifest),
+    ...groupsOf(manifest),
   };
 }
 
@@ -277,7 +282,7 @@ export async function stageMigration(
 
   let staged: StagedPayloads;
   try {
-    if (versions.package.verdict === "migratable") {
+    if (versions.package.found === 1) {
       steps.push({
         line: "package",
         from: versions.package.found,
@@ -286,6 +291,14 @@ export async function stageMigration(
       });
       staged = await liftCasePackage(original.bytes);
     } else {
+      if (versions.package.verdict === "migratable") {
+        steps.push({
+          line: "package",
+          from: versions.package.found,
+          to: PACKAGE_FORMAT,
+          describe: "read the earlier graph package as it was written",
+        });
+      }
       staged = await stageGraphPayloads(original.bytes);
     }
   } catch (cause) {
@@ -389,6 +402,14 @@ export async function stageMigration(
     return moved === undefined ? root : { kind: root.kind, revisionId: moved.revisionId };
   });
 
+  if (problems.length === 0) {
+    try {
+      verifyComplete(roots, entities.map((entry) => entry.definition), staged.assets);
+    } catch (cause) {
+      problems.push(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
   const ok = problems.length === 0;
   const summary: MigrationSummary = {
     ok,
@@ -406,9 +427,20 @@ export async function stageMigration(
   };
 
   const history = regeneratedPins.length === 0 ? staged.history : undefined;
+  const groups = staged.groups && new Map([...staged.groups].map(
+    ([revisionId, group]) => [substitutions.get(revisionId)?.revisionId ?? revisionId, group] as const,
+  ));
   return {
     summary,
-    migrated: ok ? { roots, entities, assets: staged.assets, ...(history === undefined ? {} : { history }) } : null,
+    migrated: ok
+      ? {
+          roots,
+          entities,
+          assets: staged.assets,
+          ...(history === undefined ? {} : { history }),
+          ...(groups === undefined ? {} : { groups }),
+        }
+      : null,
   };
 }
 
