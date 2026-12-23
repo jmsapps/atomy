@@ -4,6 +4,7 @@ import {
   detectInstallations,
   renderingProfile,
   resolveLaunch,
+  browserLabel,
   viewportProblem,
   type BrowserChannel,
   type BrowserInstallation,
@@ -132,7 +133,13 @@ export class BrowserService {
     const resolution = this.resolve(use);
     if (!resolution.ok) throw new BrowserUnavailableError(resolution.reason, resolution.remedy);
 
-    const browser = await this.#launcher(resolution.plan);
+    const browser = await this.#launcher(resolution.plan).catch((cause: unknown) => {
+      if (!(cause instanceof Error) || !cause.message.includes("Executable doesn't exist")) throw cause;
+      throw new BrowserUnavailableError(
+        `${browserLabel(resolution.plan.channel)} is not available on this machine.`,
+        "Run `npx playwright install chromium`, or choose an installed browser under Browser.",
+      );
+    });
     this.#builds.set(resolution.plan.channel, browser.version());
     this.refresh();
     return { browser, plan: resolution.plan };

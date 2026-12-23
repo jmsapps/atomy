@@ -10,7 +10,7 @@
  *   npm run build:app && node scripts/check-practice-kit.mjs
  */
 import { spawn } from "node:child_process";
-import { access, cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -158,7 +158,7 @@ try {
   await page.getByLabel("Password", { exact: true }).fill(ACCOUNT.password);
   await page.getByRole("button", { name: "Use these credentials" }).click();
   await page.getByLabel("Target URL").fill(`${PRACTICE}/login`);
-  await page.getByRole("button", { name: "Open target" }).click();
+  await page.getByRole("button", { name: "Open browser" }).click();
   await page.getByText("Target open", { exact: true }).waitFor({ timeout: 30_000 });
   step("bound a practice account and opened the target");
 
@@ -263,6 +263,11 @@ try {
     await access(resolve(dirname(results), decodeURIComponent(link)));
   }
   step(`exported a report folder whose ${relative.length} evidence link(s) all resolve`);
+
+  const moved = join(exchange, "moved-report");
+  await rename(folder, moved);
+  for (const link of relative) await access(resolve(moved, relativeFolder, decodeURIComponent(link)));
+  step("moved the report folder and its evidence links still resolve");
 
   // ---- reset -----------------------------------------------------------------
   // The practice app keeps its state per browser profile, so the documented reset

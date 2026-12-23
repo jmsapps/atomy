@@ -1,0 +1,650 @@
+{
+ "scenarios": [
+  {
+   "id": "MVP-01",
+   "title": "Launch empty and keep two projects apart",
+   "checks": [
+    {
+     "file": "case-library.spec.ts",
+     "title": "opens offline, creates a project and switches between them"
+    },
+    {
+     "file": "case-library.spec.ts",
+     "title": "moves cases into a group and removes it to a chosen destination"
+    },
+    {
+     "file": "case-library.spec.ts",
+     "title": "keeps the project and the draft when a switch is refused mid-recording"
+    },
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "keeps restore ancestry and duplicates inside the project, across a restart"
+    }
+   ]
+  },
+  {
+   "id": "MVP-02",
+   "title": "Record Check account types",
+   "checks": [
+    {
+     "file": "publish-recording.spec.ts",
+     "title": "shows exactly two pending instructions, then saves one case and one block"
+    },
+    {
+     "file": "recorder-capture.spec.ts",
+     "title": "picks Sign in without submitting"
+    },
+    {
+     "file": "staged-blocks.spec.ts",
+     "title": "saves the sign-in as one step, one reference and no published block"
+    }
+   ]
+  },
+  {
+   "id": "MVP-03",
+   "title": "Chronological capture and recapture",
+   "checks": [
+    {
+     "file": "recorder-capture.spec.ts",
+     "title": "keeps a screenshot in the position it was requested"
+    },
+    {
+     "file": "recorder-capture.spec.ts",
+     "title": "keeps the original checkpoint when a recapture fails"
+    },
+    {
+     "file": "recorder-capture.spec.ts",
+     "title": "records one operation per gesture and one start navigation"
+    }
+   ]
+  },
+  {
+   "id": "MVP-04",
+   "title": "Record over an operation",
+   "checks": [
+    {
+     "file": "record-over.spec.ts",
+     "title": "cancelling leaves the imported case exactly as it was"
+    },
+    {
+     "file": "record-over.spec.ts",
+     "title": "a setup that fails pauses for manual correction"
+    },
+    {
+     "file": "record-over.spec.ts",
+     "title": "record over prepares the page and opens nothing early"
+    },
+    {
+     "file": "diagnostic-ranges.spec.ts",
+     "title": "an invalid position executes nothing at all"
+    }
+   ]
+  },
+  {
+   "id": "MVP-05",
+   "title": "Saved values",
+   "checks": [
+    {
+     "file": "saved-values.spec.ts",
+     "title": "creates a username",
+     "source": "creates a ${field.role}"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "creates a password",
+     "source": "creates a ${field.role}"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "creates a PIN"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "offers compatible entries"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "revoking during use stops the next fill"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "reveals a value only after authenticating"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "keeps the canary out"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "a page cannot bind a value"
+    }
+   ]
+  },
+  {
+   "id": "MVP-06",
+   "title": "Case-owned destinations",
+   "checks": [
+    {
+     "file": "run-destinations.spec.ts",
+     "title": "runs at both origins"
+    },
+    {
+     "file": "run-destinations.spec.ts",
+     "title": "a case that names no destination"
+    },
+    {
+     "file": "run-destinations.spec.ts",
+     "title": "stops the row as Blocked"
+    }
+   ]
+  },
+  {
+   "id": "MVP-07",
+   "title": "Configured browser",
+   "checks": [
+    {
+     "file": "browser-settings.spec.ts",
+     "title": "opens the target at the configured viewport"
+    },
+    {
+     "file": "browser-settings.spec.ts",
+     "title": "never silently substitutes"
+    },
+    {
+     "file": "browser-settings.spec.ts",
+     "title": "records the build and rendering profile"
+    }
+   ]
+  },
+  {
+   "id": "MVP-08",
+   "title": "Run scopes and rows",
+   "checks": [
+    {
+     "file": "dataset-rows.spec.ts",
+     "title": "collection scopes freeze row membership"
+    },
+    {
+     "file": "suite-run.spec.ts",
+     "title": "runs a suite of a section, a manual case and two rows"
+    }
+   ]
+  },
+  {
+   "id": "MVP-09",
+   "title": "Offline report",
+   "checks": [
+    {
+     "file": "tests/unit/results-workbook.test.ts",
+     "title": "re-exports an old run unchanged"
+    },
+    {
+     "file": "report-export.spec.ts",
+     "title": "exports a mixed selection"
+    }
+   ]
+  },
+  {
+   "id": "MVP-10",
+   "title": "Workbook round trip",
+   "checks": [
+    {
+     "file": "workbook-import.spec.ts",
+     "title": "exchanges two groups between stores"
+    },
+    {
+     "file": "workbook-import.spec.ts",
+     "title": "reports every bad row"
+    },
+    {
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "refuses a stale preview, rolls back an interrupted commit"
+    }
+   ]
+  },
+  {
+   "id": "MVP-11",
+   "title": "Blocks in the editor",
+   "checks": [
+    {
+     "file": "shared-blocks.spec.ts",
+     "title": "shows the boundary, the owner and the policy"
+    },
+    {
+     "file": "shared-blocks.spec.ts",
+     "title": "previews the impact"
+    },
+    {
+     "file": "shared-blocks.spec.ts",
+     "title": "records over a click inside the block"
+    },
+    {
+     "file": "shared-blocks.spec.ts",
+     "title": "opens the nested step from a current and a past result"
+    }
+   ]
+  },
+  {
+   "id": "MVP-12",
+   "title": "Safe capture",
+   "checks": [
+    {
+     "file": "capture-viewport.spec.ts",
+     "title": "suppresses the capture when a required mask is missing"
+    },
+    {
+     "file": "capture-viewport.spec.ts",
+     "title": "masks a leaf echo"
+    },
+    {
+     "file": "custom-framing.spec.ts",
+     "title": "Custom reports an obstruction"
+    }
+   ]
+  },
+  {
+   "id": "MVP-13",
+   "title": "Upgrade a POC store",
+   "checks": [
+    {
+     "file": "tests/unit/store-upgrade.test.ts",
+     "title": "rolls back an interrupted upgrade"
+    },
+    {
+     "file": "tests/unit/store-upgrade.test.ts",
+     "title": "keeps projects, worksheet groups"
+    },
+    {
+     "file": "tests/unit/store-upgrade.test.ts",
+     "title": "records the legacy base"
+    },
+    {
+     "file": "store-upgrade.spec.ts",
+     "title": "an upgraded case guides its destination"
+    }
+   ]
+  },
+  {
+   "id": "MVP-14",
+   "title": "Interrupted authoring",
+   "checks": [
+    {
+     "file": "recording-checkpoints.spec.ts",
+     "title": "offers the checkpoint on restart"
+    },
+    {
+     "file": "recording-checkpoints.spec.ts",
+     "title": "recovers nothing that was never confirmed"
+    },
+    {
+     "file": "recording-checkpoints.spec.ts",
+     "title": "a checkpoint that cannot be written"
+    },
+    {
+     "file": "recording-gaps.spec.ts",
+     "title": "closing the browser mid-replacement"
+    }
+   ]
+  },
+  {
+   "id": "MVP-15",
+   "title": "Verdicts and cancellation",
+   "checks": [
+    {
+     "file": "run-outcomes.spec.ts",
+     "title": "a manual-only case is incomplete"
+    },
+    {
+     "file": "run-outcomes.spec.ts",
+     "title": "cancelling keeps completed results"
+    },
+    {
+     "file": "run-history.spec.ts",
+     "title": "cancels a running batch"
+    },
+    {
+     "file": "tests/unit/results-workbook.test.ts",
+     "title": "words every verdict"
+    }
+   ]
+  },
+  {
+   "id": "MVP-16",
+   "title": "Workbook identity collisions",
+   "checks": [
+    {
+     "file": "workbook-import.spec.ts",
+     "title": "imports the specification"
+    },
+    {
+     "file": "case-package.spec.ts",
+     "title": "an unrelated case ID collision"
+    },
+    {
+     "file": "tests/unit/case-package.test.ts",
+     "title": "retains history and rejects stale review"
+    }
+   ]
+  },
+  {
+   "id": "MVP-17",
+   "title": "Exchange capacity and assets",
+   "checks": [
+    {
+     "file": "case-package.spec.ts",
+     "title": "asks once for what ten uses of Login need"
+    },
+    {
+     "file": "tests/unit/results-workbook.test.ts",
+     "title": "refuses an oversized cell"
+    }
+   ]
+  },
+  {
+   "id": "MVP-18",
+   "title": "Revision parents",
+   "checks": [
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "reopens v1 with zero parents"
+    },
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "starts a duplicate as its own root"
+    },
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "records the snapshot a restore copied from"
+    },
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "publishes once when an acknowledged save is retried"
+    }
+   ]
+  },
+  {
+   "id": "MVP-19",
+   "title": "Updates across stores",
+   "checks": [
+    {
+     "file": "workbook-import.spec.ts",
+     "title": "exchanges two groups between stores"
+    },
+    {
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "follows ancestry, not local numbering"
+    }
+   ]
+  },
+  {
+   "id": "MVP-20",
+   "title": "Combine independent edits",
+   "checks": [
+    {
+     "file": "graph-exchange.spec.ts",
+     "title": "workbook out and zip back",
+     "source": "${out} out and ${back} back reach"
+    },
+    {
+     "file": "graph-exchange.spec.ts",
+     "title": "zip out and workbook back",
+     "source": "${out} out and ${back} back reach"
+    },
+    {
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "publishes one combined revision with both parents"
+    }
+   ]
+  },
+  {
+   "id": "MVP-21",
+   "title": "Conflicting edits",
+   "checks": [
+    {
+     "file": "case-package.spec.ts",
+     "title": "resolves the two conflicts in a 59-case import"
+    },
+    {
+     "file": "case-package.spec.ts",
+     "title": "offers no selective combination"
+    },
+    {
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "asks for a choice when both sides changed"
+    }
+   ]
+  },
+  {
+   "id": "MVP-22",
+   "title": "Shared block and dataset conflicts",
+   "checks": [
+    {
+     "file": "packages/core/src/blocks.test.ts",
+     "title": "refuses an upgrade the existing binding cannot satisfy"
+    }
+   ]
+  },
+  {
+   "id": "MVP-23",
+   "title": "Unknown and invalid history",
+   "checks": [
+    {
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "disables combining until the shared snapshot is supplied"
+    },
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "records an actual base for the first edit"
+    },
+    {
+     "file": "tests/unit/workspace-store.test.ts",
+     "title": "reads a store written before parent links"
+    },
+    {
+     "file": "tests/unit/workbook-import.test.ts",
+     "title": "rejects a contradictory parent",
+     "source": "\"a contradictory parent\""
+    }
+   ]
+  },
+  {
+   "id": "MVP-24",
+   "title": "Explore before recording",
+   "checks": [
+    {
+     "file": "browser-settings.spec.ts",
+     "title": "opens in one activation"
+    },
+    {
+     "file": "browser-settings.spec.ts",
+     "title": "locks Case or Block"
+    },
+    {
+     "file": "browser-settings.spec.ts",
+     "title": "offers only the controls"
+    }
+   ]
+  },
+  {
+   "id": "MVP-25",
+   "title": "Save Step and unfinished work",
+   "checks": [
+    {
+     "file": "save-step-review.spec.ts",
+     "title": "keeps everything on Cancel"
+    },
+    {
+     "file": "staged-blocks.spec.ts",
+     "title": "resolves a name collision"
+    },
+    {
+     "file": "publish-recording.spec.ts",
+     "title": "offers all three choices"
+    },
+    {
+     "file": "publish-recording.spec.ts",
+     "title": "a failed save publishes nothing"
+    },
+    {
+     "file": "publish-recording.spec.ts",
+     "title": "discarding the recording"
+    }
+   ]
+  },
+  {
+   "id": "MVP-26",
+   "title": "Failed block insertion",
+   "checks": [
+    {
+     "file": "recorder-login.spec.ts",
+     "title": "names the action and the page"
+    },
+    {
+     "file": "recorder-login.spec.ts",
+     "title": "continuing without retrying"
+    },
+    {
+     "file": "shared-blocks.spec.ts",
+     "title": "Login supplies the one start"
+    }
+   ]
+  },
+  {
+   "id": "MVP-27",
+   "title": "Insert at a position",
+   "checks": [
+    {
+     "file": "record-over.spec.ts",
+     "title": "records the badge check into its place"
+    }
+   ]
+  },
+  {
+   "id": "MVP-28",
+   "title": "Shared publish impact",
+   "checks": [
+    {
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "activates a shared block only on request"
+    },
+    {
+     "file": "shared-blocks.spec.ts",
+     "title": "previews the impact"
+    }
+   ]
+  },
+  {
+   "id": "MVP-29",
+   "title": "Saved suites",
+   "checks": [
+    {
+     "file": "case-library.spec.ts",
+     "title": "runs and edits a cross-group suite"
+    },
+    {
+     "file": "batch-report.spec.ts",
+     "title": "ten imported logins share two values"
+    }
+   ]
+  },
+  {
+   "id": "MVP-30",
+   "title": "Ten imported logins",
+   "checks": [
+    {
+     "file": "batch-report.spec.ts",
+     "title": "ten imported logins share two values"
+    },
+    {
+     "file": "case-package.spec.ts",
+     "title": "asks once for what ten uses of Login need"
+    }
+   ]
+  },
+  {
+   "id": "MVP-31",
+   "title": "Option checks",
+   "checks": [
+    {
+     "file": "option-checks.spec.ts",
+     "title": "a reordered list passes unordered"
+    },
+    {
+     "file": "option-checks.spec.ts",
+     "title": "identifies a missing label",
+     "source": "identifies a ${variation.state} label"
+    },
+    {
+     "file": "option-checks.spec.ts",
+     "title": "identifies a extra label",
+     "source": "identifies a ${variation.state} label"
+    },
+    {
+     "file": "option-checks.spec.ts",
+     "title": "identifies a duplicate label",
+     "source": "identifies a ${variation.state} label"
+    }
+   ]
+  },
+  {
+   "id": "MVP-32",
+   "title": "Pause before",
+   "checks": [
+    {
+     "file": "diagnostic-ranges.spec.ts",
+     "title": "a marked operation adds no step"
+    },
+    {
+     "file": "diagnostic-ranges.spec.ts",
+     "title": "an ordinary run passes straight through"
+    },
+    {
+     "file": "diagnostic-ranges.spec.ts",
+     "title": "the editor waits at the breakpoint"
+    }
+   ]
+  }
+ ],
+ "usability": [
+  {
+   "id": "U-1",
+   "milestone": "M1",
+   "task": "Recording, unique heading visible. Add a visibility check, then capture evidence."
+  },
+  {
+   "id": "U-2",
+   "milestone": "M1",
+   "task": "Open the element menu near a viewport edge. Move the strip away from a covered control, then pick and cancel using the keyboard."
+  },
+  {
+   "id": "U-3",
+   "milestone": "M2",
+   "task": "Open an empty project on Cases. Begin exploring with no URL or saved case."
+  },
+  {
+   "id": "U-4",
+   "milestone": "M3",
+   "task": "Finish recording the six operations in Step 1 of MVP-02. Save as Block and continue recording."
+  },
+  {
+   "id": "U-5",
+   "milestone": "M4",
+   "task": "With an operation selected in a valid single-row case, replace one click."
+  },
+  {
+   "id": "U-6",
+   "milestone": "M4",
+   "task": "Review pending typed values in Save Step and repair a broken link in the editor by keyboard."
+  },
+  {
+   "id": "U-7",
+   "milestone": "M5",
+   "task": "Check cases across groups, hide one with a filter, run the selection and open a failure."
+  },
+  {
+   "id": "U-8",
+   "milestone": "M6",
+   "task": "Import the TEAM-02 sample and review both conflicts with the keyboard."
+  }
+ ]
+}
