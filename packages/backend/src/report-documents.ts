@@ -1,4 +1,4 @@
-import { definitionToDraft, instructionRows, type CaseDefinition } from "@atomy/core";
+import { definitionToDraft, instructionRows, verdictWording, type CaseDefinition } from "@atomy/core";
 import type { StoredRun } from "./workspace-store.js";
 
 export interface CaseContext {
@@ -110,7 +110,7 @@ export function renderResults(
   lines.push(`- Destination: ${run.baseUrl}`);
   lines.push(`- Started: ${run.startedAt}`);
   lines.push(`- Duration: ${run.durationMs} ms`);
-  lines.push(`- Outcome: ${run.outcome}`);
+  lines.push(`- Outcome: ${verdictWording(run.outcome)}`);
   if (run.reason !== null && run.reason !== "") lines.push(`- Reason: ${run.reason}`);
   if (run.stale) lines.push(`- Note: the case has changed since this run`);
 

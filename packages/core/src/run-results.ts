@@ -108,3 +108,49 @@ export function summarize(draft: CaseDraft, run: RunResult): RunState {
 export function firstFailure(run: RunResult): StepResult | undefined {
   return run.steps.find((result) => result.outcome === "failed");
 }
+
+export const VERDICTS = [
+  "failed",
+  "cancelled",
+  "blocked",
+  "needs-review",
+  "not-executed",
+  "incomplete",
+  "passed",
+] as const;
+
+export type Verdict = (typeof VERDICTS)[number];
+
+export const VERDICT_WORDING: Record<Verdict, string> = {
+  failed: "Failed",
+  cancelled: "Cancelled",
+  blocked: "Blocked",
+  "needs-review": "Needs review",
+  "not-executed": "Not executed",
+  incomplete: "Incomplete",
+  passed: "Passed",
+};
+
+export function verdictWording(outcome: string): string {
+  return VERDICT_WORDING[outcome as Verdict] ?? outcome;
+}
+
+export function rollUpVerdicts(
+  outcomes: readonly string[],
+  options: { readonly cancelledDispatch?: boolean } = {},
+): Verdict {
+  const present = new Set(outcomes);
+  if (options.cancelledDispatch === true) present.add("cancelled");
+  return VERDICTS.find((verdict) => present.has(verdict)) ?? "not-executed";
+}
+
+export function countVerdicts(outcomes: readonly string[]): Record<Verdict, number> {
+  return Object.fromEntries(
+    VERDICTS.map((verdict) => [verdict, outcomes.filter((outcome) => outcome === verdict).length]),
+  ) as Record<Verdict, number>;
+}
+
+export function describeVerdictCounts(outcomes: readonly string[]): string {
+  const counts = countVerdicts(outcomes);
+  return VERDICTS.map((verdict) => `${VERDICT_WORDING[verdict]} ${counts[verdict]}`).join(", ");
+}

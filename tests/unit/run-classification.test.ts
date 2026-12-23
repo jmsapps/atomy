@@ -103,3 +103,25 @@ describe("RUN-05 outcome matrix (ST-7.3)", () => {
     expect(outcome.outcome).not.toBe("passed");
   });
 });
+
+describe("RUN-03 precedence for one row", () => {
+  const baseUrl = "http://127.0.0.1:5174";
+
+  it("keeps an observed failure ahead of a cancellation", () => {
+    const plan = freezePlan(caseWith([ACTION, CHECK]), { baseUrl });
+    expect(
+      classifyRun(plan, [
+        record("click", "failed"),
+        record("heading", "unexecuted", { errorCategory: "cancelled" }),
+      ]).outcome,
+    ).toBe("failed");
+  });
+
+  it("is incomplete when a required check is disabled", () => {
+    const plan = freezePlan(caseWith([CHECK, { ...CHECK, id: "other", enabled: false }]), { baseUrl });
+    expect(classifyRun(plan, [record("heading", "passed")])).toEqual({
+      outcome: "incomplete",
+      reason: "a required check is disabled",
+    });
+  });
+});

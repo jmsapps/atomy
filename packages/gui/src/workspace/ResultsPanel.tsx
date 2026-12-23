@@ -36,6 +36,7 @@ export function ResultsPanel({
     progress: { index: number; total: number } | null;
     readOnly: boolean;
     diagnostic?: boolean;
+    revisionNumber?: number | null;
   };
 }): ReactNode {
   // A real run supersedes typed observations as soon as one exists. A run blocked

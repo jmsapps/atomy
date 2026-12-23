@@ -9,7 +9,7 @@ import {
 } from "./migration.js";
 import type { GraphPackage } from "./graph-package.js";
 import { toCaseYaml } from "./definition-io.js";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -53,6 +53,9 @@ import {
   type CollectionSelection,
   type CollectionPreview,
   type ServerEvent,
+  rollUpVerdicts,
+  type BatchMessage,
+  type BatchProgressEvent,
 } from "@atomy/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { TargetController } from "./target-controller.js";
@@ -65,8 +68,10 @@ import {
   StaleWriteError,
   type ProjectView,
   type StoredRunSummary,
+  type StoredBatch,
   type WorkspaceStore,
 } from "./workspace-store.js";
+import { isBatchAlive, runBatch } from "./batch.js";
 import { runCase, type RunRecord, type RunStepRecord } from "./runner.js";
 import {
   executeAction,
@@ -101,6 +106,33 @@ function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
     revisionId: run.revisionId,
     datasetRowId: run.datasetRowId ?? null,
     profile: run.profile ?? null,
+    caseUuid: run.caseUuid,
+  };
+}
+
+function batchMessage(batch: StoredBatch): BatchMessage {
+  const rows = batch.rows.map(({ state, groupName, planned, run }) => ({
+    tcid: planned.tcid,
+    caseName: planned.caseName,
+    caseUuid: planned.caseUuid,
+    groupName,
+    datasetRowId: planned.datasetRowId,
+    state,
+    outcome: run?.outcome ?? null,
+    reason: run?.reason ?? null,
+    runId: run?.runId ?? null,
+    stale: run?.stale ?? false,
+  }));
+  return {
+    batchId: batch.batchId,
+    startedAt: batch.startedAt,
+    finishedAt: batch.finishedAt,
+    status: batch.status,
+    outcome: batch.status === "running" ? null : rollUpVerdicts(
+      rows.map((row) => row.outcome ?? "not-executed"),
+      { cancelledDispatch: batch.cancelledDispatch },
+    ),
+    rows,
   };
 }
 
@@ -218,6 +250,7 @@ export class EditorServer {
   #wss: WebSocketServer | null = null;
   #address: EditorAddress | null = null;
   #cancelRun: AbortController | null = null;
+  #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
   #pendingCasePackage: {
     id: string;
@@ -246,6 +279,7 @@ export class EditorServer {
   }
 
   async start(): Promise<EditorAddress> {
+    this.#options.store?.recoverInterruptedBatches(isBatchAlive);
     const http = createServer((request, response) => {
       this.#serve(request, response).catch(() => {
         response.writeHead(500, { "content-type": "text/plain" }).end("editor error");
@@ -1068,26 +1102,58 @@ export class EditorServer {
           const controller = new AbortController();
           this.#cancelRun = controller;
           this.#collectionPreviews.delete(socket);
+          const workspaceId = pending.workspaceId;
+          const projectName = this.#store().listWorkspaces().find((project) => project.id === workspaceId)?.name ?? "";
+          const groupNames = members.flatMap((member) => member.plans.map(() => member.groupName));
           let completed = 0;
           try {
-            for (const [index, plan] of plans.entries()) {
-              const record = controller.signal.aborted
-                ? this.#unstartedCollectionRecord(plan, "The batch was cancelled before this row started.", "cancelled")
-                : rows[index]?.problem !== undefined
-                ? this.#unstartedCollectionRecord(plan, rows[index]!.problem!, "blocked")
-                : !approvals[index]
-                ? this.#unstartedCollectionRecord(plan, "Review the imported case's target and credential mappings before running it.", "blocked")
-                : await runCase(plan, { browsers: browser, credentialValues: bindings[index]!, signal: controller.signal }).catch(() => this.#unstartedCollectionRecord(plan, "The browser could not complete this row.", "blocked"));
-              this.#store().recordRun(record);
-              completed += 1;
-            }
+            await runBatch({
+              store: this.#store(),
+              workspaceId,
+              frozen: pending.preview.snapshot,
+              signal: controller.signal,
+              members: rows.map(({ plan, problem }, index) => {
+                const blockedReason = problem ?? (approvals[index] ? undefined : "Review the imported case's target and credential mappings before running it.");
+                return { plan, groupName: groupNames[index]!, ...(blockedReason === undefined ? {} : { blockedReason }) };
+              }),
+              run: (plan, artifactsRoot, onStep) => runCase(plan, {
+                browsers: browser,
+                credentialValues: bindings[plans.indexOf(plan)]!,
+                signal: controller.signal,
+                artifactsRoot,
+                onProgress: onStep,
+              }),
+              onProgress: ({ active, ...progress }) => {
+                completed = progress.completed;
+                this.#batchProgress = {
+                  type: "batch-progress",
+                  projectName,
+                  ...progress,
+                  active: active === null ? null : {
+                    tcid: active.plan.tcid,
+                    datasetRowId: active.plan.datasetRowId,
+                    stepNumber: active.stepIndex + 1,
+                    stepCount: active.plan.steps.length,
+                    instruction: active.instruction,
+                  },
+                };
+                this.#broadcast(this.#batchProgress);
+              },
+            });
           } finally {
             this.#cancelRun = null;
-            this.#send(socket, { type: "collection-finished", completed, total: plans.length });
+            this.#batchProgress = null;
+            this.#broadcast({ type: "collection-finished", completed, total: plans.length });
             this.#publishLibrary({});
+            this.#publishBatches(socket);
           }
           return ok();
         }
+
+        case "list-batches":
+          this.#publishBatches(socket);
+          if (this.#batchProgress !== null) this.#send(socket, this.#batchProgress);
+          return ok();
 
         case "list-projects":
           this.#publishProjects();
@@ -1553,7 +1619,11 @@ export class EditorServer {
           this.#send(socket, {
             type: "run-opened",
             summary: summaryOf(stored),
-            steps: stored.steps.map((step) => ({ ...step })),
+            revisionNumber: this.#store().history(stored.caseUuid).find((entry) => entry.revisionId === stored.revisionId)?.number ?? null,
+            steps: stored.steps.map(({ evidencePath, ...step }) => ({
+              ...step,
+              ...(evidencePath === undefined || evidencePath === "" ? {} : { evidence: existsSync(evidencePath) ? "available" as const : "expired" as const }),
+            })),
           });
           return ok();
         }
@@ -2259,18 +2329,11 @@ export class EditorServer {
     });
   }
 
-  #unstartedCollectionRecord(plan: RunPlan, reason: string, outcome: "blocked" | "cancelled"): RunRecord {
-    return {
-      runId: newUuid(), caseUuid: plan.caseUuid, tcid: plan.tcid, caseName: plan.caseName,
-      revisionId: plan.revisionId, environmentLabel: plan.environmentLabel, baseUrl: plan.baseUrl,
-      startedAt: new Date().toISOString(), durationMs: 0, outcome, reason,
-      datasetRowId: plan.datasetRowId, profile: plan.environmentLabel, browser: null,
-      blockPins: [], steps: plan.steps.map((planned) => ({
-        occurrence: planned.occurrence, stepId: planned.stepId, instruction: planned.instruction,
-        status: "unexecuted" as const, reason, durationMs: 0,
-        ...(planned.blockRevisionIds === undefined ? {} : { blockRevisionIds: planned.blockRevisionIds }),
-      })),
-    };
+  #publishBatches(socket: WebSocket): void {
+    this.#send(socket, {
+      type: "batches",
+      batches: this.#store().listBatches(this.#workspaceId()).map(batchMessage),
+    });
   }
 
   #publishLibrary(filter: { query?: string; tag?: string; includeArchived?: boolean }): void {

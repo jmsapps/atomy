@@ -1,12 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { WorkspaceStore } from "@atomy/backend";
+import type { Step } from "@atomy/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
+
+const CLI = resolve(process.cwd(), "packages/backend/dist/cli.js");
 
 let editor: RunningEditor;
 let root: string;
@@ -267,4 +272,150 @@ test("history filters find an earlier failure after the active revision moves (S
   // The executed snapshot behind the old failure is still readable.
   expect(store.readRevision(first.revisionId)?.name).toBe("History");
   expect(store.readActive(caseUuid)?.name).toBe("History v2");
+});
+
+function seedCase(id: string, steps: readonly Step[]): string {
+  const workspaceId = editor.workspaceId;
+  const uuid = store.createCase(workspaceId, id, id);
+  store.saveSnapshot(uuid, {
+    schemaVersion: 1,
+    kind: "case",
+    uuid,
+    id,
+    name: id,
+    revisionId: randomUUID(),
+    sections: [{ id: "main", name: "Main", steps }],
+  });
+  return uuid;
+}
+
+const OPEN: Step = { id: "open", kind: "action", enabled: true, action: "goto", value: `${VITE_URL}/login` };
+const SHOWN: Step = { id: "shown", kind: "assert", enabled: true, property: "visibility", operator: "visible", target: { role: "button", name: "Sign in" } };
+const NEVER: Step = { id: "never", kind: "assert", enabled: true, property: "visibility", operator: "visible", target: { role: "heading", name: "Never shown" } };
+
+async function launchAll(page: Page): Promise<void> {
+  await openLibrary(page);
+  await page.getByRole("button", { name: "Review all" }).click();
+  await page.getByRole("button", { name: "Run reviewed selection" }).click();
+}
+
+test("reopens a repeated block failure from a saved batch and returns to it (ST-14.3, MVP-15)", async ({ page }) => {
+  store.setArchived(caseUuid, true);
+  editor = await startEditor({ store });
+  const blockUuid = store.createBlock(editor.workspaceId, "EMPTY", "Email is empty");
+  const block = store.saveBlock(blockUuid, {
+    schemaVersion: 2,
+    kind: "block",
+    uuid: blockUuid,
+    id: "EMPTY",
+    name: "Email is empty",
+    revisionId: randomUUID(),
+    inputs: [],
+    steps: [{ id: "empty", kind: "assert", enabled: true, property: "value", operator: "equals", expected: "x", target: { label: "Email" } }],
+  });
+  const use = (id: string): Step => ({
+    id,
+    kind: "block",
+    enabled: true,
+    occurrenceId: id,
+    blockRef: { uuid: blockUuid, revisionId: block.revisionId, id: "EMPTY", name: "Email is empty", follow: "latest" },
+  });
+  seedCase("A-FAIL", [
+    OPEN,
+    { id: "prefill", kind: "action", enabled: true, action: "fill", target: { label: "Email" }, value: "x" },
+    use("first"),
+    { id: "type", kind: "action", enabled: true, action: "fill", target: { label: "Email" }, value: "someone" },
+    use("second"),
+  ]);
+  seedCase("B-PASS", [OPEN, SHOWN]);
+
+  await page.goto(editor.url);
+  await launchAll(page);
+  await expect(page.getByText("2 of 2 rows recorded")).toBeVisible({ timeout: 60_000 });
+  expect(store.listBatches(editor.workspaceId)[0]!.rows.map((row) => row.run?.reason)).toEqual(["expected x, observed someone", null]);
+  await page.getByRole("button", { name: /^Batch .* Failed/ }).click({ timeout: 60_000 });
+  const rows = page.getByRole("table", { name: "Batch rows" }).getByRole("row");
+  await expect(rows).toHaveCount(3);
+  await page.getByLabel("Show rows").selectOption("failed");
+  await expect(rows).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Open result A-FAIL" }).click();
+  await expect(page.locator("#run-readonly")).toContainText("revision v1");
+  const results = page.getByRole("table", { name: "Run results" });
+  await expect(results.locator(".failed-row")).toContainText("someone");
+  await page.getByRole("button", { name: "Edit failing step second/empty" }).click();
+  await expect(page.locator("#block-child-owner")).toContainText("Email is empty");
+
+  await page.getByRole("button", { name: "Back to the run result" }).click();
+  await expect(page.locator("#run-readonly")).toBeVisible();
+  await page.getByRole("button", { name: "Back to batch results" }).click();
+  await expect(page.getByLabel("Show rows")).toHaveValue("failed");
+
+  const cli = spawnSync(process.execPath, [CLI, "run", "--workspace", file, "--case", "A-FAIL", "--profile", VITE_URL, "--json"], { encoding: "utf8" });
+  expect(JSON.parse(cli.stdout)).toMatchObject({ outcome: "failed", counts: { failed: 1, passed: 0 } });
+  await page.reload();
+  await openLibrary(page);
+  await page.getByRole("list", { name: "Saved batches" }).getByRole("button").first().click();
+  await expect(page.getByRole("region", { name: "Batches" })).toContainText("Rows: Failed 1 · Cancelled 0");
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole("button", { name: "Open result A-FAIL" }).click();
+  const edit = page.getByRole("button", { name: "Edit failing step second/empty" });
+  await edit.scrollIntoViewIfNeeded();
+  await expect(edit).toBeInViewport();
+  await expect(results.locator(".failed-row")).toBeInViewport();
+  await page.screenshot({ path: "artifacts/task-14/failure-1280x720.png" });
+});
+
+test("cancels a running batch and keeps it with its project (ST-14.2, MVP-15)", async ({ page }) => {
+  store.setArchived(caseUuid, true);
+  editor = await startEditor({ store });
+  store.createWorkspace("Elsewhere");
+  seedCase("A-PASS", [OPEN, SHOWN]);
+  seedCase("B-SLOW", [OPEN, NEVER]);
+  seedCase("C-QUEUED", [OPEN, SHOWN]);
+
+  await page.goto(editor.url);
+  await launchAll(page);
+  const progress = page.getByRole("group", { name: "Batch progress" });
+  await expect(progress).toContainText("Running B-SLOW, step 2 of 2");
+  await expect(progress).toContainText("1 of 3 cases");
+  await page.getByLabel("Current project").selectOption({ label: "Elsewhere" });
+  await expect(progress).toContainText("Practice:");
+  await expect(page.getByText("No batch has run in this project yet.")).toBeVisible();
+  await progress.getByRole("button", { name: "Cancel batch" }).click();
+  await expect(progress).toHaveCount(0);
+
+  await page.getByLabel("Current project").selectOption({ label: "Practice" });
+  await page.getByRole("button", { name: /^Batch .* Cancelled/ }).click();
+  const rows = page.getByRole("table", { name: "Batch rows" });
+  await expect(rows.getByRole("row").filter({ hasText: "A-PASS" })).toContainText("Passed");
+  await expect(rows.getByRole("row").filter({ hasText: "B-SLOW" })).toContainText("Cancelled");
+  await expect(rows.getByRole("row").filter({ hasText: "C-QUEUED" })).toContainText("Not executed");
+  expect(store.listWorkspaces().flatMap((project) => store.listBatches(project.id))).toHaveLength(1);
+});
+
+test("explains a batch whose process was killed and never resubmits it (ST-14.2)", async ({ page }) => {
+  store.setArchived(caseUuid, true);
+  editor = await startEditor({ store });
+  seedCase("A-PASS", [OPEN, SHOWN]);
+  const slow = seedCase("B-SLOW", [OPEN, NEVER]);
+  const other = store.createWorkspace("Untouched").id;
+  const child = spawn(process.execPath, [CLI, "run", "--workspace", file, "--project", "Practice", "--case", "B-SLOW", "--profile", VITE_URL]);
+  await expect
+    .poll(() => store.listBatches(editor.workspaceId)[0]?.rows[0]?.state, { timeout: 30_000 })
+    .toBe("active");
+  const exited = new Promise((done) => child.once("exit", done));
+  child.kill("SIGKILL");
+  await exited;
+  await editor.stop();
+  editor = await startEditor({ store });
+
+  await page.goto(editor.url);
+  await openLibrary(page);
+  await page.getByRole("button", { name: /^Batch .* Blocked · interrupted/ }).click();
+  await expect(page.getByRole("table", { name: "Batch rows" })).toContainText("Start a new run");
+  expect(store.listRuns(slow)).toHaveLength(1);
+  expect(store.listBatches(editor.workspaceId)).toHaveLength(1);
+  expect(store.listBatches(other)).toHaveLength(0);
 });

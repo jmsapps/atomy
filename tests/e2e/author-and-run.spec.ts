@@ -123,7 +123,7 @@ for (const target of TARGETS) {
       await expect(failedRow).toContainText("Dashboard");
 
       // --- follow the failure to its step, fix it ------------------------------
-      await page.getByRole("button", { name: /^Go to failing step/ }).click();
+      await page.getByRole("button", { name: /^Edit failing step/ }).click();
       await expect(page.getByLabel("Expected value")).toHaveValue("Dashboards");
       await page.getByLabel("Expected value").fill("Dashboard");
       await page.getByRole("button", { name: "Save", exact: true }).click();

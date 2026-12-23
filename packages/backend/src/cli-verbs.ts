@@ -1,5 +1,10 @@
-import { parseTargetUrl, planSuite, freezePlan, type RunPlan } from "@atomy/core";
-import { runCase, runSuite, type RunRecord } from "./runner.js";
+import { parseTargetUrl, planSuite, freezePlan, type RunPlan,
+  countVerdicts,
+  describeVerdictCounts,
+  verdictWording,
+} from "@atomy/core";
+import { runBatch } from "./batch.js";
+import { runCase, runSuite } from "./runner.js";
 import { exportRunFolder } from "./report-export.js";
 import { WorkspaceStore, type WorkspaceRow } from "./workspace-store.js";
 
@@ -326,17 +331,22 @@ async function execute(
     };
   }
 
-  const records: RunRecord[] = [];
-  for (const entry of plans) {
-    records.push(
-      await deps.runCase(entry, {
+  const groupNames = new Map(
+    store.collectionCases(workspaceId).map((entry) => [entry.uuid, entry.groupName]),
+  );
+  const { records, outcome } = await runBatch({
+    store,
+    workspaceId,
+    frozen: JSON.stringify({ plans }),
+    members: plans.map((plan) => ({ plan, groupName: groupNames.get(plan.caseUuid) ?? "" })),
+    ...(options.out === undefined ? {} : { artifactsRoot: options.out }),
+    run: (plan, artifactsRoot) =>
+      deps.runCase(plan, {
         ...(credentials === undefined ? {} : { credentials }),
         headless: !options.headed,
-        ...(options.out === undefined ? {} : { artifactsRoot: options.out }),
+        artifactsRoot,
       }),
-    );
-  }
-  for (const record of records) store.recordRun(record);
+  });
 
   const outcomes = records.map((record) => record.outcome);
   report(
@@ -345,6 +355,8 @@ async function execute(
     {
       command: "run",
       ok: outcomes.every((outcome) => outcome === "passed"),
+      outcome,
+      counts: countVerdicts(outcomes),
       runs: records.map((record) => ({
         runId: record.runId,
         tcid: record.tcid,
@@ -353,7 +365,10 @@ async function execute(
         reason: record.reason,
       })),
     },
-    records.map((record) => `${record.tcid}: ${record.outcome}${record.reason === null ? "" : ` — ${record.reason}`}`),
+    [
+      ...records.map((record) => `${record.tcid}: ${record.outcome}${record.reason === null ? "" : ` — ${record.reason}`}`),
+      `${verdictWording(outcome)}: ${describeVerdictCounts(outcomes)}`,
+    ],
   );
   return exitFor(outcomes);
 }

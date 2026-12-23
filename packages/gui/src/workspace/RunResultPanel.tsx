@@ -1,13 +1,5 @@
-import type { RunStepMessage, RunSummaryMessage } from "@atomy/core";
+import { verdictWording, type RunStepMessage, type RunSummaryMessage } from "@atomy/core";
 import type { ReactNode } from "react";
-
-const OUTCOME_WORDING: Record<string, string> = {
-  passed: "Passed",
-  failed: "Failed",
-  blocked: "Blocked",
-  cancelled: "Cancelled",
-  incomplete: "Incomplete",
-};
 
 const STATUS_WORDING: Record<string, string> = {
   passed: "passed",
@@ -24,6 +16,7 @@ export interface RunResultPanelProps {
   readonly progress: { index: number; total: number } | null;
   readonly readOnly: boolean;
   readonly diagnostic?: boolean;
+  readonly revisionNumber?: number | null;
   onGoToStep(stepId: string, occurrence?: string): void;
 }
 
@@ -38,7 +31,7 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
       >
         {props.running
           ? `Running step ${(props.progress?.index ?? 0) + 1} of ${props.progress?.total ?? 0}`
-          : `Outcome: ${OUTCOME_WORDING[outcome] ?? "Not run yet"}`}
+          : `Outcome: ${props.summary === null ? "Not run yet" : verdictWording(outcome)}`}
       </p>
 
       {props.summary?.reason != null && props.summary.reason !== "" && (
@@ -62,6 +55,7 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
       {props.readOnly && (
         <p id="run-readonly" className="muted">
           A past run. Its results cannot be changed.
+          {props.revisionNumber == null ? "" : ` It ran revision v${props.revisionNumber}.`}
         </p>
       )}
 
@@ -78,12 +72,13 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
               <th scope="col">Result</th>
               <th scope="col">Expected</th>
               <th scope="col">Observed</th>
+              <th scope="col">Evidence</th>
               <th scope="col" />
             </tr>
           </thead>
           <tbody>
             {props.steps.map((step) => (
-              <tr key={step.stepId} className={step.status === "failed" ? "failed-row" : undefined}>
+              <tr key={step.occurrence ?? step.stepId} className={step.status === "failed" ? "failed-row" : undefined}>
                 <td>{step.instruction}</td>
                 <td>{STATUS_WORDING[step.status] ?? step.status}</td>
                 <td>{step.expected ?? ""}</td>
@@ -94,13 +89,16 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
                   )}
                 </td>
                 <td>
+                  {step.evidence === "available" ? "Available" : step.evidence === "expired" ? "Expired or removed" : ""}
+                </td>
+                <td>
                   {step.status === "failed" && (
                     <button
                       type="button"
                       className="secondary"
                       onClick={() => props.onGoToStep(step.stepId, step.occurrence)}
                     >
-                      {`Go to failing step ${step.stepId}`}
+                      {`Edit failing step ${step.stepId}`}
                     </button>
                   )}
                 </td>

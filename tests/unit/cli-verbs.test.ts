@@ -513,3 +513,47 @@ describe("naming a project when the workspace holds several (ST-4.1)", () => {
     expect(err.join(" ")).toContain("project id");
   });
 });
+
+describe("a CLI batch (ST-14.1, MVP-15)", () => {
+  it("continues after a row that cannot run and stores every outcome", async () => {
+    const entries = ["A-001", "B-001"].map((id) => {
+      const uuid = store.createCase(workspace, id, id);
+      const revision = store.saveSnapshot(uuid, plainCase(uuid, id));
+      return { caseUuid: uuid, revisionId: revision.revisionId, id };
+    });
+    const suiteUuid = store.createSuite(workspace, "SUITE-001", "Both");
+    store.saveSuite(suiteUuid, {
+      schemaVersion: 1,
+      kind: "suite",
+      uuid: suiteUuid,
+      id: "SUITE-001",
+      name: "Both",
+      revisionId: randomUUID(),
+      entries,
+    });
+    const passing = deps().runCase;
+    const failingFirst = deps({
+      runCase: (async (plan, options) => {
+        if (plan.tcid === "A-001") throw new Error("launch failed");
+        return passing(plan, options);
+      }) as CliDeps["runCase"],
+    });
+
+    const code = await runCli(
+      ["run", "--workspace", file, "--suite", "SUITE-001", "--profile", "http://127.0.0.1:5174"],
+      io(),
+      failingFirst,
+    );
+
+    const output = JSON.parse(out[0]!);
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(output.outcome).toBe("blocked");
+    expect(output.counts).toMatchObject({ blocked: 1, passed: 1 });
+    const [batch] = store.listBatches(workspace);
+    expect(batch!.status).toBe("finished");
+    expect(batch!.rows.map((row) => [row.state, row.run?.outcome])).toEqual([
+      ["completed", "blocked"],
+      ["completed", "passed"],
+    ]);
+  });
+});

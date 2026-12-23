@@ -215,7 +215,7 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
     expect(document).toContain("- Case UUID: 9a7b3c21-3a65-4e51-8c82-16307b60b721");
     expect(document).toContain(`- Revision: v4 (${CONTEXT.revisionId})`);
     expect(document).toContain("- Environment: Practice");
-    expect(document).toContain("- Outcome: failed");
+    expect(document).toContain("- Outcome: Failed");
     expect(document).toContain("- Duration: 1234 ms");
   });
 

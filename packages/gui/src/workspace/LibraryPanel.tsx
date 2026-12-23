@@ -512,6 +512,8 @@ export function LibraryPanel(props: LibraryPanelProps): ReactNode {
                   <option value="blocked">blocked</option>
                   <option value="incomplete">incomplete</option>
                   <option value="cancelled">cancelled</option>
+                  <option value="needs-review">needs-review</option>
+                  <option value="not-executed">not-executed</option>
                 </select>
               </div>
               <div className="field">

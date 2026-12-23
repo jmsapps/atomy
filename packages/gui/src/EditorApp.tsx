@@ -13,6 +13,8 @@ import type {
   OccurrenceExpandedEvent,
   CaseDefinition,
   CollectionsEvent,
+  BatchesEvent,
+  BatchProgressEvent,
   CollectionPreviewEvent,
   CollectionSelection,
   FieldCandidateMessage,
@@ -51,6 +53,7 @@ import { ResultsPanel } from "./workspace/ResultsPanel.js";
 import { RecordingPanel } from "./workspace/RecordingPanel.js";
 import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
 import { CollectionPanel } from "./workspace/CollectionPanel.js";
+import { BatchPanel, type BatchView } from "./workspace/BatchPanel.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { SharedBlockPanel } from "./workspace/SharedBlockPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
@@ -200,6 +203,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [runProgress, setRunProgress] = useState<{ index: number; total: number } | null>(null);
   const [viewingPastRun, setViewingPastRun] = useState(false);
   const [diagnostic, setDiagnostic] = useState(false);
+  const [batches, setBatches] = useState<BatchesEvent["batches"]>([]);
+  const [batchProgress, setBatchProgress] = useState<BatchProgressEvent | null>(null);
+  const [batchView, setBatchView] = useState<BatchView>({ batchId: null, outcome: "" });
+  const [pastRevision, setPastRevision] = useState<number | null>(null);
+  const [returnRunId, setReturnRunId] = useState<string | null>(null);
+  const [pendingFailure, setPendingFailure] = useState<{ caseUuid: string; stepId: string; occurrence?: string } | null>(null);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [importPreview, setImportPreview] = useState<ImportPreviewMessage | null>(null);
   const [importError, setImportError] = useState("");
@@ -280,11 +289,21 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setGroups(event.groups ?? []);
         setUngrouped(event.ungrouped ?? 0);
         void channel.current?.send({ type: "list-collections" });
+        void channel.current?.send({ type: "list-batches" });
         return;
       }
       if (event.type === "collections") { setCollections(event); return; }
       if (event.type === "collection-preview") { setCollectionPreview(event); return; }
-      if (event.type === "collection-finished") { setCollectionPreview(null); setCollectionResult(`${event.completed} of ${event.total} rows recorded`); return; }
+      if (event.type === "batches") {
+        setBatches(event.batches);
+        return;
+      }
+      if (event.type === "batch-progress") {
+        setBatchProgress(event);
+        if (event.completed === 0) void channel.current?.send({ type: "list-batches" });
+        return;
+      }
+      if (event.type === "collection-finished") { setBatchProgress(null); setCollectionPreview(null); setCollectionResult(`${event.completed} of ${event.total} rows recorded`); return; }
       if (event.type === "recording-published") {
         setPublishing(false);
         setPublishError("");
@@ -518,6 +537,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setRunSummary(event.summary);
         setRunSteps(event.steps);
         setViewingPastRun(true);
+        setPastRevision(event.revisionNumber ?? null);
         return;
       }
       if (event.type === "recorder") {
@@ -601,6 +621,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setReveal(parts.join("/"));
         return;
       }
+      if (!workspace.draft.sections.some((section) => section.steps.some((step) => step.id === stepId))) {
+        setError("The current case no longer has that step.");
+        return;
+      }
       workspace.select(stepId);
       window.requestAnimationFrame(() => {
         const field =
@@ -612,6 +636,23 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     },
     [workspace],
   );
+
+  const editFailingStep = (stepId: string, occurrence?: string): void => {
+    const caseUuid = runSummary?.caseUuid;
+    if (!viewingPastRun || caseUuid === undefined) {
+      goToStep(stepId, occurrence);
+      return;
+    }
+    setReturnRunId(runSummary!.runId);
+    setPendingFailure({ caseUuid, stepId, ...(occurrence === undefined ? {} : { occurrence }) });
+    if (caseUuid !== openCaseUuid) void send({ type: "open-case", caseUuid });
+  };
+
+  useEffect(() => {
+    if (pendingFailure === null || pendingFailure.caseUuid !== openCaseUuid) return;
+    setPendingFailure(null);
+    goToStep(pendingFailure.stepId, pendingFailure.occurrence);
+  }, [pendingFailure, openCaseUuid, goToStep]);
 
   /**
    * OPS-02: every problem that stops this case being saved, in the order it sits in
@@ -941,9 +982,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
               <>
               <CollectionPanel
                 key={projects.find((project) => project.current)?.id ?? "none"}
-                data={collections} visible={library} suitesOnly={place === "suites"} preview={collectionPreview} busy={busy}
+                data={collections} visible={library} suitesOnly={place === "suites"} preview={collectionPreview} busy={busy || batchProgress !== null}
                 onPreview={(selection) => { collectionSelection.current = selection; setCollectionResult(""); setCollectionPreview(null); void send({ type: "preview-collection", selection }); }}
-                onLaunch={(token, runSavedDrafts, saveDrafts) => void send({ type: "launch-collection", token, runSavedDrafts, ...(saveDrafts === undefined ? {} : { saveDrafts }) }).then((result) => {
+                onLaunch={(token, runSavedDrafts, saveDrafts) => void channel.current?.send({ type: "launch-collection", token, runSavedDrafts, ...(saveDrafts === undefined ? {} : { saveDrafts }) }).then((result) => {
+                  setError(result.ok ? "" : result.error ?? "That command did not succeed.");
                   if (saveDrafts && result?.ok && collectionSelection.current !== null) {
                     setCollectionPreview(null);
                     void send({ type: "preview-collection", selection: collectionSelection.current });
@@ -954,6 +996,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 onClearPreview={() => setCollectionPreview(null)}
               />
               {collectionResult !== "" && <p role="status">{collectionResult}</p>}
+              <BatchPanel
+                batches={batches}
+                progress={batchProgress}
+                view={batchView}
+                onView={setBatchView}
+                onOpenRun={(runId) => void send({ type: "open-run", runId }).then(() => setPlace("case"))}
+                onCancel={() => void channel.current?.send({ type: "cancel-run" })}
+              />
               {place === "library" && <><LibraryPanel
                 projects={projects}
                 groups={groups}
@@ -2313,13 +2363,31 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   aria-labelledby={tab === "instructions" ? "tab-instructions" : "tab-results"}
                   className="tabpanel"
                 >
+                  {returnRunId !== null && !viewingPastRun && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        void send({ type: "open-run", runId: returnRunId });
+                        setReturnRunId(null);
+                      }}
+                    >
+                      Back to the run result
+                    </button>
+                  )}
+                  {tab === "results" && viewingPastRun && batchView.batchId !== null && (
+                    <button type="button" className="secondary" onClick={() => setPlace("library")}>
+                      Back to batch results
+                    </button>
+                  )}
                   {tab === "instructions" ? (
                     <InstructionsPanel workspace={workspace} />
                   ) : (
                     <ResultsPanel
                       workspace={workspace}
-                      onGoToStep={goToStep}
+                      onGoToStep={editFailingStep}
                       run={{
+                        ...(viewingPastRun ? { revisionNumber: pastRevision } : {}),
                         summary: runSummary,
                         steps: runSteps,
                         running,

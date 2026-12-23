@@ -194,6 +194,22 @@ export interface StoredRun extends StoredRunSummary {
   readonly steps: readonly StoredRunStep[];
 }
 
+export interface StoredBatchRow {
+  readonly state: "queued" | "active" | "completed";
+  readonly groupName: string;
+  readonly planned: Omit<StoredRun, "stale">;
+  readonly run: StoredRun | null;
+}
+
+export interface StoredBatch {
+  readonly batchId: string;
+  readonly startedAt: string;
+  readonly finishedAt: string | null;
+  readonly status: "running" | "finished" | "cancelled" | "interrupted";
+  readonly cancelledDispatch: boolean;
+  readonly rows: readonly StoredBatchRow[];
+}
+
 export interface PublishOptions {
   readonly expectedActiveRevisionId?: string | null;
   readonly note?: string;
@@ -303,6 +319,27 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 
 CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_uuid, started_at);
+
+CREATE TABLE IF NOT EXISTS batches (
+  batch_id     TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  started_at   TEXT NOT NULL,
+  finished_at  TEXT,
+  status       TEXT NOT NULL,
+  cancelled    INTEGER NOT NULL DEFAULT 0,
+  owner_pid    INTEGER NOT NULL,
+  frozen       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS batch_rows (
+  batch_id   TEXT NOT NULL REFERENCES batches(batch_id),
+  position   INTEGER NOT NULL,
+  state      TEXT NOT NULL,
+  run_id     TEXT NOT NULL,
+  group_name TEXT NOT NULL,
+  planned    TEXT NOT NULL,
+  PRIMARY KEY (batch_id, position)
+);
 
 CREATE TABLE IF NOT EXISTS credential_bindings (
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
@@ -1527,6 +1564,108 @@ export class WorkspaceStore {
         { ...candidate, revisionId: newUuid() },
         { expectedActiveRevisionId: candidate.revisionId },
       );
+    });
+  }
+
+  createBatch(batch: {
+    batchId: string;
+    workspaceId: string;
+    startedAt: string;
+    ownerPid: number;
+    frozen: string;
+    rows: readonly { groupName: string; planned: Omit<StoredRun, "stale"> }[];
+  }): void {
+    this.#transaction(() => {
+      this.#prepare(
+        `INSERT INTO batches (batch_id, workspace_id, started_at, status, owner_pid, frozen)
+         VALUES (?, ?, ?, 'running', ?, ?)`,
+      ).run(batch.batchId, batch.workspaceId, batch.startedAt, batch.ownerPid, batch.frozen);
+      for (const [position, row] of batch.rows.entries()) {
+        this.#prepare(
+          `INSERT INTO batch_rows (batch_id, position, state, run_id, group_name, planned)
+           VALUES (?, ?, 'queued', ?, ?, ?)`,
+        ).run(batch.batchId, position, row.planned.runId, row.groupName, JSON.stringify(row.planned));
+      }
+    });
+  }
+
+  activateBatchRow(batchId: string, position: number): void {
+    this.#prepare("UPDATE batch_rows SET state = 'active' WHERE batch_id = ? AND position = ?").run(
+      batchId,
+      position,
+    );
+  }
+
+  completeBatchRow(batchId: string, position: number, record: Omit<StoredRun, "stale">): void {
+    this.#transaction(() => {
+      this.recordRun(record);
+      this.#prepare(
+        "UPDATE batch_rows SET state = 'completed' WHERE batch_id = ? AND position = ?",
+      ).run(batchId, position);
+    });
+  }
+
+  finishBatch(batchId: string, status: "finished" | "cancelled" | "interrupted", at: string): void {
+    this.#prepare(
+      "UPDATE batches SET status = ?, finished_at = ?, cancelled = ? WHERE batch_id = ?",
+    ).run(status, at, status === "cancelled" ? 1 : 0, batchId);
+  }
+
+  recoverInterruptedBatches(isAlive: (batchId: string, ownerPid: number) => boolean): number {
+    const running = this.#prepare(
+      "SELECT batch_id, owner_pid FROM batches WHERE status = 'running'",
+    ).all() as SqlRow[];
+    let recovered = 0;
+    for (const batch of running) {
+      const batchId = text(batch, "batch_id");
+      if (isAlive(batchId, Number(batch["owner_pid"]))) continue;
+      const unfinished = this.#prepare(
+        "SELECT position, state, planned FROM batch_rows WHERE batch_id = ? AND state != 'completed'",
+      ).all(batchId) as SqlRow[];
+      this.#transaction(() => {
+        for (const row of unfinished) {
+          const planned = JSON.parse(text(row, "planned")) as Omit<StoredRun, "stale">;
+          const active = text(row, "state") === "active";
+          const reason = active
+            ? "The service was interrupted while this row was running. Start a new run."
+            : "The service was interrupted before this row started. Start a new run.";
+          this.completeBatchRow(batchId, Number(row["position"]), {
+            ...planned,
+            outcome: active ? "blocked" : "not-executed",
+            reason,
+            steps: planned.steps.map((step) => ({ ...step, reason })),
+          });
+        }
+        this.finishBatch(batchId, "interrupted", new Date().toISOString());
+      });
+      recovered += 1;
+    }
+    return recovered;
+  }
+
+  listBatches(workspaceId: string, limit = 20): readonly StoredBatch[] {
+    const batches = this.#prepare(
+      `SELECT batch_id, started_at, finished_at, status, cancelled FROM batches
+        WHERE workspace_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+    ).all(workspaceId, limit) as SqlRow[];
+    return batches.map((batch) => {
+      const batchId = text(batch, "batch_id");
+      const rows = this.#prepare(
+        "SELECT state, run_id, group_name, planned FROM batch_rows WHERE batch_id = ? ORDER BY position",
+      ).all(batchId) as SqlRow[];
+      return {
+        batchId,
+        startedAt: text(batch, "started_at"),
+        finishedAt: optional(batch, "finished_at"),
+        status: text(batch, "status") as StoredBatch["status"],
+        cancelledDispatch: Number(batch["cancelled"]) === 1,
+        rows: rows.map((row) => ({
+          state: text(row, "state") as StoredBatchRow["state"],
+          groupName: text(row, "group_name"),
+          planned: JSON.parse(text(row, "planned")) as Omit<StoredRun, "stale">,
+          run: this.readRun(text(row, "run_id")),
+        })),
+      };
     });
   }
 

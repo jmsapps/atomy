@@ -103,6 +103,51 @@ for (const target of TARGETS) {
       expect(record.steps.find((step) => step.stepId === "heading")?.status).toBe("unexecuted");
     });
 
+    test("cancelling closes the active row instead of waiting it out", async () => {
+      const controller = new AbortController();
+      const stuck = sectionsWith(loginCase(), "stuck", "Stuck", [
+        { id: "never", kind: "assert", enabled: true, property: "visibility", operator: "visible", target: { role: "heading", name: "Never shown" } },
+      ]);
+      const began = Date.now();
+      const record = await runCase(freezePlan(stuck, { baseUrl: target.url }), {
+        credentials: CREDENTIALS,
+        headless: true,
+        timeoutMs: 60_000,
+        signal: controller.signal,
+        onProgress: (step) => {
+          if (step.stepId === "password") setTimeout(() => controller.abort(), 500);
+        },
+      });
+
+      expect(record.outcome).toBe("cancelled");
+      expect(Date.now() - began).toBeLessThan(30_000);
+      expect(record.steps.at(-1)).toMatchObject({ stepId: "never", status: "unexecuted", errorCategory: "cancelled" });
+    });
+
+    test("a manual-only case is incomplete without launching a browser", async () => {
+      const manual = loginCase();
+      const byHand: CaseDefinition = {
+        ...manual,
+        sections: [{ id: "hand", name: "Hand", steps: [{ id: "inbox", kind: "manual", enabled: true, description: "Check the inbox." }] }],
+      };
+      const record = await runCase(freezePlan(byHand, { baseUrl: target.url }), {
+        browsers: { launch: () => { throw new Error("no browser expected"); } } as never,
+      });
+
+      expect(record.outcome).toBe("incomplete");
+      expect(record.browser).toBeNull();
+    });
+
+    test("an unavailable browser blocks the row", async () => {
+      const record = await runCase(freezePlan(loginCase(), { baseUrl: target.url }), {
+        credentials: CREDENTIALS,
+        browsers: { launch: () => Promise.reject(new Error("missing")) } as never,
+      });
+
+      expect(record.outcome).toBe("blocked");
+      expect(record.steps.every((step) => step.status === "unexecuted")).toBe(true);
+    });
+
     test("an evidence-free run of actions alone cannot pass", async () => {
       const base = loginCase();
       const actionsOnly: CaseDefinition = {

@@ -1,13 +1,5 @@
-import { slugify } from "@atomy/core";
+import { rollUpVerdicts, slugify, VERDICTS, verdictWording } from "@atomy/core";
 import type { StoredRun, StoredRunStep } from "./workspace-store.js";
-
-const OUTCOME_WORDING: Record<string, string> = {
-  passed: "Passed",
-  failed: "Failed",
-  blocked: "Blocked",
-  cancelled: "Cancelled",
-  incomplete: "Incomplete",
-};
 
 function firstFailure(run: StoredRun): StoredRunStep | undefined {
   return run.steps.find((step) => step.status === "failed");
@@ -27,7 +19,7 @@ function framingWarnings(run: StoredRun): readonly string[] {
  * never implies a pass.
  */
 export function actualResultFor(run: StoredRun): string {
-  const outcome = OUTCOME_WORDING[run.outcome] ?? run.outcome;
+  const outcome = verdictWording(run.outcome);
   const parts: string[] = [];
 
   const failure = firstFailure(run);
@@ -62,16 +54,16 @@ export function actualResultForRows(runs: readonly StoredRun[]): string {
   if (runs.length === 0) return "Not executed";
   if (runs.length === 1) return actualResultFor(runs[0]!);
 
-  const counts = new Map<string, number>();
-  for (const run of runs) counts.set(run.outcome, (counts.get(run.outcome) ?? 0) + 1);
-
-  const everyRowPassed = runs.every((run) => run.outcome === "passed");
-  const tally = [...counts.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([outcome, count]) => `${count} ${outcome}`)
+  const outcomes = runs.map((run) => run.outcome);
+  const tally = VERDICTS.map((verdict) => ({
+    verdict,
+    count: outcomes.filter((outcome) => outcome === verdict).length,
+  }))
+    .filter((entry) => entry.count > 0)
+    .map((entry) => `${entry.count} ${entry.verdict}`)
     .join(", ");
 
-  const parts = [`${everyRowPassed ? "Passed" : "Failed"} — ${runs.length} rows: ${tally}`];
+  const parts = [`${verdictWording(rollUpVerdicts(outcomes))} — ${runs.length} rows: ${tally}`];
   for (const run of runs) {
     if (run.outcome === "passed") continue;
     parts.push(`row ${run.datasetRowId ?? run.runId}: ${actualResultFor(run)}`);

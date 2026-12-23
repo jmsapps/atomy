@@ -8,7 +8,15 @@ import {
   updateStep,
   type CaseDraft,
 } from "./case-draft.js";
-import { firstFailure, instructionRows, summarize, type RunResult } from "./run-results.js";
+import {
+  countVerdicts,
+  firstFailure,
+  instructionRows,
+  rollUpVerdicts,
+  summarize,
+  VERDICTS,
+  type RunResult,
+} from "./run-results.js";
 
 function loginDraft(): CaseDraft {
   let draft = createDraft("Login");
@@ -150,5 +158,25 @@ describe("reviewed wording (EDIT-03)", () => {
     const reset = { ...changed, description: "", descriptionBasis: "" };
     expect(isOverrideStale(reset)).toBe(false);
     expect(instructionFor(reset)).toBe(generatedInstruction(reset));
+  });
+});
+
+describe("RUN-03 batch verdicts", () => {
+  it("takes the first present verdict in the specified order", () => {
+    expect(rollUpVerdicts([...VERDICTS].reverse())).toBe("failed");
+    for (const [index, verdict] of VERDICTS.entries()) {
+      expect(rollUpVerdicts(VERDICTS.slice(index))).toBe(verdict);
+    }
+    expect(rollUpVerdicts(["passed", "blocked"])).toBe("blocked");
+  });
+
+  it("passes only a nonempty selection that entirely passed", () => {
+    expect(rollUpVerdicts([])).toBe("not-executed");
+    expect(rollUpVerdicts(["passed", "passed"])).toBe("passed");
+  });
+
+  it("counts a cancellation that stopped dispatch between rows", () => {
+    expect(rollUpVerdicts(["passed", "not-executed"], { cancelledDispatch: true })).toBe("cancelled");
+    expect(countVerdicts(["passed", "passed", "failed"])).toMatchObject({ passed: 2, failed: 1, blocked: 0 });
   });
 });

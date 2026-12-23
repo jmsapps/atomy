@@ -324,6 +324,7 @@ export interface RunCaseCommand {
 
 export type CollectionCommand =
   | { readonly type: "list-collections" }
+  | { readonly type: "list-batches" }
   | { readonly type: "preview-collection"; readonly selection: CollectionSelection }
   | { readonly type: "launch-collection"; readonly token: string; readonly runSavedDrafts: boolean; readonly saveDrafts?: boolean }
   | { readonly type: "save-selection-suite"; readonly name: string; readonly caseUuids: readonly string[]; readonly suiteUuid?: string; readonly expectedRevisionId?: string };
@@ -581,9 +582,57 @@ export interface RunSummaryMessage {
   readonly revisionId?: string;
   readonly datasetRowId?: string | null;
   readonly profile?: string | null;
+  readonly caseUuid?: string;
+}
+
+export interface BatchRowMessage {
+  readonly tcid: string;
+  readonly caseName: string;
+  readonly caseUuid: string;
+  readonly groupName: string;
+  readonly datasetRowId: string | null;
+  readonly state: "queued" | "active" | "completed";
+  readonly outcome: string | null;
+  readonly reason: string | null;
+  readonly runId: string | null;
+  readonly stale: boolean;
+}
+
+export interface BatchMessage {
+  readonly batchId: string;
+  readonly startedAt: string;
+  readonly finishedAt: string | null;
+  readonly status: "running" | "finished" | "cancelled" | "interrupted";
+  readonly outcome: string | null;
+  readonly rows: readonly BatchRowMessage[];
+}
+
+export interface BatchesEvent {
+  readonly type: "batches";
+  readonly batches: readonly BatchMessage[];
+}
+
+export interface BatchProgressEvent {
+  readonly type: "batch-progress";
+  readonly batchId: string;
+  readonly projectName: string;
+  readonly startedAt: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly completedCases: number;
+  readonly totalCases: number;
+  readonly outcomes: readonly string[];
+  readonly active: {
+    readonly tcid: string;
+    readonly datasetRowId: string | null;
+    readonly stepNumber: number;
+    readonly stepCount: number;
+    readonly instruction: string | null;
+  } | null;
 }
 
 export interface RunStepMessage {
+  readonly evidence?: "available" | "expired";
   readonly stepId: string;
   readonly occurrence?: string;
   readonly instruction: string;
@@ -641,6 +690,7 @@ export interface CheckpointEvent {
 }
 
 export interface RunOpenedEvent {
+  readonly revisionNumber?: number | null;
   readonly type: "run-opened";
   readonly summary: RunSummaryMessage;
   readonly steps: readonly RunStepMessage[];
@@ -1024,6 +1074,8 @@ export type ServerEvent =
   | CollectionsEvent
   | CollectionPreviewEvent
   | CollectionFinishedEvent
+  | BatchesEvent
+  | BatchProgressEvent
   | CaseOpenedEvent
   | RunProgressEvent
   | RunFinishedEvent
@@ -1075,6 +1127,7 @@ const SIMPLE_TYPES = new Set([
   "inspect",
   "discover-fields",
   "cancel-run",
+  "list-batches",
   "cancel-import",
 ]);
 

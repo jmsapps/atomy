@@ -1111,7 +1111,7 @@ test.describe("fixing a shared block from its failing step (ST-12.3, MVP-11)", (
     await page.getByRole("button", { name: "Run", exact: true }).click();
     await expect(page.locator("#run-outcome")).toContainText("Failed", { timeout: 60_000 });
 
-    const failing = page.getByRole("button", { name: /^Go to failing step/ });
+    const failing = page.getByRole("button", { name: /^Edit failing step/ });
     await failing.click();
     await expect(page.locator("#block-child")).toContainText("Log on");
     await expect(page.locator("#block-child-owner")).toContainText("Login");

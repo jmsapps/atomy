@@ -8,8 +8,10 @@ import {
   type SuitePlan,
   type RunBlocker,
   type RunPlan,
+  type Verdict,
 } from "@atomy/core";
 import { join } from "node:path";
+import type { Browser } from "playwright";
 import { BrowserService } from "./browser-service.js";
 import { restoreAndCapture } from "./framing-runtime.js";
 import {
@@ -24,7 +26,7 @@ import {
 } from "./step-execution.js";
 
 /** RUN-05 outcomes. "incomplete" ran cleanly but cannot earn a pass. */
-export type RunOutcome = "passed" | "failed" | "blocked" | "cancelled" | "incomplete";
+export type RunOutcome = Verdict;
 export type StepStatus = "passed" | "failed" | "skipped" | "unexecuted" | "manual-gap";
 export type ErrorCategory = "assertion" | "capture" | "environment" | "validation" | "cancelled";
 
@@ -172,6 +174,21 @@ function blockedRecord(
   };
 }
 
+function manualRecord(plan: RunPlan, startedAt: string): RunRecord {
+  const steps = withBlockRevisions(
+    plan,
+    plan.steps.map((planned) => ({
+      ...unexecuted(planned, "this step is performed by hand"),
+      status: "manual-gap" as const,
+    })),
+  );
+  return {
+    ...blockedRecord(plan, [], startedAt),
+    ...classifyRun(plan, steps),
+    steps,
+  };
+}
+
 function unexecuted(planned: PlannedStep, reason: string): RunStepRecord {
   return {
     occurrence: planned.occurrence,
@@ -191,16 +208,16 @@ export function classifyRun(
   plan: RunPlan,
   steps: readonly RunStepRecord[],
 ): { outcome: RunOutcome; reason: string | null } {
-  if (steps.some((step) => step.errorCategory === "cancelled")) {
-    return { outcome: "cancelled", reason: "the run was cancelled" };
-  }
-
   const failure = steps.find((step) => step.status === "failed");
   if (failure !== undefined) {
     return {
       outcome: "failed",
       reason: failure.reason ?? `${failure.stepId} failed`,
     };
+  }
+
+  if (steps.some((step) => step.errorCategory === "cancelled")) {
+    return { outcome: "cancelled", reason: "the run was cancelled" };
   }
 
   // A step that never ran — skipped or unexecuted — cannot be part of a pass.
@@ -223,6 +240,10 @@ export function classifyRun(
   if (plan.diagnostic) {
     // EDIT-04 / RUN-05: a partial range is diagnostic, whatever its steps did.
     return { outcome: "incomplete", reason: "this was a diagnostic range, not a full run" };
+  }
+
+  if ((plan.disabledChecks ?? 0) > 0) {
+    return { outcome: "incomplete", reason: "a required check is disabled" };
   }
 
   const behavioural = plan.steps.filter((planned) => planned.step.kind === "assert");
@@ -296,6 +317,9 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   // CRED-01: everything this run may fill, resolved once before anything opens.
   const values =
     options.credentialValues ?? credentialValues(options.credentials);
+  if (plan.steps.length > 0 && plan.steps.every((planned) => planned.step.kind === "manual")) {
+    return manualRecord(plan, startedAt);
+  }
   const blockers = preflight(plan, { credentials: boundReferences(values) });
   if (blockers.length > 0) return blockedRecord(plan, blockers, startedAt);
 
@@ -307,10 +331,21 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   const browsers =
     options.browsers ??
     new BrowserService({ settings: { replay: options.headless === false ? "headed" : "headless" } });
-  const { browser, plan: launch } = await browsers.launch("run");
-  const renderingProfile = browsers.profileFor(launch);
+  let renderingProfile: string | null = null;
+  let browser: Browser | null = null;
+  let abort: (() => void) | null = null;
+  const cancelled = (): boolean => options.signal?.aborted === true;
+  const interrupted = (planned: PlannedStep): RunStepRecord => ({
+    ...unexecuted(planned, "the run was cancelled"),
+    errorCategory: "cancelled",
+  });
   try {
-    const context = await browser.newContext({ viewport: launch.viewport });
+    const launched = await browsers.launch("run");
+    browser = launched.browser;
+    renderingProfile = browsers.profileFor(launched.plan);
+    const context = await browser.newContext({ viewport: launched.plan.viewport });
+    abort = () => void context.close().catch(() => undefined);
+    options.signal?.addEventListener("abort", abort, { once: true });
     const page = await context.newPage();
     const execution: ExecutionContext = {
       page,
@@ -341,17 +376,8 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         continue;
       }
 
-      if (options.signal?.aborted === true) {
-        // Cancellation keeps completed results and marks the rest unexecuted.
-        steps.push({
-          occurrence: planned.occurrence,
-          stepId: planned.stepId,
-          instruction: planned.instruction,
-          status: "unexecuted",
-          reason: "the run was cancelled",
-          errorCategory: "cancelled",
-          durationMs: 0,
-        });
+      if (cancelled()) {
+        steps.push(interrupted(planned));
         stopped = "the run was cancelled";
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
@@ -397,6 +423,11 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
 
         // SHOT-04: a warning never fails the checkpoint; a hard failure always does.
         const failed = outcome.status === "failed" || outcome.status === "unavailable";
+        if (failed && cancelled()) {
+          steps.push(interrupted(planned));
+          stopped = "the run was cancelled";
+          continue;
+        }
         steps.push({
           occurrence: planned.occurrence,
           stepId: planned.stepId,
@@ -450,6 +481,11 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           });
         }
       } catch (cause) {
+        if (cancelled()) {
+          steps.push(interrupted(planned));
+          stopped = "the run was cancelled";
+          continue;
+        }
         const failure = cause instanceof StepFailure ? cause : null;
         const message =
           cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
@@ -479,18 +515,26 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
       }
     }
 
-    await settle(page, Math.min(timeoutMs, 2000));
+    if (!cancelled()) await settle(page, Math.min(timeoutMs, 2000));
     await context.close();
+  } catch {
+    if (!cancelled()) blocked = "the browser could not be started or stopped responding";
+    const reason = blocked ?? "the run was cancelled";
+    for (const planned of plan.steps.slice(steps.length)) {
+      steps.push(cancelled() ? interrupted(planned) : unexecuted(planned, reason));
+    }
   } finally {
-    await browser.close();
+    if (abort !== null) options.signal?.removeEventListener("abort", abort);
+    await browser?.close().catch(() => undefined);
   }
 
   const redact = redactor(values);
   const sanitized = steps.map((step) => redactStep(step, redact));
+  const classified = classifyRun(plan, sanitized);
   const { outcome, reason } =
-    blocked === null
-      ? classifyRun(plan, sanitized)
-      : { outcome: "blocked" as RunOutcome, reason: blocked };
+    blocked === null || classified.outcome === "failed" || classified.outcome === "cancelled"
+      ? classified
+      : { outcome: "blocked" as const, reason: blocked };
   return {
     ...provenance(plan),
     runId: newUuid(),

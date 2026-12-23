@@ -18,6 +18,7 @@ export * from "./cli-verbs.js";
 export * from "./capture.js";
 export * from "./framing-runtime.js";
 export * from "./visual-compare.js";
+export * from "./batch.js";
 export * from "./workbook.js";
 export * from "./workbook-import.js";
 export * from "./report-text.js";

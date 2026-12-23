@@ -35,6 +35,7 @@ export interface RunPlan {
   readonly requiredCredentials: readonly string[];
   /** EDIT-04: a partial range is diagnostic and can never be a full pass. */
   readonly diagnostic: boolean;
+  readonly disabledChecks?: number;
   /** Steps that run only to reach the range, in the order they will run. */
   readonly setupStepIds: readonly string[];
   /** EDIT-04: setup actions whose replay repeats something the application did. */
@@ -123,8 +124,15 @@ export function freezePlan(
     definition.sections.filter((section) => section.enabled !== false).map((section) => section.id),
   );
 
+  const expanded = expandCase(definition, options.resolveBlock ?? (() => null));
+  const disabledChecks = expanded.filter(
+    (entry) =>
+      entry.step.kind === "assert" &&
+      (!enabledSections.has(entry.sectionId) || entry.step.enabled === false),
+  ).length;
+
   // DATA-04: references expand here, so everything downstream sees one flat list.
-  const all: PlannedStep[] = expandCase(definition, options.resolveBlock ?? (() => null))
+  const all: PlannedStep[] = expanded
     .filter((entry) => enabledSections.has(entry.sectionId) && entry.step.enabled !== false)
     .map((entry) => {
       // RUN-01: the row's values are folded in here, once, before anything runs.
@@ -172,6 +180,7 @@ export function freezePlan(
 
   return {
     diagnostic,
+    ...(disabledChecks === 0 ? {} : { disabledChecks }),
     datasetRowId: row?.id ?? null,
     setupStepIds: setup.map((planned) => planned.stepId),
     repeatedSubmissions,
