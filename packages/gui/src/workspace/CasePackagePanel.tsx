@@ -1,20 +1,5 @@
-import { useState } from "react";
-
-interface Review {
-  id: string;
-  tcid: string;
-  incoming: string;
-  local: string | null;
-  collision: boolean;
-  replace: boolean;
-  reused: boolean;
-  changes: { field: string; before: string | null; after: string | null }[];
-  moves: { name: string; before: number; after: number }[];
-  /** PKG-02: the pinned blocks that travelled with this case. */
-  blocks: { id: string; name: string; revisionId: string; known: boolean }[];
-  /** OPS-03: the versions this package was written at and what reading it needed. */
-  migration: string[];
-}
+import { useRef, useState } from "react";
+import { ImportReview, type Decisions, type ImportView } from "./ImportReview.js";
 
 export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
   token: string;
@@ -22,9 +7,10 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
   dirty: boolean;
   onImported(): void;
 }) {
-  const [review, setReview] = useState<Review | null>(null);
+  const [review, setReview] = useState<ImportView | null>(null);
+  const [decisions, setDecisions] = useState<Decisions>({});
+  const latest = useRef(0);
   const [exportReview, setExportReview] = useState<{ source: string; revisionId: string; uuid: string } | null>(null);
-  const [copyTcid, setCopyTcid] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,15 +36,29 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
     return response;
   }
 
-  function decide(decision: string) {
-    const current = review;
-    if (current === null) return;
+  function post(path: string, id: string, body: object) {
+    return fetch(url(path, { id }), { method: "POST", body: JSON.stringify(body) }).then(checked);
+  }
+
+  function decide(next: Decisions) {
+    if (review === null) return;
+    setDecisions(next);
+    const sequence = ++latest.current;
     void perform(async () => {
-      const response = await checked(await fetch(url("commit", {
-        id: current.id, decision, tcid: copyTcid,
-      }), { method: "POST" }));
-      const { receipt } = await response.json() as { receipt: string };
-      setNotice("Case package " + receipt + ".");
+      const response = await post("review", review.id, { decisions: next });
+      const view = await response.json() as ImportView;
+      if (sequence === latest.current) setReview(view);
+    });
+  }
+
+  function confirm() {
+    if (review === null) return;
+    void perform(async () => {
+      const response = await post("commit", review.id, { decisions, basis: review.basis });
+      const { landed } = await response.json() as { landed: { id: string; outcome: string }[] };
+      setNotice(landed.length === 0
+        ? "Case package reviewed. Nothing changed."
+        : "Case package imported: " + landed.map((entry) => entry.id + " " + entry.outcome).join(", ") + ".");
       setReview(null);
       onImported();
     });
@@ -102,54 +102,20 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
         setReview(null);
         void perform(async () => {
           const response = await checked(await fetch(url("preview"), { method: "POST", body: file }));
-          const next = await response.json() as Review;
-          setReview(next);
-          setCopyTcid(next.tcid + "-COPY");
+          latest.current += 1;
+          setDecisions({});
+          setReview(await response.json() as ImportView);
         });
       }} />
     </div>
-    {review && <div>
-      <h3>Review {review.tcid}</h3>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "1rem" }}>
-        <div><h4>Local revision</h4><pre style={{ overflow: "auto" }}>{review.local ?? "No local case with this ID."}</pre></div>
-        <div><h4>Incoming revision</h4><pre style={{ overflow: "auto" }}>{review.incoming}</pre></div>
-      </div>
-      <ul aria-label="Versions and migration" id="package-migration">
-        {review.migration.map((line, index) => <li key={index}>{line}</li>)}
-      </ul>
-      {review.changes.length > 0 && <table className="grid" aria-label="Changed fields">
-        <thead><tr><th>Field</th><th>Local</th><th>Incoming</th></tr></thead>
-        <tbody>{review.changes.map((change) => <tr key={change.field}>
-          <th scope="row">{change.field}</th>
-          <td>{change.before ?? "Absent"}</td>
-          <td>{change.after ?? "Absent"}</td>
-        </tr>)}</tbody>
-      </table>}
-      {review.moves.length > 0 && <ul aria-label="Section moves">
-        {review.moves.map((move, index) => <li key={index}>
-          {move.name} moved from position {move.before} to {move.after}
-        </li>)}
-      </ul>}
-      {review.blocks.length > 0 && <ul aria-label="Blocks this case pins" id="package-blocks">
-        {review.blocks.map((block) => <li key={block.revisionId}>
-          {block.id} — {block.name} — {block.known
-            ? "already in this workspace"
-            : "will be added without changing any case already here"}
-        </li>)}
-      </ul>}
-      {review.reused && <p>This revision is already in the library.</p>}
-      <div className="actions">
-        {review.collision
-          ? <button type="button" disabled={busy} onClick={() => decide("keep")}>Keep existing</button>
-          : <button type="button" disabled={busy} onClick={() => decide("add")}>Add case</button>}
-        {review.replace && !review.reused &&
-          <button type="button" disabled={busy} onClick={() => decide("replace")}>Replace active revision</button>}
-        <label htmlFor="package-copy-id">Copy case ID</label>
-        <input id="package-copy-id" value={copyTcid} onChange={(event) => setCopyTcid(event.target.value)} />
-        <button type="button" disabled={busy || !copyTcid.trim()} onClick={() => decide("copy")}>Import as copy</button>
-        <button type="button" disabled={busy} onClick={() => setReview(null)}>Cancel import</button>
-      </div>
-    </div>}
+    {review && <ImportReview key={review.id} view={review} decisions={decisions} busy={busy}
+      onDecide={decide}
+      onConfirm={confirm}
+      onCancel={() => setReview(null)}
+      onSupply={(file) => void perform(async () => {
+        const response = await checked(await fetch(url("supply", { id: review.id }), { method: "POST", body: file }));
+        setReview(await response.json() as ImportView);
+      })} />}
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
   </section>;

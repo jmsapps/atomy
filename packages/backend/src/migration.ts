@@ -19,6 +19,7 @@ import { toCaseYaml } from "./definition-io.js";
 import {
   decodePayload,
   kindForPath,
+  historyOf,
   manifestRoots,
   parsePayload,
   verifyGraphArchive,
@@ -121,6 +122,7 @@ interface StagedPayloads {
   readonly payloads: readonly RawPayload[];
   readonly roots: readonly GraphRoot[];
   readonly assets: readonly { assetId: string; bytes: Buffer }[];
+  readonly history?: readonly unknown[];
 }
 
 function describeRaw(raw: Record<string, unknown>): string {
@@ -130,7 +132,7 @@ function describeRaw(raw: Record<string, unknown>): string {
 
 /** PKG-02 → format 2: one case and the blocks it pins, as a graph, dependencies first. */
 async function liftCasePackage(bytes: Buffer): Promise<StagedPayloads> {
-  const { definition, blocks } = await readCasePackage(bytes);
+  const { definition, blocks, history } = await readCasePackage(bytes);
   const asRaw = (value: EntityDefinition): Record<string, unknown> =>
     JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
   return {
@@ -140,6 +142,7 @@ async function liftCasePackage(bytes: Buffer): Promise<StagedPayloads> {
     ],
     roots: [{ kind: "case", revisionId: definition.revisionId }],
     assets: [],
+    ...(history === undefined ? {} : { history }),
   };
 }
 
@@ -173,7 +176,12 @@ async function stageGraphPayloads(bytes: Buffer): Promise<StagedPayloads> {
     payloads.push({ kind, raw });
   }
 
-  return { payloads, roots: manifestRoots(manifest, (revisionId) => carried.has(revisionId)), assets };
+  return {
+    payloads,
+    roots: manifestRoots(manifest, (revisionId) => carried.has(revisionId)),
+    assets,
+    ...historyOf(manifest),
+  };
 }
 
 const FOLDER_OF: Record<EntityKind, string> = {
@@ -397,7 +405,11 @@ export async function stageMigration(
     original,
   };
 
-  return { summary, migrated: ok ? { roots, entities, assets: staged.assets } : null };
+  const history = regeneratedPins.length === 0 ? staged.history : undefined;
+  return {
+    summary,
+    migrated: ok ? { roots, entities, assets: staged.assets, ...(history === undefined ? {} : { history }) } : null,
+  };
 }
 
 /** OPS-03: the migration happens here, and only after a person has seen the summary. */

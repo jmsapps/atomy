@@ -9,6 +9,7 @@ export * from "./definition-io.js";
 export * from "./case-package.js";
 export * from "./graph-package.js";
 export * from "./graph-import.js";
+export * from "./import-review.js";
 export * from "./asset-vault.js";
 export * from "./zip-reader.js";
 export * from "./workspace-store.js";

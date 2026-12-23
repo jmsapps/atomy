@@ -1,3 +1,7 @@
+import { combineRevisions, type Combination } from "./combine.js";
+import type { DatasetDefinition } from "./datasets.js";
+import type { CaseDefinition } from "./definition.js";
+import type { Step } from "./case-draft.js";
 import { describe, expect, it } from "vitest";
 import {
   addSection,
@@ -921,5 +925,81 @@ describe("numbered steps (PROJ-02, PROJ-04)", () => {
     expect(
       validateDefinition(draftToDefinition(moved, identity) as never),
     ).toEqual([]);
+  });
+});
+
+describe("three-way combination (ST-16.1, MVP-20, MVP-21)", () => {
+  const check: Step = { id: "dashboard", kind: "assert", enabled: true, operator: "visible", target: { role: "heading", name: "Dashboard" } };
+  const menu: Step = { id: "menu", kind: "assert", enabled: true, operator: "visible", target: { role: "button", name: "Account menu" } };
+  const shot: Step = { id: "shot", kind: "screenshot", enabled: true, caption: "Dashboard", after: "dashboard" };
+  const total: Step = { id: "total", kind: "assert", enabled: true, property: "text", operator: "equals", expected: "1", target: { role: "status", name: "Total" } };
+
+  function saved(...steps: Step[]): CaseDefinition {
+    return { schemaVersion: 2, kind: "case", uuid: "u", id: "LOGIN-001", name: "Login", revisionId: "r", sections: [{ id: "main", name: "Main", steps }] };
+  }
+  const ids = (result: Combination): string[] => (result.definition as CaseDefinition).sections[0]!.steps.map((step) => step.id);
+
+  it("keeps a screenshot and a check added at one position, once each, in the chosen order", () => {
+    const [base, mine, theirs] = [saved(check), saved(check, shot), saved(check, menu)];
+    const open = combineRevisions(base, mine, theirs);
+    expect(open.unresolved).toEqual(["order:section:main:step:dashboard"]);
+
+    const chosen = combineRevisions(base, mine, theirs, {
+      "order:section:main:step:dashboard": { order: ["step:menu", "step:shot"] },
+    });
+    expect(chosen.unresolved).toEqual([]);
+    expect(chosen.problems).toEqual([]);
+    expect(ids(chosen)).toEqual(["dashboard", "menu", "shot"]);
+  });
+
+  it("shows an identical addition once and lets a change be left out", () => {
+    const both = combineRevisions(saved(check), saved(check, menu), saved(check, menu));
+    expect(ids(both)).toEqual(["dashboard", "menu"]);
+    expect(both.changes).toEqual([expect.objectContaining({ key: "add:step:menu", side: "both" })]);
+    const left = combineRevisions(saved(check), saved(check), saved(check, menu), { "add:step:menu": { include: false } });
+    expect(ids(left)).toEqual(["dashboard"]);
+  });
+
+  it("requires a decision for competing values and accepts either side or an edit", () => {
+    const [base, mine, theirs] = [saved(total), saved({ ...total, expected: "2" }), saved({ ...total, expected: "3" })];
+    const key = "edit:step:total:expected";
+    expect(combineRevisions(base, mine, theirs).unresolved).toEqual([key]);
+    for (const [decision, expected] of [[{ side: "mine" }, "2"], [{ side: "theirs" }, "3"], [{ value: "4" }, "4"]] as const) {
+      const result = combineRevisions(base, mine, theirs, { [key]: decision });
+      expect(result.unresolved).toEqual([]);
+      expect((result.definition as CaseDefinition).sections[0]!.steps[0]!.expected).toBe(expected);
+    }
+  });
+
+  it("distinguishes a move from an edit and asks about removal against modification", () => {
+    const moved = combineRevisions(saved(check, menu), saved(menu, check), saved(check, { ...menu, caseSensitive: true }));
+    expect(moved.changes.map((change) => change.type).sort()).toEqual(["edit", "move"]);
+    expect(moved.unresolved).toEqual([]);
+
+    const removal = combineRevisions(saved(check, total), saved(check), saved(check, { ...total, expected: "9" }));
+    expect(removal.unresolved).toEqual(["remove:step:total"]);
+    expect(ids(combineRevisions(saved(check, total), saved(check), saved(check, { ...total, expected: "9" }), { "remove:step:total": { side: "mine" } }))).toEqual(["dashboard"]);
+  });
+
+  it("renames a colliding addition and repairs a link to a removed check", () => {
+    const collide = combineRevisions(saved(check), saved(check, menu), saved(check, { ...menu, target: { role: "link", name: "Help" } }));
+    expect(new Set(ids(collide)).size).toBe(3);
+
+    const broken = combineRevisions(saved(check, shot), saved(shot), saved(check, { ...shot, caption: "Edited" }));
+    expect(broken.unresolved).toContain("link:step:shot");
+    const repaired = combineRevisions(saved(check, shot), saved(shot), saved(check, { ...shot, caption: "Edited" }), { "link:step:shot": { value: "" } });
+    expect(repaired.unresolved).toEqual([]);
+    expect((repaired.definition as CaseDefinition).sections[0]!.steps[0]!.after).toBeUndefined();
+  });
+
+  it("compares dataset cells and reports rows a case no longer has", () => {
+    const table = (value: string, rows = ["ada"]): DatasetDefinition => ({
+      schemaVersion: 2, kind: "dataset", uuid: "d", id: "DATA", name: "Data", revisionId: "r",
+      columns: [{ name: "name", type: "text" }], rows: rows.map((id) => ({ id, values: { name: value } })),
+    });
+    expect(combineRevisions(table("a"), table("b"), table("c")).unresolved).toEqual(["edit:row:ada:values.name"]);
+    const pinned: CaseDefinition = { ...saved(check), dataset: { uuid: "d", revisionId: "r", rows: ["ada"] } };
+    const renamed = { ...pinned, name: "Renamed" };
+    expect(combineRevisions(pinned, renamed, pinned, {}, { dataset: () => table("a", ["bob"]) }).problems).toContain("the table has no row ada");
   });
 });

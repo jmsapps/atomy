@@ -3,6 +3,9 @@ import { startEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
 import { writeCasePackage } from "../../packages/backend/src/case-package.js";
+import {
+  commitPackageImport, graphFor, openImport, readGraphPackage, reviewImport, WorkspaceStore, writeGraphPackage,
+} from "@atomy/backend";
 import { defaultCheckpoint, type CaseDefinition } from "@atomy/core";
 
 function login(uuid: string): CaseDefinition {
@@ -49,8 +52,8 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await page.getByRole("button", { name: "Cancel import", exact: true }).last().click();
       expect(target.store.listCases(target.workspaceId)).toHaveLength(0);
       await page.getByLabel("Import case ZIP").setInputFiles(zip);
-      await page.getByRole("button", { name: "Add case", exact: true }).click();
-      await expect(page.getByText("Case package added.")).toBeVisible();
+      await page.getByRole("button", { name: "Confirm import" }).click();
+      await expect(page.getByText("Case package imported: LOGIN-001 added.")).toBeVisible();
       expect(target.store.readActive(uuid)).toEqual(original);
       await page.getByRole("button", { name: "Open LOGIN-001" }).click();
       await page.getByLabel("Username / Email").fill("reviewer@example.test");
@@ -84,24 +87,25 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await page.goto(source.url);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      await expect(page.getByRole("heading", { name: "Incoming revision" })).toBeVisible();
-      const changed = page.getByRole("table", { name: "Changed fields" }).getByRole("row", { name: /Case.name/ });
+      const changed = page.getByRole("table", { name: "Changed fields" }).getByRole("row", { name: /LOGIN-001: name/ });
       await expect(changed).toContainText("Returned edit");
       await expect(changed).toContainText("Alice v4");
-      await page.getByRole("button", { name: "Keep existing" }).click();
-      await expect(page.getByText("Case package kept.")).toBeVisible();
+      await page.getByRole("radio", { name: "Keep mine" }).check();
+      await page.getByRole("button", { name: "Confirm import" }).click();
+      await expect(page.getByText("Case package reviewed. Nothing changed.")).toBeVisible();
       expect(source.store.getCase(uuid)?.activeNumber).toBe(4);
       await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      await page.getByRole("button", { name: "Replace active revision" }).click();
-      await expect(page.getByText("Case package replaced.")).toBeVisible();
+      await page.getByRole("radio", { name: "Use incoming" }).check();
+      await page.getByRole("button", { name: "Confirm import" }).click();
+      await expect(page.getByText("Case package imported: LOGIN-001 replaced.")).toBeVisible();
       expect(source.store.readActive(uuid)?.name).toBe("Returned edit");
-      expect(source.store.getCase(uuid)?.activeNumber).toBe(5);
-      expect(source.store.history(uuid)).toHaveLength(5);
+      expect(source.store.history(uuid)).toHaveLength(6);
+      expect(source.store.lineage(source.store.getCase(uuid)!.activeRevisionId!)?.parentRevisionIds).toHaveLength(2);
       await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      await expect(page.getByText("This revision is already in the library.")).toBeVisible();
-      await page.getByRole("button", { name: "Keep existing" }).click();
-      await expect(page.getByText("Case package kept.")).toBeVisible();
-      expect(source.store.history(uuid)).toHaveLength(5);
+      await expect(page.getByText("Older than yours")).toBeVisible();
+      await page.getByRole("button", { name: "Confirm import" }).click();
+      await expect(page.getByText("Case package reviewed. Nothing changed.")).toBeVisible();
+      expect(source.store.history(uuid)).toHaveLength(6);
     } finally {
       await Promise.all([source.stop(), target.stop()]);
     }
@@ -144,14 +148,123 @@ test("an unrelated case ID collision can only be kept or copied (AT-13)", async 
     await page.getByLabel("Import case ZIP").setInputFiles({
       name: "case.zip", mimeType: "application/zip", buffer: await writeCasePackage(incoming),
     });
-    await expect(page.getByRole("button", { name: "Keep existing" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Replace active revision" })).toHaveCount(0);
-    await page.getByLabel("Copy case ID").fill("LOGIN-002");
-    await page.getByRole("button", { name: "Import as copy" }).click();
-    await expect(page.getByText("Case package copied.")).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Keep mine" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Use incoming" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Confirm import" })).toBeDisabled();
+    await page.getByRole("radio", { name: "Import as copy" }).check();
+    await page.getByLabel("Copy ID for LOGIN-001").fill("LOGIN-002");
+    await page.getByLabel("Copy ID for LOGIN-001").blur();
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText("Case package imported: LOGIN-002 copied.")).toBeVisible();
     expect(editor.store.readActive(uuid)?.name).toBe("Local login");
     const copy = editor.store.findByTcid(editor.workspaceId, "LOGIN-002");
     expect(copy?.activeNumber).toBe(1);
     expect(copy?.uuid).not.toBe(incoming.uuid);
+  } finally { await editor.stop(); }
+});
+
+test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-02, TEAM-03)", async ({ page }) => {
+  const editor = await startEditor();
+  const bob = new WorkspaceStore(":memory:");
+  try {
+    const { store, workspaceId } = editor;
+    const bobWorkspace = bob.createWorkspace("Bob").id;
+    const check = (id: string, name: string) => ({ id, kind: "assert" as const, enabled: true,
+      property: "visibility" as const, operator: "visible" as const, target: { role: "heading", name } });
+    const total = { id: "total", kind: "assert" as const, enabled: true, property: "text" as const,
+      operator: "equals" as const, expected: "1", target: { role: "status", name: "Total" } };
+    type Steps = CaseDefinition["sections"][number]["steps"];
+    const create = (tcid: string, steps: Steps) => {
+      const uuid = store.createCase(workspaceId, tcid, tcid);
+      store.saveSnapshot(uuid, { schemaVersion: 2, kind: "case", uuid, id: tcid, name: tcid, revisionId: randomUUID(),
+        sections: [{ id: "main", name: "Main", steps }] });
+      return uuid;
+    };
+    const save = (target: WorkspaceStore, uuid: string, steps: Steps) => {
+      const current = target.readActive(uuid)!;
+      target.saveSnapshot(uuid, { ...current, sections: [{ ...current.sections[0]!, steps }] });
+    };
+    const pack = async (from: WorkspaceStore, project: string) => {
+      const graph = graphFor(from.libraryRoots(project), from.graphSources());
+      return writeGraphPackage(graph, { readAsset: () => null }, [],
+        from.exportHistory(graph.entities.map((entity) => entity.revisionId)));
+    };
+
+    const values = create("TC-01", [total, check("menu", "Menu")]);
+    const order = create("TC-02", [check("dashboard", "Dashboard")]);
+    for (let index = 3; index <= 59; index += 1) create(`TC-${String(index).padStart(2, "0")}`, [check("dashboard", "Dashboard")]);
+    const first = openImport(bob, bobWorkspace, await readGraphPackage(await pack(store, workspaceId)));
+    commitPackageImport(bob, bobWorkspace, first, {}, reviewImport(bob, bobWorkspace, first).basis);
+
+    save(store, values, [{ ...total, expected: "2" }]);
+    save(bob, values, [{ ...total, expected: "3" }, check("menu", "Menu"),
+      { id: "shot", kind: "screenshot", enabled: true, caption: "Menu", after: "menu" }]);
+    save(store, order, [check("dashboard", "Dashboard"), check("banner", "Banner")]);
+    save(bob, order, [check("dashboard", "Dashboard"), check("help", "Help")]);
+
+    await page.goto(editor.url);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByLabel("Import case ZIP").setInputFiles({
+      name: "sample.zip", mimeType: "application/zip", buffer: await pack(bob, bobWorkspace),
+    });
+    await expect(page.locator("#package-summary")).toContainText("57 unchanged");
+    await expect(page.locator("#package-summary")).toContainText("2 conflict(s)");
+
+    const review = page.getByRole("button", { name: "Review conflicts (2)" });
+    for (const [tcid, label] of [["TC-01", "case TC-01"], ["TC-02", "case TC-02"]] as const) {
+      await review.focus();
+      await page.keyboard.press("Enter");
+      const article = page.getByRole("article", { name: label });
+      await expect(article.getByRole("heading", { name: new RegExp(tcid) })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(article.getByRole("radio", { name: "Keep mine" })).toBeFocused();
+    }
+
+    const competing = page.getByRole("article", { name: "case TC-01" });
+    await competing.getByRole("radio", { name: "Combine changes" }).focus();
+    await page.keyboard.press("Space");
+    await competing.getByRole("radio", { name: /Incoming: 3/ }).focus();
+    await page.keyboard.press("Space");
+    const repair = competing.getByRole("combobox", { name: /linked to a check/ });
+    await expect(repair).toBeVisible();
+    await repair.selectOption({ label: "Remove the link" });
+
+    const parallel = page.getByRole("article", { name: "case TC-02" });
+    await parallel.getByRole("radio", { name: "Combine changes" }).focus();
+    await page.keyboard.press("Space");
+    await parallel.getByRole("button", { name: /Move earlier: .*Help/ }).focus();
+    await page.keyboard.press("Enter");
+
+    const confirm = page.getByRole("button", { name: "Confirm import" });
+    await expect(confirm).toBeEnabled();
+    await confirm.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText(/Case package imported: TC-01 combined, TC-02 combined\./)).toBeVisible();
+
+    const combined = store.readActive(values)!.sections[0]!.steps;
+    expect(combined.map((step) => step.id)).toEqual(["total", "shot"]);
+    expect(combined[0]!.expected).toBe("3");
+    expect(combined[1]!.after).toBeUndefined();
+    expect(store.readActive(order)!.sections[0]!.steps.map((step) => step.id)).toEqual(["dashboard", "help", "banner"]);
+  } finally {
+    bob.close();
+    await editor.stop();
+  }
+});
+
+test("offers no selective combination without the shared version (ST-16.2)", async ({ page }) => {
+  const editor = await startEditor();
+  try {
+    const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Login");
+    editor.store.saveSnapshot(uuid, login(uuid));
+    await page.goto(editor.url);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByLabel("Import case ZIP").setInputFiles({
+      name: "case.zip", mimeType: "application/zip",
+      buffer: await writeCasePackage({ ...login(uuid), name: "Other login" }),
+    });
+    await expect(page.getByText("Conflict: shared history is unavailable")).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Use incoming" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Combine changes" })).toHaveCount(0);
   } finally { await editor.stop(); }
 });

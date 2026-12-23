@@ -104,7 +104,11 @@ export interface GraphPackage {
   readonly roots: readonly GraphRoot[];
   readonly entities: readonly { kind: EntityKind; definition: EntityDefinition }[];
   readonly assets: readonly { assetId: string; bytes: Buffer }[];
+  readonly history?: readonly unknown[];
 }
+
+export const historyOf = (manifest: Record<string, unknown>): { history?: readonly unknown[] } =>
+  Array.isArray(manifest["history"]) ? { history: manifest["history"] } : {};
 
 function inventoryOf(path: string, payload: Buffer, entity?: EntityDefinition) {
   return {
@@ -127,6 +131,7 @@ export async function writeGraphPackage(
   graph: PackageGraph,
   assets: AssetSource,
   echoes: readonly string[] = [],
+  history: readonly unknown[] = [],
 ): Promise<Buffer> {
   if (graph.problems.length > 0) {
     throw new Error(`This export is missing dependencies: ${graph.problems.join("; ")}`);
@@ -179,6 +184,7 @@ export async function writeGraphPackage(
         assets: graph.assets.map((asset) => ({ assetId: asset.assetId, sha256: asset.sha256 })),
       },
       files,
+      ...(history.length === 0 ? {} : { history }),
     }),
   );
 
@@ -341,7 +347,7 @@ export async function readGraphPackage(bytes: Buffer): Promise<GraphPackage> {
     entities.some((entity) => entity.definition.revisionId === revisionId),
   );
 
-  return { roots: parsedRoots, entities, assets };
+  return { roots: parsedRoots, entities, assets, ...historyOf(manifest) };
 }
 
 /** Builds the graph for a selection and the sources it reads from. */

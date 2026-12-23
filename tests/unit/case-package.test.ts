@@ -67,7 +67,7 @@ it("rejects duplicate central directory names", async () => {
 
 it("rejects oversized declared output before expanding it", async () => {
   const zip = new JSZip();
-  zip.file("manifest.json", "x".repeat(65_537));
+  zip.file("manifest.json", "x".repeat(2_000_001));
   await expect(readCasePackage(await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })))
     .rejects.toThrow(/size limit/);
 });

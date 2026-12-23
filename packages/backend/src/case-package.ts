@@ -14,7 +14,7 @@ import { parseBlockYaml, parseCaseYaml, toCaseYaml } from "./definition-io.js";
 const definitionPath = "case.yaml";
 const manifestPath = "manifest.json";
 const maxPayload = 50_000_000;
-const maxManifest = 65_536;
+const maxManifest = 2_000_000;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 const blockPath = (revisionId: string): string => `blocks/${revisionId}.yaml`;
@@ -86,6 +86,7 @@ export interface CasePackage {
   readonly definition: CaseDefinition;
   /** PKG-02: every revision the case pins, exactly as it pinned it. */
   readonly blocks: readonly BlockDefinition[];
+  readonly history?: readonly unknown[];
 }
 
 function blockReferences(definition: CaseDefinition): readonly BlockBinding[] {
@@ -139,6 +140,7 @@ function packagedBlocks(
 export async function writeCasePackage(
   definition: CaseDefinition,
   resolveBlock?: (binding: { uuid: string; revisionId: string }) => BlockDefinition | null,
+  historyFor?: (revisionIds: readonly string[]) => readonly unknown[],
 ): Promise<Buffer> {
   const source = toCaseYaml(definition);
   validated(source);
@@ -165,6 +167,7 @@ export async function writeCasePackage(
     // No folder entry: a package holds files and nothing else.
     archive.file(blockPath(entry.block.revisionId), entry.payload, { createFolders: false });
   }
+  const history = historyFor?.([definition.revisionId, ...blocks.map(({ block }) => block.revisionId)]) ?? [];
   archive.file(manifestPath, JSON.stringify({
     formatVersion: 1,
     exportId: randomUUID(),
@@ -181,6 +184,7 @@ export async function writeCasePackage(
         inventory(entry.block, entry.payload, blockPath(entry.block.revisionId)),
       ),
     ],
+    ...(history.length === 0 ? {} : { history }),
   }));
   return archive.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
@@ -288,7 +292,7 @@ export async function readCasePackage(
   if (previous && !isDeepStrictEqual(previous, definition)) {
     throw new Error("The revision UUID already identifies a different definition.");
   }
-  return { definition, blocks };
+  return { definition, blocks, ...(Array.isArray(manifest["history"]) ? { history: manifest["history"] } : {}) };
 }
 
 /** Compare fields by stable section and step IDs, independently of position. */

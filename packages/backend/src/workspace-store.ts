@@ -364,6 +364,11 @@ CREATE TABLE IF NOT EXISTS ancestry (
   parents     TEXT
 );
 
+CREATE TABLE IF NOT EXISTS import_receipts (
+  operation_id TEXT PRIMARY KEY,
+  receipt      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS imported_revisions (
   revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id)
 );
@@ -955,6 +960,65 @@ export class WorkspaceStore {
     this.#prepare(
       "INSERT INTO revisions (revision_id, case_uuid, number, definition, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
     ).run(revisionId, uuid, Number(latest["highest"]) + 1, JSON.stringify(definition));
+  }
+
+  freeTcid(workspaceId: string, wanted: string): string {
+    return this.#freeTcid(workspaceId, wanted);
+  }
+
+  importRevision(
+    workspaceId: string,
+    definition: VersionedDefinition,
+    options: { readonly parents: readonly string[] | null; readonly activate: boolean },
+  ): void {
+    this.#transaction(() => {
+      const owner = this.getCase(definition.uuid);
+      if (owner !== null && (owner.kind !== definition.kind || this.workspaceOf(definition.uuid) !== workspaceId)) {
+        throw new Error(`${definition.id} uses an identity that belongs to something else`);
+      }
+      if (owner === null) {
+        this.#prepare(
+          "INSERT INTO cases (uuid, workspace_id, kind, tcid, name, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
+        ).run(definition.uuid, workspaceId, definition.kind, this.#freeTcid(workspaceId, definition.id), definition.name);
+      }
+      const existing = this.readRevision(definition.revisionId);
+      if (existing === null) {
+        this.#insertRevision(definition.uuid, definition.revisionId, definition as BlockDefinition);
+        this.#prepare("UPDATE revisions SET parents = ? WHERE revision_id = ?").run(
+          options.parents === null ? null : JSON.stringify(options.parents),
+          definition.revisionId,
+        );
+        this.#prepare("INSERT OR IGNORE INTO imported_revisions (revision_id) VALUES (?)").run(definition.revisionId);
+      } else if (existing.uuid !== definition.uuid) {
+        throw new Error(`revision ${definition.revisionId} already means something else here`);
+      }
+      if (options.activate || owner === null) {
+        this.#prepare("UPDATE cases SET active_revision_id = ?, name = ? WHERE uuid = ?").run(
+          definition.revisionId,
+          definition.name,
+          definition.uuid,
+        );
+      }
+    });
+  }
+
+  importBasis(workspaceId: string): readonly unknown[] {
+    return this.#prepare(
+      `SELECT c.uuid, c.tcid, c.active_revision_id, c.group_id, c.archived, d.base_revision_id, d.payload
+         FROM cases c LEFT JOIN drafts d ON d.case_uuid = c.uuid
+        WHERE c.workspace_id = ? ORDER BY c.uuid`,
+    ).all(workspaceId);
+  }
+
+  importReceipt(operationId: string): string | null {
+    const row = this.#prepare("SELECT receipt FROM import_receipts WHERE operation_id = ?").get(operationId) as
+      | SqlRow
+      | undefined;
+    return row === undefined ? null : text(row, "receipt");
+  }
+
+  saveImportReceipt(operationId: string, receipt: string): void {
+    this.#prepare("INSERT INTO import_receipts (operation_id, receipt) VALUES (?, ?)").run(operationId, receipt);
   }
 
   #freeTcid(workspaceId: string, wanted: string): string {

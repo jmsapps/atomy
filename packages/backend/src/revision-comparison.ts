@@ -5,6 +5,7 @@ export function compareIncoming(
   store: WorkspaceStore,
   workspaceId: string,
   bundle: IncomingBundle,
+  unarchived: ReadonlySet<string> = new Set(),
 ): IncomingComparison {
   const local = (row: CaseRow | null): LocalEntity | null =>
     row === null
@@ -13,7 +14,7 @@ export function compareIncoming(
           uuid: row.uuid,
           id: row.tcid,
           kind: row.kind,
-          archived: row.archived,
+          archived: row.archived && !unarchived.has(row.uuid),
           activeRevisionId: row.activeRevisionId,
           foreign: store.workspaceOf(row.uuid) !== workspaceId,
         };

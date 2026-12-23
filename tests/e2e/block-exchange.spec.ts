@@ -137,8 +137,8 @@ for (const [sourceUrl, targetUrl] of [
       await expect(page.locator("#package-blocks")).toContainText(
         "will be added without changing any case already here",
       );
-      await page.getByRole("button", { name: "Add case", exact: true }).click();
-      await expect(page.getByText("Case package added.")).toBeVisible();
+      await page.getByRole("button", { name: "Confirm import" }).click();
+      await expect(page.getByText(/Case package imported: .*CUST-001 added/)).toBeVisible();
 
       // The pinned revision is here, and the case still points at it.
       expect(target.store.readBlockRevision(seeded.revisionId)).not.toBeNull();
@@ -175,9 +175,9 @@ for (const [sourceUrl, targetUrl] of [
       await page.goto(source.url);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      await expect(page.locator("#package-blocks")).toContainText("already in this workspace");
-      await page.getByRole("button", { name: "Replace active revision" }).click();
-      await expect(page.getByText("Case package replaced.")).toBeVisible();
+      await expect(page.locator("#package-blocks")).toContainText("the version already here stays active");
+      await page.getByRole("button", { name: "Confirm import" }).click();
+      await expect(page.getByText("Case package imported: CUST-001 replaced.")).toBeVisible();
       expect(source.store.readActive(seeded.caseUuid)?.name).toBe("Customer search (reviewed)");
       // The round trip added no block revision and moved no pin.
       expect(source.store.history(seeded.blockUuid)).toHaveLength(1);
@@ -214,8 +214,13 @@ test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", a
     await page.goto(target.url);
     await page.getByRole("button", { name: "Library", exact: true }).click();
     await page.getByLabel("Import case ZIP").setInputFiles(zip);
-    await page.getByRole("button", { name: "Add case", exact: true }).click();
-    await expect(page.getByText("Case package added.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Confirm import" })).toBeDisabled();
+    const clash = page.getByRole("article", { name: "block BLK-LOGIN" });
+    await clash.getByRole("radio", { name: "Import as copy" }).check();
+    await clash.getByLabel("Copy ID for BLK-LOGIN").fill("BLK-LOGIN-2");
+    await clash.getByLabel("Copy ID for BLK-LOGIN").blur();
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText(/Case package imported: BLK-LOGIN-2 copied, CUST-001 added/)).toBeVisible();
 
     // BLK-04: the recipient's own block is untouched, and nothing it owns moved.
     expect(target.store.readActiveBlock(mine)?.revisionId).toBe(mineRevision.revisionId);
@@ -224,10 +229,6 @@ test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", a
     // The incoming block arrived under its own identity, carrying its own revision.
     const blocks = target.store.listCases(target.workspaceId, { kind: "block" });
     expect(blocks.map((row) => row.tcid).sort()).toEqual(["BLK-LOGIN", "BLK-LOGIN-2"]);
-    expect(target.store.readBlockRevision(seeded.revisionId)?.steps.at(-1)?.target?.name).toBe(
-      "Dashboard",
-    );
-
     // The imported case runs the steps it travelled with, not the recipient's.
     const landed = target.store.readActive(seeded.caseUuid)!;
     const pinned = target.store.blockResolver()(landed.sections[0]!.steps[0]!.blockRef!)!;

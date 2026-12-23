@@ -4,10 +4,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AssetVault,
+  commitPackageImport,
+  writeCasePackage,
+  confirmMigration,
+  stageMigration,
   compareIncoming,
+  openImport,
+  reviewImport,
   graphFor,
   payloadPath,
   readGraphPackage,
@@ -1018,5 +1024,173 @@ describe("classifying incoming revisions (ST-15.2, TEAM-01)", () => {
     };
     const changed = compareIncoming(store, workspace, { snapshots: [pinned] });
     expect(changed.ok && changed.items[0]!.dependencyChanges[0]).toMatchObject({ change: "definition", follow: "pinned" });
+  });
+});
+
+describe("reviewing and committing an import (ST-16.1, ST-16.3, TEAM-02..04)", () => {
+  let alice: WorkspaceStore;
+  let bob: WorkspaceStore;
+  let aliceWorkspace: string;
+  let bobWorkspace: string;
+
+  beforeEach(() => {
+    alice = new WorkspaceStore(join(root, "alice.sqlite"));
+    bob = new WorkspaceStore(join(root, "bob.sqlite"));
+    aliceWorkspace = alice.createWorkspace("Alice").id;
+    bobWorkspace = bob.createWorkspace("Bob").id;
+  });
+
+  afterEach(() => {
+    alice.close();
+    bob.close();
+  });
+
+  const heading = (id: string, name: string) =>
+    ({ id, kind: "assert" as const, enabled: true, property: "visibility" as const, operator: "visible" as const, target: { role: "heading", name } });
+
+  async function send(from: WorkspaceStore, workspaceId: string, revisionIds: readonly string[]) {
+    const graph = graphFor(revisionIds.map((revisionId) => ({ kind: "case" as const, revisionId })), from.graphSources());
+    const history = from.exportHistory(graph.entities.map((entity) => entity.revisionId));
+    return readGraphPackage(await writeGraphPackage(graph, assets, [], history));
+  }
+
+  function save(store: WorkspaceStore, uuid: string, steps: CaseDefinition["sections"][number]["steps"]): string {
+    const current = store.readActive(uuid)!;
+    return store.saveSnapshot(uuid, { ...current, sections: [{ ...current.sections[0]!, steps }] }).revisionId;
+  }
+
+  async function shared() {
+    const uuid = alice.createCase(aliceWorkspace, "LOGIN-001", "Login");
+    const first = alice.saveSnapshot(uuid, {
+      schemaVersion: 2, kind: "case", uuid, id: "LOGIN-001", name: "Login", revisionId: randomUUID(),
+      sections: [{ id: "main", name: "Main", steps: [heading("dashboard", "Dashboard")] }],
+    }).revisionId;
+    const pkg = await send(alice, aliceWorkspace, [first]);
+    const session = openImport(bob, bobWorkspace, pkg);
+    commitPackageImport(bob, bobWorkspace, session, {}, reviewImport(bob, bobWorkspace, session).basis);
+    return { uuid, first };
+  }
+
+  it("publishes one combined revision with both parents, once, keeping the draft (MVP-20)", async () => {
+    const { uuid } = await shared();
+    const dashboard = heading("dashboard", "Dashboard");
+    const mine = save(alice, uuid, [dashboard, heading("shot", "Screenshot area")]);
+    const theirs = save(bob, uuid, [dashboard, heading("menu", "Account menu")]);
+    alice.saveDraft(uuid, "{}", mine);
+
+    const session = openImport(alice, aliceWorkspace, await send(bob, bobWorkspace, [theirs]));
+    const open = reviewImport(alice, aliceWorkspace, session);
+    expect(open.items[0]).toMatchObject({ outcome: "both-edited", choice: null });
+    expect(open.ready).toBe(false);
+    expect(() => commitPackageImport(alice, aliceWorkspace, session, {}, open.basis)).toThrow("not ready");
+
+    const unordered = reviewImport(alice, aliceWorkspace, session, { [theirs]: { choice: "combine" } });
+    expect(unordered.ready).toBe(false);
+    const decisions = {
+      [theirs]: { choice: "combine" as const, combine: { "order:section:main:step:dashboard": { order: ["step:menu", "step:shot"] } } },
+    };
+    const ready = reviewImport(alice, aliceWorkspace, session, decisions);
+    expect(ready.ready).toBe(true);
+
+    const receipt = commitPackageImport(alice, aliceWorkspace, session, decisions, ready.basis);
+    expect(commitPackageImport(alice, aliceWorkspace, session, decisions, ready.basis)).toEqual(receipt);
+    const active = alice.getCase(uuid)!.activeRevisionId!;
+    expect(alice.readActive(uuid)!.sections[0]!.steps.map((step) => step.id)).toEqual(["dashboard", "menu", "shot"]);
+    expect(alice.lineage(active)!.parentRevisionIds).toEqual([mine, theirs]);
+    expect(alice.readRevision(mine)).not.toBeNull();
+    expect(alice.readRevision(theirs)).not.toBeNull();
+    expect(alice.readDraft(uuid)).not.toBeNull();
+
+    const again = openImport(alice, aliceWorkspace, await send(bob, bobWorkspace, [theirs]));
+    expect(reviewImport(alice, aliceWorkspace, again).items[0]).toMatchObject({ outcome: "older", choice: "keep-mine" });
+    const back = openImport(bob, bobWorkspace, await send(alice, aliceWorkspace, [active]));
+    expect(reviewImport(bob, bobWorkspace, back).items[0]).toMatchObject({ outcome: "update" });
+  });
+
+  it("refuses a stale preview, rolls back an interrupted commit and retries it", async () => {
+    const { uuid } = await shared();
+    const theirs = save(bob, uuid, [heading("dashboard", "Home")]);
+    const session = openImport(alice, aliceWorkspace, await send(bob, bobWorkspace, [theirs]));
+    const before = reviewImport(alice, aliceWorkspace, session);
+    alice.saveDraft(uuid, "{}", before.items[0]!.revisionId);
+    expect(() => commitPackageImport(alice, aliceWorkspace, session, {}, before.basis)).toThrow("changed since");
+
+    const fresh = reviewImport(alice, aliceWorkspace, session);
+    const active = alice.getCase(uuid)!.activeRevisionId;
+    const interrupted = vi.spyOn(alice, "saveImportReceipt").mockImplementationOnce(() => {
+      throw new Error("interrupted");
+    });
+    expect(() => commitPackageImport(alice, aliceWorkspace, session, {}, fresh.basis)).toThrow("interrupted");
+    expect(alice.getCase(uuid)!.activeRevisionId).toBe(active);
+    expect(alice.readRevision(theirs)).toBeNull();
+    interrupted.mockRestore();
+    commitPackageImport(alice, aliceWorkspace, session, {}, fresh.basis);
+    expect(alice.getCase(uuid)!.activeRevisionId).toBe(theirs);
+  });
+
+  it("imports an identity clash only as a copy and keeps mine without writing", async () => {
+    const { uuid } = await shared();
+    const other = bob.createCase(bobWorkspace, "LOGIN-002", "Other");
+    const theirs = bob.saveSnapshot(other, {
+      ...bob.readActive(uuid)!, uuid: other, id: "LOGIN-002", name: "Other", revisionId: randomUUID(),
+    }).revisionId;
+    alice.createCase(aliceWorkspace, "LOGIN-002", "Mine");
+    const session = openImport(alice, aliceWorkspace, await send(bob, bobWorkspace, [theirs]));
+    const count = alice.listCases(aliceWorkspace).length;
+
+    const keep = { [theirs]: { choice: "keep-mine" as const } };
+    commitPackageImport(alice, aliceWorkspace, session, keep, reviewImport(alice, aliceWorkspace, session, keep).basis);
+    expect(alice.listCases(aliceWorkspace)).toHaveLength(count);
+
+    const second = openImport(alice, aliceWorkspace, await send(bob, bobWorkspace, [theirs]));
+    const copy = { [theirs]: { choice: "copy" as const, copyId: "LOGIN-003" } };
+    commitPackageImport(alice, aliceWorkspace, second, copy, reviewImport(alice, aliceWorkspace, second, copy).basis);
+    expect(alice.findByTcid(aliceWorkspace, "LOGIN-003")!.uuid).not.toBe(other);
+  });
+
+  it("activates a shared block only on request and shows 34 followers and three pins (MVP-28)", async () => {
+    const blockUuid = alice.createBlock(aliceWorkspace, "BLK-NAV", "Navigate");
+    const block = {
+      schemaVersion: 2 as const, kind: "block" as const, uuid: blockUuid, id: "BLK-NAV", name: "Navigate",
+      revisionId: randomUUID(), inputs: [], steps: [heading("landed", "Home")],
+    };
+    const v1 = alice.saveBlock(blockUuid, block).revisionId;
+    const addCase = (tcid: string, follow: "latest" | "pinned") => {
+      const uuid = alice.createCase(aliceWorkspace, tcid, tcid);
+      return alice.saveSnapshot(uuid, {
+        schemaVersion: 2, kind: "case", uuid, id: tcid, name: tcid, revisionId: randomUUID(),
+        sections: [{ id: "main", name: "Main", steps: [{
+          id: "nav", kind: "block", enabled: true, occurrenceId: "nav",
+          blockRef: { uuid: blockUuid, revisionId: v1, id: "BLK-NAV", follow },
+        }] }],
+      }).revisionId;
+    };
+    const followers = Array.from({ length: 34 }, (_, index) => addCase(`F-${index}`, "latest"));
+    for (let index = 0; index < 3; index += 1) addCase(`P-${index}`, "pinned");
+
+    const first = openImport(bob, bobWorkspace, await send(alice, aliceWorkspace, [followers[0]!]));
+    commitPackageImport(bob, bobWorkspace, first, {}, reviewImport(bob, bobWorkspace, first).basis);
+    const bobBlock = bob.readActiveBlock(blockUuid)!;
+    const v2 = bob.saveBlock(blockUuid, { ...bobBlock, steps: [heading("landed", "Welcome")] }).revisionId;
+    const bobCase = bob.listCases(bobWorkspace)[0]!;
+    const edited = bob.saveSnapshot(bobCase.uuid, { ...bob.readActive(bobCase.uuid)!, name: "Edited" }).revisionId;
+    const archive = await writeCasePackage(bob.readRevision(edited)!, bob.blockResolver(), (ids) => bob.exportHistory(ids));
+    const pkg = confirmMigration(await stageMigration(archive));
+
+    const session = openImport(alice, aliceWorkspace, pkg);
+    const preview = reviewImport(alice, aliceWorkspace, session);
+    const dependency = preview.items.find((item) => item.kind === "block")!;
+    expect(dependency).toMatchObject({ root: false, choice: "keep-mine" });
+    expect(preview.items.find((item) => item.root)!.followsLocal).toHaveLength(1);
+    expect(preview.ready).toBe(false);
+
+    const activate = reviewImport(alice, aliceWorkspace, session, { [v2]: { choice: "use-incoming" } });
+    const impact = activate.items.find((item) => item.kind === "block")!.impact!;
+    expect([impact.following.length, impact.pinned.length]).toEqual([34, 3]);
+
+    const local = { [edited]: { acceptLocal: true } };
+    commitPackageImport(alice, aliceWorkspace, session, local, reviewImport(alice, aliceWorkspace, session, local).basis);
+    expect(alice.getCase(blockUuid)!.activeRevisionId).toBe(v1);
+    expect(alice.readBlockRevision(v2)).toBeNull();
   });
 });

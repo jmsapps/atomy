@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
-import { compareCaseFields, writeCasePackage, type CasePackage } from "./case-package.js";
+import { writeCasePackage } from "./case-package.js";
+import {
+  commitPackageImport,
+  openImport,
+  reviewImport,
+  supplyShared,
+  type ImportSession,
+  type PackageDecisions,
+} from "./import-review.js";
 import {
   confirmMigration,
   describeMigration,
   MigrationRefused,
   stageMigration,
 } from "./migration.js";
-import type { GraphPackage } from "./graph-package.js";
 import { toCaseYaml } from "./definition-io.js";
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -39,7 +45,6 @@ import {
   isLegacyAlias,
   missingBindings,
   newCredentialId,
-  remapPins,
   resolveInstructions,
   slugify,
   startingOrigin,
@@ -227,19 +232,21 @@ function constantTimeEquals(a: string, b: string): boolean {
  * Loopback only, a per-session token on every privileged exchange, and an Origin
  * check on the socket upgrade. The application under test talks to none of this.
  */
-/** A migrated graph read back as the one case and the blocks it pins. */
-function asCasePackage(graph: GraphPackage): CasePackage {
-  const root = graph.roots[0];
-  const rootEntity = graph.entities.find((entry) => entry.definition.revisionId === root?.revisionId);
-  if (root === undefined || rootEntity === undefined || rootEntity.definition.kind !== "case") {
-    throw new Error("This package does not hold a standalone case.");
+async function readUpload(request: IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > limit) throw new Error("The upload exceeds the size limit.");
+    chunks.push(chunk as Buffer);
   }
-  return {
-    definition: rootEntity.definition,
-    blocks: graph.entities.flatMap((entry) =>
-      entry.definition.kind === "block" ? [entry.definition] : [],
-    ),
-  };
+  return Buffer.concat(chunks, size);
+}
+
+async function readImportPackage(request: IncomingMessage) {
+  const staged = await stageMigration(await readUpload(request, 50_200_000));
+  if (!staged.summary.ok) throw new MigrationRefused(staged.summary.problems);
+  return { graph: confirmMigration(staged), migration: describeMigration(staged.summary) };
 }
 
 export class EditorServer {
@@ -252,12 +259,7 @@ export class EditorServer {
   #cancelRun: AbortController | null = null;
   #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
-  #pendingCasePackage: {
-    id: string;
-    definition: Parameters<WorkspaceStore["importCase"]>[1];
-    expected: Parameters<WorkspaceStore["importCase"]>[2];
-    blocks: readonly BlockDefinition[];
-  } | null = null;
+  #importSession: { session: ImportSession; migration: readonly string[] } | null = null;
   #pendingImport: { reading: WorkbookReading; preview: ImportPreview } | null = null;
   readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview }>();
   #unsubscribe: (() => void) | null = null;
@@ -418,85 +420,45 @@ export class EditorServer {
           if (requested.searchParams.get("revision") !== definition.revisionId) {
             throw new Error("The active revision changed. Review it again before exporting.");
           }
-          const archive = await writeCasePackage(definition, store.blockResolver());
+          const archive = await writeCasePackage(definition, store.blockResolver(), (ids) => store.exportHistory(ids));
           response.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store",
             "content-disposition": 'attachment; filename="atomy-case.zip"' }).end(archive);
           return;
         }
         if (requested.pathname === "/case-package/preview" && request.method === "POST") {
-          this.#pendingCasePackage = null;
-          const chunks: Buffer[] = [];
-          let size = 0;
-          for await (const chunk of request) {
-            size += (chunk as Buffer).length;
-            if (size > 50_200_000) throw new Error("ZIP exceeds the upload size limit.");
-            chunks.push(chunk as Buffer);
-          }
-          // OPS-03: stage, summarise, and only commit once the reviewer decides.
-          const staged = await stageMigration(Buffer.concat(chunks));
-          if (!staged.summary.ok) throw new MigrationRefused(staged.summary.problems);
-          const unpacked = asCasePackage(confirmMigration(staged));
-          const definition = unpacked.definition;
-          const previous = store.readRevision(definition.revisionId);
-          if (previous !== null && !isDeepStrictEqual(previous, definition)) {
-            throw new Error("The revision UUID already identifies a different definition.");
-          }
-          const current = store.findByTcid(workspaceId, definition.id);
-          const expected = current === null ? null : { uuid: current.uuid, revisionId: current.activeRevisionId };
-          const id = randomUUID();
-          this.#pendingCasePackage = { id, definition, expected, blocks: unpacked.blocks };
-          const local = current === null ? null : store.readActive(current.uuid);
-          const moves = definition.sections.flatMap((section, index) => {
-            const previous = local?.sections.findIndex((item) => item.id === section.id) ?? -1;
-            return previous < 0 || previous === index
-              ? [] : [{ name: section.name, before: previous + 1, after: index + 1 }];
-          });
-          json(200, { id, tcid: definition.id, moves, migration: describeMigration(staged.summary), changes: local === null ? [] : compareCaseFields(local, definition), incoming: toCaseYaml(definition),
-            local: local === null ? null : toCaseYaml(local),
-            collision: current !== null || store.getCase(definition.uuid) !== null,
-            replace: current?.uuid === definition.uuid,
-            // PKG-02: name the pinned blocks that travelled with the case.
-            blocks: unpacked.blocks.map((block) => ({
-              id: block.id,
-              name: block.name,
-              revisionId: block.revisionId,
-              known: store.readBlockRevision(block.revisionId) !== null,
-            })),
-            reused: current?.uuid === definition.uuid && store.readRevision(definition.revisionId) !== null });
+          this.#importSession = null;
+          const { graph, migration } = await readImportPackage(request);
+          const session = openImport(store, workspaceId, graph);
+          this.#importSession = { session, migration };
+          json(200, { ...reviewImport(store, workspaceId, session), migration });
           return;
         }
-        if (requested.pathname === "/case-package/commit" && request.method === "POST") {
-          const pending = this.#pendingCasePackage;
-          if (!pending || requested.searchParams.get("id") !== pending.id) throw new Error("Review a package first.");
-          const decision = requested.searchParams.get("decision");
-          if (decision === "keep") {
-            this.#pendingCasePackage = null;
-            json(200, { receipt: "kept" });
+        if (request.method === "POST" &&
+            ["/case-package/review", "/case-package/supply", "/case-package/commit"].includes(requested.pathname)) {
+          const pending = this.#importSession;
+          if (!pending || requested.searchParams.get("id") !== pending.session.id) {
+            throw new Error("Review a package first.");
+          }
+          if (requested.pathname === "/case-package/supply") {
+            const { graph } = await readImportPackage(request);
+            pending.session = supplyShared(pending.session, graph);
+            json(200, { ...reviewImport(store, workspaceId, pending.session), migration: pending.migration });
             return;
           }
-          const copy = decision === "copy" ? requested.searchParams.get("tcid")?.trim() : undefined;
-          if (!["add", "replace", "copy"].includes(decision ?? "") ||
-              (decision === "copy" && !copy) || (decision === "add" && pending.expected !== null) ||
-              (decision === "replace" && pending.expected?.uuid !== pending.definition.uuid)) {
-            throw new Error("Choose an available import decision.");
+          const body = JSON.parse((await readUpload(request, 2_000_000)).toString("utf-8")) as {
+            decisions?: PackageDecisions;
+            basis?: string;
+          };
+          if (requested.pathname === "/case-package/review") {
+            json(200, {
+              ...reviewImport(store, workspaceId, pending.session, body.decisions),
+              migration: pending.migration,
+            });
+            return;
           }
-          // IMP-05: the pins land first, so the case never points at a block that is
-          // not here. An identity already in this workspace keeps its active revision.
-          let definition = pending.definition;
-          for (const block of pending.blocks) {
-            const landed = store.importBlockRevision(workspaceId, block);
-            if (landed.uuid !== block.uuid || landed.revisionId !== block.revisionId) {
-              definition = remapPins(
-                definition,
-                { uuid: block.uuid, revisionId: block.revisionId },
-                { uuid: landed.uuid, revisionId: landed.revisionId, id: block.id, name: block.name },
-              );
-            }
-          }
-          const receipt = store.importCase(workspaceId, definition, pending.expected, copy);
-          this.#pendingCasePackage = null;
+          const receipt = commitPackageImport(store, workspaceId, pending.session, body.decisions ?? {}, body.basis ?? "");
           this.#publishLibrary({});
-          json(200, { receipt });
+          json(200, receipt);
           return;
         }
         json(404, { error: "Unknown case package operation." });
