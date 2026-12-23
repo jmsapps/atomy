@@ -191,6 +191,20 @@ describe("a package carries the blocks its case pins (PKG-02)", () => {
     ]);
   });
 
+  it("carries the published revision a following use resolves to (ST-12.2)", async () => {
+    const following = {
+      ...referencing,
+      sections: referencing.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) => ({ ...step, blockRef: { ...step.blockRef, follow: "latest" as const } })),
+      })),
+    };
+    const published = { ...block, revisionId: randomUUID() };
+    const read = await readCasePackage(await writeCasePackage(following, () => published));
+    expect(read.definition).toEqual(following);
+    expect(read.blocks).toEqual([published]);
+  });
+
   it("refuses to export a pin it cannot read", async () => {
     await expect(writeCasePackage(referencing, () => null)).rejects.toThrow(
       /pins block BLK-LOGIN revision .* which is not available/,

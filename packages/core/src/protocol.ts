@@ -238,6 +238,17 @@ export interface UpgradeBlockCommand {
   readonly caseUuids: readonly string[];
 }
 
+export interface ReviewBlockCommand {
+  readonly type: "review-block";
+  readonly block: unknown;
+}
+
+export interface PublishBlockCommand {
+  readonly type: "publish-block";
+  readonly block: unknown;
+  readonly token: string;
+}
+
 /** BLK-01 / BLK-04: which cases depend on this block, and on which revision. */
 export interface BlockUsageCommand {
   readonly type: "block-usage";
@@ -370,6 +381,8 @@ export type CommandBody =
   | FindRunsCommand
   | UpgradeBlockCommand
   | BlockUsageCommand
+  | ReviewBlockCommand
+  | PublishBlockCommand
   | InsertBlockCommand
   | PreparePositionCommand
   | ResumeRunCommand
@@ -834,6 +847,8 @@ export interface BlockSummary {
   /** BLK-01: the steps, so the editor can preview them with values bound. */
   readonly steps: unknown;
   readonly usedBy: number;
+  readonly definition: unknown;
+  readonly revisions: readonly { readonly revisionId: string; readonly number: number }[];
 }
 
 export interface RunsFoundEvent {
@@ -872,7 +887,15 @@ export interface DatasetsEvent {
 export interface OccurrenceExpandedEvent {
   readonly type: "occurrence-expanded";
   readonly occurrenceId: string;
-  readonly steps: readonly { occurrence: string; instruction: string; depth: number }[];
+  readonly steps: readonly {
+    occurrence: string;
+    instruction: string;
+    depth: number;
+    kind: string;
+    /** PROJ-05: the block this step belongs to, which nesting makes an inner one. */
+    blockUuid: string | null;
+    blockRevisionId: string | null;
+  }[];
   readonly error: string | null;
 }
 
@@ -886,6 +909,7 @@ export interface BlockUsageEntry {
     path: string;
     direct: boolean;
     pinnedRevisionId: string;
+    follows: boolean;
   }[];
   /** BLK-04: true when at least one occurrence is behind the active revision. */
   readonly behind: boolean;
@@ -900,6 +924,26 @@ export interface BlockUpgradedEvent {
   readonly upgraded: readonly { tcid: string; revisionNumber: number }[];
   readonly declined: readonly string[];
   readonly problems: readonly string[];
+}
+
+export interface BlockReviewCaseMessage {
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly problem: string | null;
+}
+
+export interface BlockReviewEvent {
+  readonly type: "block-review";
+  readonly blockUuid: string;
+  readonly token: string;
+  readonly following: readonly BlockReviewCaseMessage[];
+  readonly pinned: readonly BlockReviewCaseMessage[];
+}
+
+export interface BlockPublishedEvent {
+  readonly type: "block-published";
+  readonly blockUuid: string;
 }
 
 export interface BlockUsageEvent {
@@ -956,6 +1000,8 @@ export type ServerEvent =
   | ExportProgressEvent
   | BlocksEvent
   | BlockUsageEvent
+  | BlockReviewEvent
+  | BlockPublishedEvent
   | BlockUpgradedEvent
   | OccurrenceExpandedEvent
   | DatasetsEvent
@@ -1410,6 +1456,14 @@ export function parseCommand(raw: unknown): Command | null {
         definition: record["definition"],
       },
     };
+  }
+
+  if (type === "review-block" || type === "publish-block") {
+    const block = record["block"];
+    if (typeof block !== "object" || block === null) return null;
+    if (type === "review-block") return { id, body: { type, block } };
+    const token = record["token"];
+    return typeof token === "string" ? { id, body: { type, block, token } } : null;
   }
 
   if (type === "upgrade-block") {

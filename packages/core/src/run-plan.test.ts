@@ -644,3 +644,52 @@ describe("resolving the setup an edit position needs (ST-11.1, EDIT-02)", () => 
       .not.toContain("sign-in");
   });
 });
+
+describe("a frozen plan and a followed block (ST-12.2, PROJ-05)", () => {
+  it("keeps byte-identical steps after the active child changes", () => {
+    let label = "Sign in";
+    let revisionId = "child-1";
+    const source = definition({
+      sections: [
+        {
+          id: "main",
+          name: "Main",
+          steps: [
+            {
+              id: "use",
+              kind: "block",
+              enabled: true,
+              occurrenceId: "use",
+              blockRef: { uuid: "child", revisionId: "child-1", follow: "latest" },
+            },
+          ],
+        },
+      ],
+    });
+    const options = {
+      baseUrl: "http://127.0.0.1:5174",
+      resolveBlock: () => ({
+        schemaVersion: 1,
+        kind: "block" as const,
+        uuid: "child",
+        id: "BLK-CHILD",
+        name: "Child",
+        revisionId,
+        inputs: [],
+        steps: [{ id: "press", kind: "action" as const, enabled: true, action: "click" as const, target: { name: label } }],
+      }),
+    };
+
+    const old = freezePlan(source, options);
+    const before = JSON.stringify(old.steps);
+    label = "Continue";
+    revisionId = "child-2";
+    const next = freezePlan(source, options);
+
+    expect(JSON.stringify(old.steps)).toBe(before);
+    expect(old.steps[0]?.blockRevisionIds).toEqual(["child-1"]);
+    expect(next.steps[0]?.blockRevisionIds).toEqual(["child-2"]);
+    expect(next.steps[0]?.step.target?.name).toBe("Continue");
+    expect(next.steps[0]?.occurrence).toBe(old.steps[0]?.occurrence);
+  });
+});

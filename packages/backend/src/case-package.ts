@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { APP_VERSION, pinnedBlocks, type BlockDefinition, type CaseDefinition } from "@atomy/core";
+import {
+  APP_VERSION,
+  followsLatest,
+  type BlockBinding,
+  type BlockDefinition,
+  type CaseDefinition,
+} from "@atomy/core";
 import JSZip from "jszip";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
 import { parseBlockYaml, parseCaseYaml, toCaseYaml } from "./definition-io.js";
@@ -82,6 +88,49 @@ export interface CasePackage {
   readonly blocks: readonly BlockDefinition[];
 }
 
+function blockReferences(definition: CaseDefinition): readonly BlockBinding[] {
+  return definition.sections.flatMap((section) =>
+    section.steps.flatMap((step) =>
+      step.kind === "block" && step.blockRef !== undefined ? [step.blockRef] : [],
+    ),
+  );
+}
+
+function packagedBlocks(
+  definition: CaseDefinition,
+  manifest: Record<string, unknown>,
+  staged: ReadonlyMap<string, Buffer>,
+): BlockDefinition[] {
+  const references = blockReferences(definition);
+  const listed = (manifest["requirements"] as { blocks?: { uuid: string; revisionId: string }[] } | undefined)
+    ?.blocks ?? [];
+  const blocks = listed.map((entry) => {
+    const payload = staged.get(blockPath(entry.revisionId));
+    if (payload === undefined) {
+      const name = references.find((reference) => reference.uuid === entry.uuid)?.id ?? entry.uuid;
+      throw new Error(`The package is missing block ${name} revision ${entry.revisionId}, which this case uses.`);
+    }
+    const block = validatedBlock(decoder.decode(payload));
+    if (block.uuid !== entry.uuid || block.revisionId !== entry.revisionId) {
+      throw new Error("A packaged block does not match the revision the case pins.");
+    }
+    return block;
+  });
+
+  const satisfies = (block: BlockDefinition, reference: BlockBinding): boolean =>
+    block.uuid === reference.uuid &&
+    (followsLatest(reference) || block.revisionId === reference.revisionId);
+  for (const reference of references) {
+    if (!blocks.some((block) => satisfies(block, reference))) {
+      throw new Error(`The package is missing block ${reference.id ?? reference.uuid}, which this case uses.`);
+    }
+  }
+  if (blocks.some((block) => !references.some((reference) => satisfies(block, reference)))) {
+    throw new Error("The package carries a block the case does not pin.");
+  }
+  return blocks;
+}
+
 /**
  * PKG-02: walk the case's direct pins, deduplicate by revision UUID and carry each
  * one with the case. A pin that cannot be read is refused rather than exported as a
@@ -96,15 +145,15 @@ export async function writeCasePackage(
   const payload = Buffer.from(source);
   if (payload.length > maxPayload) throw new Error("Case definition exceeds the package size limit.");
 
-  const pins = pinnedBlocks(definition);
   const blocks: { block: BlockDefinition; payload: Buffer }[] = [];
-  for (const pin of pins) {
+  for (const pin of blockReferences(definition)) {
     const block = resolveBlock?.(pin) ?? null;
     if (block === null) {
       throw new Error(
         `This case pins block ${pin.id ?? pin.uuid} revision ${pin.revisionId}, which is not available to export.`,
       );
     }
+    if (blocks.some((entry) => entry.block.revisionId === block.revisionId)) continue;
     const blockSource = toCaseYaml(block);
     validatedBlock(blockSource);
     blocks.push({ block, payload: Buffer.from(blockSource) });
@@ -124,7 +173,7 @@ export async function writeCasePackage(
     roots: [definitionPath],
     requirements: {
       credentials: credentialsFor(definition, blocks.map((entry) => entry.block)),
-      blocks: pins.map((pin) => ({ uuid: pin.uuid, revisionId: pin.revisionId })),
+      blocks: blocks.map(({ block }) => ({ uuid: block.uuid, revisionId: block.revisionId })),
     },
     files: [
       inventory(definition, payload),
@@ -216,21 +265,7 @@ export async function readCasePackage(
   if (manifest?.["formatVersion"] !== 1) throw new Error("Unsupported case package version.");
   const definition = validated(decoder.decode(payload));
 
-  const pins = pinnedBlocks(definition);
-  const blocks: BlockDefinition[] = [];
-  for (const pin of pins) {
-    const entry = staged.get(blockPath(pin.revisionId));
-    if (entry === undefined) {
-      throw new Error(
-        `The package is missing block ${pin.id ?? pin.uuid} revision ${pin.revisionId}, which this case pins.`,
-      );
-    }
-    const block = validatedBlock(decoder.decode(entry));
-    if (block.uuid !== pin.uuid || block.revisionId !== pin.revisionId) {
-      throw new Error("A packaged block does not match the revision the case pins.");
-    }
-    blocks.push(block);
-  }
+  const blocks = packagedBlocks(definition, manifest, staged);
   // Anything beyond the case, the manifest and the pins is not part of this package.
   if (staged.size !== blocks.length + 2) {
     throw new Error("The package carries a block the case does not pin.");
@@ -239,7 +274,7 @@ export async function readCasePackage(
   if (!isDeepStrictEqual(manifest["roots"], [definitionPath]) ||
       !isDeepStrictEqual(manifest["requirements"], {
         credentials: credentialsFor(definition, blocks),
-        blocks: pins.map((pin) => ({ uuid: pin.uuid, revisionId: pin.revisionId })),
+        blocks: blocks.map((block) => ({ uuid: block.uuid, revisionId: block.revisionId })),
       }) ||
       !isDeepStrictEqual(manifest["files"], [
         inventory(definition, payload),

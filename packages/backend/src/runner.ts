@@ -40,6 +40,7 @@ export interface RunStepRecord {
   /** REPORT-01: where the captured image was written, for the report to copy. */
   readonly evidencePath?: string;
   readonly durationMs: number;
+  readonly blockRevisionIds?: readonly string[];
 }
 
 /** REPORT-01: the identity and events a run record carries. */
@@ -132,6 +133,19 @@ function provenance(plan: RunPlan): {
   };
 }
 
+function withBlockRevisions(
+  plan: RunPlan,
+  steps: readonly RunStepRecord[],
+): readonly RunStepRecord[] {
+  const revisions = new Map(
+    plan.steps.map((planned) => [planned.occurrence, planned.blockRevisionIds]),
+  );
+  return steps.map((step) => {
+    const blockRevisionIds = revisions.get(step.occurrence);
+    return blockRevisionIds === undefined ? step : { ...step, blockRevisionIds };
+  });
+}
+
 function blockedRecord(
   plan: RunPlan,
   blockers: readonly RunBlocker[],
@@ -151,14 +165,10 @@ function blockedRecord(
     outcome: "blocked",
     reason: blockers.map((blocker) => blocker.detail).join("; "),
     // Nothing ran, so every step is unexecuted with the blocking reason.
-    steps: plan.steps.map((planned) => ({
-      occurrence: planned.occurrence,
-      stepId: planned.stepId,
-      instruction: planned.instruction,
-      status: "unexecuted" as const,
-      reason: "the run was blocked before launch",
-      durationMs: 0,
-    })),
+    steps: withBlockRevisions(
+      plan,
+      plan.steps.map((planned) => unexecuted(planned, "the run was blocked before launch")),
+    ),
   };
 }
 
@@ -495,6 +505,6 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     outcome,
     browser: renderingProfile,
     reason: reason === null ? null : redact(reason),
-    steps: sanitized,
+    steps: withBlockRevisions(plan, sanitized),
   };
 }

@@ -109,6 +109,7 @@ const BLOCK_REFERENCE = {
     revisionId: { type: "string", minLength: 36, maxLength: 36 },
     id: { type: "string" },
     name: { type: "string" },
+    follow: { enum: ["latest", "pinned"] },
   },
 } as const;
 

@@ -111,6 +111,7 @@ export interface RecordingEdit {
   readonly boundary: SetupBoundary;
   readonly stepId: string | null;
   readonly replacing: readonly string[];
+  readonly occurrence?: string;
 }
 
 /** REC-05: the confirmed shape of a recording, written at each boundary. */

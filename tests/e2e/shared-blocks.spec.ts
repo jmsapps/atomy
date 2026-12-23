@@ -1,7 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { WorkspaceStore } from "@atomy/backend";
-import { expandCase, freezePlan, type BlockDefinition } from "@atomy/core";
+import {
+  detachOccurrence,
+  expandCase,
+  freezePlan,
+  newUuid,
+  setBlockPolicy,
+  type BlockDefinition,
+  type CaseDefinition,
+  type Step,
+} from "@atomy/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,7 +128,7 @@ for (const target of TARGETS) {
       await steps.first().click();
       await expect(page.locator("#block-reference")).toContainText("Sign in");
       const firstPin = (await page.locator("#block-pin").textContent())!;
-      expect(firstPin).toContain("Pinned to revision");
+      expect(firstPin).toContain("Runs the latest published revision");
 
       // --- a required input left unbound is reported, not accepted ------------
       await go(page, "Blocks");
@@ -137,7 +146,7 @@ for (const target of TARGETS) {
       await expect(steps).toHaveCount(2);
       await steps.nth(1).click();
       const secondPin = (await page.locator("#block-pin").textContent())!;
-      // BLK-02: both insertions pin the same revision, and neither says "latest".
+      // PROJ-05: both insertions are new references, so both follow the block.
       expect(secondPin).toBe(firstPin);
 
       // BLK-03: two insertions are two separate occurrences.
@@ -204,6 +213,16 @@ for (const target of TARGETS) {
       const workspaceId = store.listWorkspaces()[0]!.id;
       const blockUuid = store.listCases(workspaceId, { kind: "block" })[0]!.uuid;
       const firstRevision = store.readActiveBlock(blockUuid)!.revisionId;
+      for (const row of store.listCases(workspaceId, { kind: "case" })) {
+        let definition = store.readActive(row.uuid)!;
+        for (const step of definition.sections.flatMap((section) => section.steps)) {
+          if (step.kind !== "block") continue;
+          definition = setBlockPolicy(definition, step.occurrenceId!, store.readActiveBlock(blockUuid)!, "pinned").definition;
+        }
+        store.saveSnapshot(row.uuid, { ...definition, revisionId: newUuid() }, {
+          expectedActiveRevisionId: row.activeRevisionId,
+        });
+      }
       // What a detached copy of this revision is made of.
       const blockOperations = store.readActiveBlock(blockUuid)!.steps.length;
 
@@ -212,22 +231,18 @@ for (const target of TARGETS) {
       await page.getByRole("button", { name: "Open LOGIN-001" }).click();
       await steps.first().click();
       await expect(page.locator("#block-expanded")).toBeVisible();
-      await page.getByRole("button", { name: "Detach this occurrence" }).click();
+      await page.getByRole("button", { name: "Detach from block" }).click();
 
-      // BLK-02: the copy is independent operations in the step the reference stood
-      // in; the other occurrence is untouched.
-      await expect(steps).toHaveCount(2);
-      await page.getByRole("button", { name: "Expand step 1" }).click();
+      // PROJ-05: the whole block row became the copied steps, each numbered in its
+      // own right; the other occurrence is untouched.
+      await expect(steps).toHaveCount(blockOperations + 1);
       const detachedRows = await steps.evaluateAll((nodes) =>
-        nodes
-          .filter((node) => node.classList.contains("operation-row"))
-          .map((node) => node.querySelector(".step-kind")!.textContent),
+        nodes.slice(0, -1).map((node) => node.querySelector(".step-kind")!.textContent),
       );
       expect(detachedRows).toHaveLength(blockOperations);
       expect(detachedRows).not.toContain("Block");
-      await page.getByRole("button", { name: "Collapse step 1" }).click();
-      // The second step is still the shared block, exactly as it was.
-      await expect(steps.nth(1)).toContainText("Block");
+      // The last step is still the shared block, exactly as it was.
+      await expect(steps.last()).toContainText("Block");
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await expect(page.getByText("Unsaved changes")).toHaveCount(0);
 
@@ -260,7 +275,7 @@ for (const target of TARGETS) {
       await page.getByLabel("Upgrade LOGIN-002").check();
       await page.getByRole("button", { name: "Publish to the selected cases" }).click();
 
-      await expect(page.locator("#block-upgrade-result")).toContainText("LOGIN-002 to v2");
+      await expect(page.locator("#block-upgrade-result")).toContainText("LOGIN-002 to v3");
       await expect(page.locator("#block-upgrade-declined")).toContainText("LOGIN-001");
 
       // --- the pins say exactly who moved ------------------------------------
@@ -277,7 +292,7 @@ for (const target of TARGETS) {
       // single reference, moved to the newer revision as a new case revision.
       expect(byTcid.get("LOGIN-001")!.occurrences).toHaveLength(1);
       expect(byTcid.get("LOGIN-002")!.occurrences).toHaveLength(1);
-      expect(byTcid.get("LOGIN-002")!.caseRevisionNumber).toBe(2);
+      expect(byTcid.get("LOGIN-002")!.caseRevisionNumber).toBe(3);
 
       const detached = store.readActive(byTcid.get("LOGIN-001")!.caseUuid)!;
       const copies = detached.sections
@@ -712,5 +727,341 @@ test.describe("Save as Block from the editor (ST-10.2, PROJ-05)", () => {
     const saved = store.readActive(store.listCases(editor.workspaceId, {})[0]!.uuid)!;
     const steps = saved.sections.flatMap((section) => section.steps);
     expect(steps.filter((step) => step.kind === "block")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ST-12.1: a block use is read in the case and separated from its source there.
+// ---------------------------------------------------------------------------
+
+/** A two-step block, used twice by the case below. */
+function billingBlock(uuid: string): Omit<BlockDefinition, "revisionId"> {
+  return {
+    schemaVersion: 1,
+    kind: "block",
+    uuid,
+    id: "BLK-BILLING",
+    name: "Fill customer details",
+    inputs: [],
+    steps: [
+      {
+        id: "contact",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Email" },
+        value: "ada@example.test",
+      },
+      {
+        id: "billing",
+        kind: "action",
+        enabled: true,
+        action: "fill",
+        target: { label: "Billing address" },
+        value: "12 Market Street",
+      },
+    ],
+  };
+}
+
+function caseUsingTwice(uuid: string, block: { uuid: string; revisionId: string }): CaseDefinition {
+  const use = (occurrenceId: string): Step => ({
+    id: occurrenceId,
+    kind: "block",
+    enabled: true,
+    occurrenceId,
+    blockRef: {
+      uuid: block.uuid,
+      revisionId: block.revisionId,
+      id: "BLK-BILLING",
+      name: "Fill customer details",
+      follow: "latest",
+    },
+  });
+  return {
+    schemaVersion: 1,
+    kind: "case",
+    uuid,
+    id: "CUST-001",
+    name: "Register a customer",
+    revisionId: randomUUID(),
+    sections: [
+      {
+        id: "main",
+        name: "Main",
+        steps: [
+          { id: "open", kind: "action", enabled: true, action: "goto", value: `${VITE_URL}/login` },
+          use("details-1"),
+          use("details-2"),
+          { id: "submit", kind: "manual", enabled: true, description: "Submit the registration." },
+        ],
+      },
+    ],
+  };
+}
+
+test.describe("reading and separating one block use (ST-12.1, MVP-11)", () => {
+  let blockUuid: string;
+  let caseUuid: string;
+
+  test.beforeEach(async () => {
+    blockUuid = store.createBlock(editor.workspaceId, "BLK-BILLING", "Fill customer details");
+    const block = store.saveBlock(blockUuid, {
+      ...billingBlock(blockUuid),
+      revisionId: randomUUID(),
+    });
+    caseUuid = store.createCase(editor.workspaceId, "CUST-001", "Register a customer");
+    store.saveSnapshot(
+      caseUuid,
+      caseUsingTwice(caseUuid, { uuid: blockUuid, revisionId: block.revisionId }),
+    );
+  });
+
+  test("shows the boundary, the owner and the policy, and separates one use only", async ({
+    page,
+  }) => {
+    const before = JSON.stringify(store.readActiveBlock(blockUuid));
+    await page.goto(editor.url);
+    await go(page, "Library");
+    await page.getByRole("button", { name: "Open CUST-001" }).click();
+
+    const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+    await expect(steps).toHaveCount(4);
+
+    // --- PROJ-05: a collapsed use still says what it stands for ---------------
+    const secondUse = steps.nth(2);
+    await expect(secondUse).toContainText("Fill customer details");
+    await expect(secondUse).toContainText("Block · 2 steps");
+
+    // --- it expands in place, numbered under the step it belongs to -----------
+    await page.getByRole("button", { name: "Expand block 3" }).click();
+    await expect(steps).toHaveCount(6);
+    const children = page.locator(".block-child");
+    await expect(children).toHaveCount(2);
+    await expect(children.nth(0)).toContainText("3.1");
+    await expect(children.nth(1)).toContainText("3.2");
+    // The first use is untouched by opening the second.
+    await expect(page.locator('[data-occurrence^="' + caseUuid + '/main/details-1"]')).toHaveCount(0);
+
+    // --- a child reads as the block's, not the case's ------------------------
+    await children.nth(1).click();
+    await expect(page.locator("#block-child-owner")).toContainText("Fill customer details");
+    await expect(page.locator("#block-child-owner")).toContainText("Used by 1 case");
+    await expect(page.locator("#block-child-policy")).toContainText("follows the latest version");
+    await expect(page.locator("#block-child-readonly")).toBeVisible();
+    // MVP-11: a child offers no editable property of its own.
+    await expect(page.getByLabel("Target element")).toHaveCount(0);
+
+    // --- a duplicate is a new use of the same block --------------------------
+    await page.getByRole("button", { name: "Collapse block 3" }).click();
+    await expect(steps).toHaveCount(4);
+    await secondUse.click();
+    await expect(page.locator("#block-usage-count")).toContainText("Used by 1 case");
+    await expect(page.locator("#block-policy")).toContainText("follows the latest version");
+    await page.getByRole("button", { name: "Duplicate step" }).click();
+    await expect(steps).toHaveCount(5);
+
+    const occurrences = await steps.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-step-id")),
+    );
+    expect(new Set(occurrences.filter((id) => id !== null)).size).toBe(occurrences.length);
+    await expect(steps.nth(3)).toContainText("Block · 2 steps");
+
+    // Deleting that use leaves the definition and the other uses alone.
+    await page.getByRole("button", { name: "Delete step" }).click();
+    await expect(steps).toHaveCount(4);
+    expect(JSON.stringify(store.readActiveBlock(blockUuid))).toBe(before);
+
+    // --- detach the second use, and only the second --------------------------
+    await steps.nth(2).click();
+    await page.getByRole("button", { name: "Detach from block" }).click();
+    // PROJ-05: the row became the two copied steps, renumbered in place.
+    await expect(steps).toHaveCount(5);
+
+    // The first use is still a reference; the second is two ordinary steps.
+    await expect(steps.nth(1)).toContainText("Block · 2 steps");
+    await expect(steps.nth(2)).not.toContainText("Block ·");
+    await expect(steps.nth(3)).not.toContainText("Block ·");
+    // The copies took the numbers the row held, and the case renumbered around them.
+    await expect(steps.nth(2)).toContainText("3");
+    await expect(steps.nth(3)).toContainText("4");
+    await expect(steps.nth(4)).toContainText("5");
+
+    // --- editing the copy leaves the block and the other use alone -----------
+    await steps.nth(3).click();
+    await page.locator("#step-description").fill("Enter the new billing address.");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+
+    expect(JSON.stringify(store.readActiveBlock(blockUuid))).toBe(before);
+    const saved = store.readActive(caseUuid)!;
+    const written = saved.sections.flatMap((section) => section.steps);
+    const copies = written.filter((step) => step.detachedFrom !== undefined);
+    expect(copies).toHaveLength(2);
+    // BLK-02: the copies have their own identities, and the other use still links.
+    expect(new Set(copies.map((step) => step.id)).size).toBe(2);
+    expect(copies.some((step) => step.id === "contact" || step.id === "billing")).toBe(false);
+    expect(copies[1]?.description).toBe("Enter the new billing address.");
+    expect(written.filter((step) => step.kind === "block").map((step) => step.occurrenceId)).toEqual([
+      "details-1",
+    ]);
+  });
+});
+
+function sharedLogin(uuid: string, baseUrl: string): BlockDefinition {
+  return {
+    schemaVersion: 1,
+    kind: "block",
+    uuid,
+    id: "BLK-LOGIN",
+    name: "Login",
+    revisionId: newUuid(),
+    inputs: [],
+    steps: [
+      { id: "open", kind: "action", enabled: true, action: "goto", value: `${baseUrl}/login` },
+      { id: "press", kind: "action", enabled: true, action: "click", target: { role: "button", name: "Sign in" } },
+    ],
+  };
+}
+
+function caseOn(uuid: string, tcid: string, blockRef: NonNullable<Step["blockRef"]>): CaseDefinition {
+  return {
+    schemaVersion: 1,
+    kind: "case",
+    uuid,
+    id: tcid,
+    name: tcid,
+    revisionId: newUuid(),
+    sections: [
+      {
+        id: "main",
+        name: "Main",
+        steps: [{ id: "use", kind: "block", enabled: true, occurrenceId: "use", blockRef }],
+      },
+    ],
+  };
+}
+
+test.describe("publishing a shared fix from a case (ST-12.3, MVP-28)", () => {
+  function seed(followers: number, pinned: number) {
+    const workspaceId = store.listWorkspaces()[0]!.id;
+    const blockUuid = store.createBlock(workspaceId, "BLK-LOGIN", "Login");
+    const revisionId = store.saveBlock(blockUuid, sharedLogin(blockUuid, VITE_URL)).revisionId;
+    const add = (tcid: string, follow: "latest" | "pinned") => {
+      const uuid = store.createCase(workspaceId, tcid, tcid);
+      store.saveSnapshot(uuid, caseOn(uuid, tcid, { uuid: blockUuid, revisionId, id: "BLK-LOGIN", name: "Login", follow }));
+      return uuid;
+    };
+    for (let index = 1; index <= followers; index += 1) add(`F-${String(index).padStart(2, "0")}`, "latest");
+    for (let index = 1; index <= pinned; index += 1) add(`P-${index}`, "pinned");
+    return { workspaceId, blockUuid, revisionId, add };
+  }
+
+  async function openChild(page: Page): Promise<void> {
+    await page.goto(editor.url);
+    await go(page, "Library");
+    await page.getByRole("button", { name: "Open F-01" }).click();
+    await page.getByRole("button", { name: "Expand block 1" }).click();
+    await page.getByRole("listbox", { name: "Case steps" }).getByRole("option").nth(2).click();
+  }
+
+  test("previews the impact, refuses a stale review and moves only followers", async ({ page }) => {
+    const { workspaceId, blockUuid, revisionId, add } = seed(34, 3);
+    const detached = store.createCase(workspaceId, "D-1", "D-1");
+    store.saveSnapshot(
+      detached,
+      detachOccurrence(
+        caseOn(detached, "D-1", { uuid: blockUuid, revisionId, id: "BLK-LOGIN", name: "Login", follow: "latest" }),
+        "use",
+        store.blockResolver(),
+      ),
+    );
+    const detachedBefore = JSON.stringify(store.readActive(detached));
+    await openChild(page);
+    await page.locator("#edit-shared-block").click();
+    await expect(page.getByRole("heading", { name: "Editing shared block · Login" })).toBeVisible();
+    await expect(page.locator("#save-case")).toHaveCount(0);
+
+    const rename = async (): Promise<void> => {
+      await page.getByRole("listbox", { name: "Case steps" }).getByRole("option").nth(1).click();
+      await page.getByLabel("Target element").fill("Continue");
+    };
+    await rename();
+    await page.locator("#save-shared-block").click();
+    await expect(page.locator("#block-review-following")).toContainText("34 cases follow");
+    await expect(page.locator("#block-review-pinned")).toContainText("3 cases are pinned");
+    await page.getByRole("button", { name: "View affected cases" }).click();
+    await expect(page.locator("#block-review-cases li")).toHaveCount(37);
+    await page.locator("#block-review").getByRole("button", { name: "Cancel" }).click();
+    expect(store.readActiveBlock(blockUuid)?.revisionId).toBe(revisionId);
+
+    await page.locator("#save-shared-block").click();
+    await expect(page.locator("#block-review")).toBeVisible();
+    add("F-35", "latest");
+    await page.locator("#confirm-shared-block").click();
+    await expect(page.locator("#shared-block-error")).toContainText("Review the block again");
+    expect(store.readActiveBlock(blockUuid)?.revisionId).toBe(revisionId);
+
+    await page.locator("#save-shared-block").click();
+    await expect(page.locator("#block-review-following")).toContainText("35 cases follow");
+    await page.locator("#confirm-shared-block").click();
+    await expect(page.getByRole("heading", { name: /Editing shared block/ })).toHaveCount(0);
+
+    const resolve = store.blockResolver();
+    const labelOf = (follow: "latest" | "pinned") =>
+      resolve({ uuid: blockUuid, revisionId, follow })?.steps[1]?.target?.name;
+    expect(labelOf("latest")).toBe("Continue");
+    expect(labelOf("pinned")).toBe("Sign in");
+    expect(store.history(blockUuid)).toHaveLength(2);
+    expect(JSON.stringify(store.readActive(detached))).toBe(detachedBefore);
+  });
+
+  test("pins one use and returns it to latest", async ({ page }) => {
+    const { workspaceId, revisionId } = seed(1, 0);
+    await page.goto(editor.url);
+    await go(page, "Library");
+    await page.getByRole("button", { name: "Open F-01" }).click();
+    await page.getByRole("listbox", { name: "Case steps" }).getByRole("option").first().click();
+
+    const saved = () =>
+      store.readActive(store.listCases(workspaceId, { kind: "case" })[0]!.uuid)!.sections[0]!.steps[0]!.blockRef;
+    await page.getByLabel("Block version").selectOption(revisionId);
+    await expect(page.locator("#block-policy")).toContainText("pinned");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => saved()?.follow).toBe("pinned");
+
+    await page.getByLabel("Block version").selectOption("latest");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => saved()?.follow).toBe("latest");
+  });
+
+  test("records over a click inside the block after replaying what precedes it", async ({ page }) => {
+    const { blockUuid, revisionId } = seed(1, 0);
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    await page.getByRole("button", { name: "Open browser" }).click();
+    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await go(page, "Library");
+    await page.getByRole("button", { name: "Open F-01" }).click();
+    await page.getByRole("button", { name: "Expand block 1" }).click();
+    await page.getByRole("listbox", { name: "Case steps" }).getByRole("option").nth(2).click();
+    await page.locator("#edit-shared-block").click();
+
+    await page.getByRole("listbox", { name: "Case steps" }).getByRole("option").nth(1).click();
+    await page.getByRole("button", { name: "Record over this step" }).click();
+    await page.locator("#start-prepared-recording").click();
+    await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+    const target = editor.controller.page!;
+    await expect(target).toHaveURL(`${VITE_URL}/login`);
+    await target.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "Finish" }).click();
+    await page.locator("#accept-replacement").click();
+
+    await page.locator("#save-shared-block").click();
+    await page.locator("#confirm-shared-block").click();
+    await expect(page.getByRole("heading", { name: /Editing shared block/ })).toHaveCount(0);
+    const published = store.readActiveBlock(blockUuid)!;
+    expect(published.revisionId).not.toBe(revisionId);
+    expect(published.steps.map((step) => step.action)).toEqual(["goto", "click"]);
   });
 });

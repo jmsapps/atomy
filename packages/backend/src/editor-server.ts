@@ -1059,6 +1059,20 @@ export class EditorServer {
           return ok();
         }
 
+        case "review-block":
+          this.#send(socket, this.#blockReviewEvent(command.body.block as BlockDefinition));
+          return ok();
+
+        case "publish-block": {
+          const block = command.body.block as BlockDefinition;
+          this.#store().publishBlock(this.#workspaceId(), block, command.body.token);
+          this.#send(socket, { type: "block-published", blockUuid: block.uuid });
+          this.#publishBlocks(socket, {});
+          this.#send(socket, this.#usageEvent(block.uuid));
+          this.#publishLibrary({});
+          return ok();
+        }
+
         case "block-usage":
           this.#send(socket, this.#usageEvent(command.body.blockUuid));
           return ok();
@@ -1165,6 +1179,9 @@ export class EditorServer {
                 instruction: instructionFor(entry.step),
                 // The leaf sits under the case, the section and its chain.
                 depth: entry.occurrence.split("/").length - 3,
+                kind: entry.step.kind,
+                blockUuid: entry.blockUuid,
+                blockRevisionId: entry.blockRevisionId,
               })),
             });
           } catch (cause) {
@@ -1778,6 +1795,7 @@ export class EditorServer {
       boundary: body.boundary,
       stepId: body.stepId ?? null,
       replacing: setup.replaced.map((planned) => planned.stepId),
+      ...(body.occurrence === undefined ? {} : { occurrence: body.occurrence }),
     });
     await recorder.beginInsertion(page);
     const execution: ExecutionContext = {
@@ -1826,7 +1844,7 @@ export class EditorServer {
 
   /** CRED-01: the references this project can already bind, without revealing any. */
   async #boundReferences(definition: CaseDefinition, baseUrl: string): Promise<readonly string[]> {
-    const plan = freezePlan(definition, { baseUrl });
+    const plan = freezePlan(definition, { baseUrl, resolveBlock: this.#store().blockResolver() });
     const { values } = await this.#bindCredentials(plan.requiredCredentials);
     return [...values.keys()];
   }
@@ -2139,7 +2157,8 @@ export class EditorServer {
         const behind = row.occurrences.some(
           (entry) => entry.pinnedRevisionId !== active?.revisionId,
         );
-        const pinned = behind ? store.readBlockRevision(row.occurrences[0]!.pinnedRevisionId) : null;
+        const stale = row.occurrences.find((entry) => entry.pinnedRevisionId !== active?.revisionId);
+        const pinned = stale === undefined ? null : store.readBlockRevision(stale.pinnedRevisionId);
         return {
           caseUuid: row.caseUuid,
           tcid: row.tcid,
@@ -2152,6 +2171,11 @@ export class EditorServer {
         };
       }),
     };
+  }
+
+  #blockReviewEvent(block: BlockDefinition): ServerEvent {
+    const review = this.#store().reviewBlock(this.#workspaceId(), block);
+    return { type: "block-review", blockUuid: block.uuid, ...review };
   }
 
   #publishBlocks(socket: WebSocket, filter: { query?: string; tag?: string }): void {
@@ -2173,6 +2197,8 @@ export class EditorServer {
             inputs: block.inputs,
             steps: block.steps,
             usedBy: store.blockUsage(workspaceId, row.uuid).length,
+            definition: block,
+            revisions: store.history(row.uuid).map(({ revisionId, number }) => ({ revisionId, number })),
           },
         ];
       }),

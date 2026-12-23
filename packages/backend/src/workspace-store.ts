@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   newUuid,
+  blockUses,
+  ExpansionError,
+  type BlockResolver,
   expandCase,
   validateBlock,
   validateDataset,
@@ -77,6 +80,7 @@ export interface BlockOccurrenceRow {
   /** False when the case reaches this block through another block. */
   readonly direct: boolean;
   readonly pinnedRevisionId: string;
+  readonly follows: boolean;
 }
 
 /** BLK-04: one dependent case and the revisions of the block it pinned. */
@@ -87,6 +91,20 @@ export interface BlockUsageRow {
   readonly caseRevisionId: string;
   readonly caseRevisionNumber: number;
   readonly occurrences: readonly BlockOccurrenceRow[];
+  readonly problem: string | null;
+}
+
+export interface BlockReviewCase {
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly problem: string | null;
+}
+
+export interface BlockReview {
+  readonly token: string;
+  readonly following: readonly BlockReviewCase[];
+  readonly pinned: readonly BlockReviewCase[];
 }
 
 /** PROJ-03: one flat, ordered group of cases inside a project. */
@@ -145,6 +163,7 @@ export interface StoredRunStep {
   readonly errorCategory?: string;
   readonly evidencePath?: string;
   readonly durationMs: number;
+  readonly blockRevisionIds?: readonly string[];
 }
 
 export interface StoredRunSummary {
@@ -327,6 +346,16 @@ function text(row: SqlRow, column: string): string {
 function optional(row: SqlRow, column: string): string | null {
   const value = row[column];
   return value === null || value === undefined ? null : String(value);
+}
+
+function expansionProblem(definition: CaseDefinition, resolve: BlockResolver): string | null {
+  try {
+    expandCase(definition, resolve);
+    return null;
+  } catch (cause) {
+    if (!(cause instanceof ExpansionError)) throw cause;
+    return `${cause.message} — at ${cause.path}`;
+  }
 }
 
 /**
@@ -1342,7 +1371,11 @@ export class WorkspaceStore {
    * or through another block, and the revision each occurrence pinned. Usage is read
    * from what would actually execute, so a nested reference counts.
    */
-  blockUsage(workspaceId: string, blockUuid: string): readonly BlockUsageRow[] {
+  blockUsage(
+    workspaceId: string,
+    blockUuid: string,
+    candidate?: BlockDefinition,
+  ): readonly BlockUsageRow[] {
     const rows = this.#prepare(
       `SELECT c.uuid, c.tcid, c.name, r.revision_id, r.number, r.definition
          FROM cases c
@@ -1351,13 +1384,17 @@ export class WorkspaceStore {
      ORDER BY c.tcid`,
     ).all(workspaceId);
 
-    const resolve = this.blockResolver();
+    const active = this.blockResolver();
+    const resolve: typeof active = (binding) =>
+      candidate !== undefined && binding.uuid === candidate.uuid && followsLatest(binding)
+        ? candidate
+        : active(binding);
     const usage: BlockUsageRow[] = [];
 
     for (const raw of rows) {
       const row = raw as SqlRow;
       const definition = JSON.parse(text(row, "definition")) as CaseDefinition;
-      const occurrences = this.#occurrencesOf(definition, blockUuid, resolve);
+      const occurrences = blockUses(definition, blockUuid, resolve);
       if (occurrences.length === 0) continue;
       usage.push({
         caseUuid: text(row, "uuid"),
@@ -1366,47 +1403,43 @@ export class WorkspaceStore {
         caseRevisionId: text(row, "revision_id"),
         caseRevisionNumber: Number(row["number"]),
         occurrences,
+        problem: expansionProblem(definition, resolve),
       });
     }
     return usage;
   }
 
-  #occurrencesOf(
-    definition: CaseDefinition,
-    blockUuid: string,
-    resolve: ReturnType<WorkspaceStore["blockResolver"]>,
-  ): readonly BlockOccurrenceRow[] {
-    const found = new Map<string, BlockOccurrenceRow>();
-    try {
-      for (const entry of expandCase(definition, resolve)) {
-        if (entry.blockUuid !== blockUuid || entry.blockRevisionId === null) continue;
-        // The occurrence is the key without its leaf step.
-        const parts = entry.occurrence.split("/").slice(2, -1);
-        const path = parts.join(" → ");
-        if (found.has(path)) continue;
-        found.set(path, {
-          occurrenceId: parts.at(-1) ?? "",
-          path,
-          direct: parts.length === 1,
-          pinnedRevisionId: entry.blockRevisionId,
-        });
+  reviewBlock(workspaceId: string, candidate: BlockDefinition): BlockReview {
+    const errors = validateBlock(candidate);
+    if (errors.length > 0) throw new Error(`the block is not valid: ${errors[0]?.reason ?? "unknown"}`);
+    if (this.workspaceOf(candidate.uuid) !== workspaceId) throw new ForeignToProjectError(workspaceId, candidate.uuid);
+
+    const rows = this.blockUsage(workspaceId, candidate.uuid, candidate);
+    const follows = (row: BlockUsageRow): boolean => row.occurrences.some((entry) => entry.follows);
+    const summary = ({ caseUuid, tcid, name, problem }: BlockUsageRow): BlockReviewCase =>
+      ({ caseUuid, tcid, name, problem });
+
+    return {
+      token: JSON.stringify([
+        this.getCase(candidate.uuid)?.activeRevisionId,
+        rows.map((row) => [row.caseUuid, row.caseRevisionId, row.occurrences]),
+      ]),
+      following: rows.filter(follows).map(summary),
+      pinned: rows.filter((row) => !follows(row)).map(summary),
+    };
+  }
+
+  publishBlock(workspaceId: string, candidate: BlockDefinition, token: string): RevisionRow {
+    return this.#transaction(() => {
+      if (this.reviewBlock(workspaceId, candidate).token !== token) {
+        throw new Error("The affected cases changed. Review the block again before saving.");
       }
-    } catch {
-      // A graph that cannot be resolved still has readable direct references.
-      for (const section of definition.sections) {
-        for (const step of section.steps) {
-          if (step.kind !== "block" || step.blockRef?.uuid !== blockUuid) continue;
-          const occurrenceId = step.occurrenceId ?? step.id;
-          found.set(occurrenceId, {
-            occurrenceId,
-            path: occurrenceId,
-            direct: true,
-            pinnedRevisionId: step.blockRef.revisionId,
-          });
-        }
-      }
-    }
-    return [...found.values()];
+      return this.saveBlock(
+        candidate.uuid,
+        { ...candidate, revisionId: newUuid() },
+        { expectedActiveRevisionId: candidate.revisionId },
+      );
+    });
   }
 
   recordRun(record: Omit<StoredRun, "stale">): void {
@@ -1435,7 +1468,35 @@ export class WorkspaceStore {
     );
   }
 
-  #toRun(row: SqlRow, activeRevisionId: string | null): StoredRunSummary {
+  #currentBlockRevisions(caseUuid: string): ReadonlySet<string> | null {
+    const definition = this.readActive(caseUuid);
+    if (definition === null) return null;
+    try {
+      return new Set(
+        expandCase(definition, this.blockResolver()).flatMap((entry) => entry.blockRevisionIds),
+      );
+    } catch (cause) {
+      if (!(cause instanceof ExpansionError)) throw cause;
+      return null;
+    }
+  }
+
+  #ranOtherBlocks(row: SqlRow, revisions: Map<string, ReadonlySet<string> | null>): boolean {
+    const ran = (JSON.parse(text(row, "steps")) as readonly StoredRunStep[]).flatMap(
+      (step) => step.blockRevisionIds ?? [],
+    );
+    if (ran.length === 0) return false;
+    const caseUuid = text(row, "case_uuid");
+    if (!revisions.has(caseUuid)) revisions.set(caseUuid, this.#currentBlockRevisions(caseUuid));
+    const current = revisions.get(caseUuid);
+    return current === null || current === undefined || ran.some((revision) => !current.has(revision));
+  }
+
+  #toRun(
+    row: SqlRow,
+    activeRevisionId: string | null,
+    revisions: Map<string, ReadonlySet<string> | null> = new Map(),
+  ): StoredRunSummary {
     const revisionId = text(row, "revision_id");
     return {
       runId: text(row, "run_id"),
@@ -1450,7 +1511,9 @@ export class WorkspaceStore {
       outcome: text(row, "outcome"),
       reason: optional(row, "reason"),
       // LIB-01: a result for an older revision is marked stale.
-      stale: activeRevisionId !== null && revisionId !== activeRevisionId,
+      stale:
+        (activeRevisionId !== null && revisionId !== activeRevisionId) ||
+        this.#ranOtherBlocks(row, revisions),
       datasetRowId: optional(row, "dataset_row"),
       browser: optional(row, "browser"),
       profile: optional(row, "profile"),
@@ -1502,28 +1565,30 @@ export class WorkspaceStore {
       values.push(filter.to.length === 10 ? `${filter.to}T23:59:59.999Z` : filter.to);
     }
 
+    const revisions = new Map<string, ReadonlySet<string> | null>();
     return this.#prepare(
       `SELECT r.run_id, r.case_uuid, r.revision_id, r.tcid, r.case_name, r.environment,
               r.base_url, r.started_at, r.duration_ms, r.outcome, r.reason,
-              r.dataset_row, r.profile, r.browser, r.block_pins, c.active_revision_id AS active
+              r.dataset_row, r.profile, r.browser, r.block_pins, r.steps, c.active_revision_id AS active
          FROM runs r
          JOIN cases c ON c.uuid = r.case_uuid
         WHERE ${clauses.join(" AND ")}
      ORDER BY r.started_at DESC, r.rowid DESC`,
     )
       .all(...(values as never[]))
-      .map((raw) => this.#toRun(raw as SqlRow, optional(raw as SqlRow, "active")));
+      .map((raw) => this.#toRun(raw as SqlRow, optional(raw as SqlRow, "active"), revisions));
   }
 
   listRuns(caseUuid: string): readonly StoredRunSummary[] {
     const active = this.getCase(caseUuid)?.activeRevisionId ?? null;
+    const revisions = new Map<string, ReadonlySet<string> | null>();
     return this.#prepare(
       `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
-              started_at, duration_ms, outcome, reason, dataset_row, profile, browser, block_pins
+              started_at, duration_ms, outcome, reason, dataset_row, profile, browser, block_pins, steps
          FROM runs WHERE case_uuid = ? ORDER BY started_at DESC, rowid DESC`,
     )
       .all(caseUuid)
-      .map((raw) => this.#toRun(raw as SqlRow, active));
+      .map((raw) => this.#toRun(raw as SqlRow, active, revisions));
   }
 
   latestRun(caseUuid: string): StoredRunSummary | null {

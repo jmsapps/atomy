@@ -1,6 +1,27 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { instructionFor, instructionText, type NumberedStep, type Step } from "@atomy/core";
+import {
+  instructionFor,
+  instructionText,
+  occurrenceOutline,
+  type BlockSummary,
+  type NumberedStep,
+  type OccurrenceExpandedEvent,
+  type Step,
+} from "@atomy/core";
 import type { Workspace } from "./useWorkspace.js";
+
+/** PROJ-05: a read-only step the analyst selected inside a block reference. */
+export interface BlockChildSelection {
+  readonly occurrenceId: string;
+  readonly occurrence: string;
+  readonly number: string;
+  readonly instruction: string;
+  readonly kind: string;
+  /** How deep below the reference it sits; a direct child is 1. */
+  readonly depth: number;
+  /** PROJ-05: the block this step belongs to, which nesting makes an inner one. */
+  readonly blockUuid: string | null;
+}
 
 const KIND_LABEL: Record<Step["kind"], string> = {
   action: "Action",
@@ -10,11 +31,15 @@ const KIND_LABEL: Record<Step["kind"], string> = {
   manual: "Manual",
 };
 
-/** One row of the list: a numbered step, or one operation inside an open step. */
+/**
+ * One row of the list: a numbered step, one operation inside an open step, or one
+ * read-only step inside an open block reference.
+ */
 interface Row {
   readonly key: string;
   readonly instructionId: string;
   readonly operationId: string | null;
+  readonly child?: BlockChildSelection;
 }
 
 export function StepList({
@@ -24,6 +49,11 @@ export function StepList({
   canRecordOver,
   onRecordOver,
   onExtractBlock,
+  blocks = [],
+  expansions = {},
+  onExpandOccurrence,
+  selectedChild = null,
+  onSelectChild,
 }: {
   workspace: Workspace;
   onExtractBlock?: (blockId: string, name: string, stepIds: readonly string[]) => void;
@@ -31,12 +61,21 @@ export function StepList({
   canRun: boolean;
   canRecordOver: boolean;
   onRecordOver: (stepId: string) => void;
+  /** PROJ-05: the shared definitions, for the step count a collapsed row shows. */
+  blocks?: readonly BlockSummary[];
+  /** PROJ-05: the expansion of each reference the analyst opened, by occurrence. */
+  expansions?: Readonly<Record<string, OccurrenceExpandedEvent>>;
+  onExpandOccurrence?: (occurrenceId: string) => void;
+  selectedChild?: BlockChildSelection | null;
+  onSelectChild?: (child: BlockChildSelection | null) => void;
 }): ReactNode {
   const steps = workspace.steps;
   const listRef = useRef<HTMLDivElement>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   // PROJ-02: a step that runs several operations opens to show them.
   const [opened, setOpened] = useState<readonly string[]>([]);
+  // PROJ-05: the block references showing their contents in place, by occurrence.
+  const [openBlocks, setOpenBlocks] = useState<readonly string[]>([]);
   // BLK-01: the operations ticked for extraction, separate from the edited selection.
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const [blockId, setBlockId] = useState("");
@@ -50,14 +89,86 @@ export function StepList({
   const visible = (sectionId: string): readonly NumberedStep[] =>
     steps.filter((step) => step.sectionId === sectionId);
 
+  /** PROJ-05: the occurrence a block row stands for, which is its own identity. */
+  const occurrenceOf = (operation: Step): string | null =>
+    operation.kind === "block" ? (operation.occurrenceId ?? operation.id) : null;
+
+  /**
+   * PROJ-05: how many steps the block runs, as the collapsed row reports it. A
+   * nested reference counts as the one step it is written as, which is what the
+   * block's own definition says. Until the definition is loaded the row says it is
+   * a block without claiming a count.
+   */
+  const stepCountOf = (operation: Step): number | null => {
+    const summary = blocks.find((entry) => entry.uuid === operation.blockRef?.uuid);
+    return (summary?.steps as readonly Step[] | undefined)?.length ?? null;
+  };
+
+  /**
+   * PROJ-05: the block's own steps, numbered under the row they belong to, so an
+   * open reference reads as 2.1 and 2.2 of the step it stands in.
+   */
+  const childrenOf = (operation: Step, label: string): readonly BlockChildSelection[] => {
+    const occurrenceId = occurrenceOf(operation);
+    const expansion = occurrenceId === null ? undefined : expansions[occurrenceId];
+    if (occurrenceId === null || expansion === undefined) return [];
+    const outline = occurrenceOutline(
+      expansion.steps.map((entry) => entry.occurrence),
+      label,
+    );
+    return outline.flatMap((entry, index) => {
+      const expanded = expansion.steps[index];
+      if (expanded === undefined) return [];
+      return [
+        {
+          occurrenceId,
+          occurrence: entry.occurrence,
+          number: entry.number,
+          depth: entry.depth,
+          instruction: expanded.instruction,
+          kind: expanded.kind,
+          blockUuid: expanded.blockUuid,
+        },
+      ];
+    });
+  };
+
+  const toggleBlock = (occurrenceId: string): void => {
+    const closing = openBlocks.includes(occurrenceId);
+    setOpenBlocks((current) =>
+      closing ? current.filter((id) => id !== occurrenceId) : [...current, occurrenceId],
+    );
+    // A child that is no longer on screen is no longer the selection either.
+    if (closing && selectedChild?.occurrenceId === occurrenceId) onSelectChild?.(null);
+    else onExpandOccurrence?.(occurrenceId);
+  };
+
   // The rows an arrow key walks: every numbered step, plus the operations of the
   // ones that are open. A step with one operation is a single row.
+  const operationRows = (step: NumberedStep, operation: Step, label: string): Row[] => {
+    const base: Row = {
+      key: operation.id,
+      instructionId: step.instruction.id,
+      operationId: operation.id,
+    };
+    const occurrenceId = occurrenceOf(operation);
+    if (occurrenceId === null || !openBlocks.includes(occurrenceId)) return [base];
+    return [
+      base,
+      ...childrenOf(operation, label).map((child) => ({
+        key: child.occurrence,
+        instructionId: step.instruction.id,
+        operationId: operation.id,
+        child,
+      })),
+    ];
+  };
+
   const rows: Row[] = steps.flatMap((step) => {
     const section = workspace.draft.sections.find((entry) => entry.id === step.sectionId);
     if (section?.collapsed === true) return [];
     if (step.operations.length === 1) {
-      const only = step.operations[0]!;
-      return [{ key: only.id, instructionId: step.instruction.id, operationId: only.id }];
+      return operationRows(step, step.operations[0]!, `${step.number}`);
     }
     const parent: Row = {
       key: step.instruction.id,
@@ -67,11 +178,9 @@ export function StepList({
     if (!isOpen(step)) return [parent];
     return [
       parent,
-      ...step.operations.map((operation) => ({
-        key: operation.id,
-        instructionId: step.instruction.id,
-        operationId: operation.id,
-      })),
+      ...step.operations.flatMap((operation, index) =>
+        operationRows(step, operation, `${step.number}.${index + 1}`),
+      ),
     ];
   });
 
@@ -90,9 +199,11 @@ export function StepList({
 
   const focusRow = (row: Row): void => {
     const selector =
-      row.operationId === null
-        ? `[data-instruction-id="${row.instructionId}"]`
-        : `[data-step-id="${row.operationId}"]`;
+      row.child !== undefined
+        ? `[data-occurrence="${row.child.occurrence}"]`
+        : row.operationId === null
+          ? `[data-instruction-id="${row.instructionId}"]`
+          : `[data-step-id="${row.operationId}"]`;
     listRef.current?.querySelector<HTMLElement>(selector)?.focus();
   };
 
@@ -103,17 +214,31 @@ export function StepList({
     workspace.moveStep(step.instruction.id, offset);
   };
 
+  // PROJ-05: selecting a block's own step keeps the reference selected too, so the
+  // case still knows which use is being read.
+  const selectChild = (child: BlockChildSelection): void => {
+    workspace.select(child.occurrenceId);
+    onSelectChild?.(child);
+  };
+
   const selectRow = (row: Row): void => {
+    if (row.child !== undefined) {
+      selectChild(row.child);
+      return;
+    }
+    onSelectChild?.(null);
     if (row.operationId === null) workspace.selectInstruction(row.instructionId);
     else workspace.select(row.operationId);
   };
 
   const currentRow = (): number =>
-    rows.findIndex((row) =>
-      row.operationId === null
+    rows.findIndex((row) => {
+      if (row.child !== undefined) return selectedChild?.occurrence === row.child.occurrence;
+      if (selectedChild !== null) return false;
+      return row.operationId === null
         ? selectedOperationId === null && row.instructionId === workspace.selectedInstructionId
-        : row.operationId === selectedOperationId,
-    );
+        : row.operationId === selectedOperationId;
+    });
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (rows.length === 0) return;
@@ -140,12 +265,53 @@ export function StepList({
     }
   };
 
+  // BLK-01 / PROJ-05: what extraction would produce, read before it happens. The
+  // operations keep the order they run in, not the order they were ticked.
+  const extraction = (() => {
+    const picked = new Set(chosen);
+    const operations = steps
+      .flatMap((step) => step.operations)
+      .filter((operation) => picked.has(operation.id));
+    const affectedLinks = steps
+      .flatMap((step) => step.operations)
+      .filter(
+        (operation) =>
+          !picked.has(operation.id) &&
+          operation.after !== undefined &&
+          picked.has(operation.after),
+      );
+    return { operations, affectedLinks };
+  })();
+
   const toggleChosen = (ids: readonly string[], include: boolean): void =>
     setChosen((current) =>
       include
         ? [...current, ...ids.filter((id) => !current.includes(id))]
         : current.filter((id) => !ids.includes(id)),
     );
+
+  /** PROJ-05: one of the block's own steps, read-only inside the case. */
+  const childRow = (child: BlockChildSelection): ReactNode => {
+    const selected = selectedChild?.occurrence === child.occurrence;
+    return (
+      <div
+        key={child.occurrence}
+        role="option"
+        aria-selected={selected}
+        data-occurrence={child.occurrence}
+        tabIndex={selected ? 0 : -1}
+        className={`step-row block-child${selected ? " selected" : ""}`}
+        style={{ marginLeft: `${child.depth * 1.25}rem` }}
+        onClick={() => selectChild(child)}
+        onFocus={() => selectChild(child)}
+      >
+        <span className="step-index">{child.number}</span>
+        <span className="step-kind">{KIND_LABEL[child.kind as Step["kind"]] ?? "Step"}</span>
+        <span className="step-instruction">{child.instruction}</span>
+        <span className="muted step-flag">Shared</span>
+      </div>
+    );
+  };
 
   const operationRow = (
     step: NumberedStep,
@@ -154,21 +320,26 @@ export function StepList({
     label: string,
     nested: boolean,
   ): ReactNode => {
-    const selected = operation.id === selectedOperationId;
+    const selected = operation.id === selectedOperationId && selectedChild === null;
     const invalid = workspace.errors.has(operation.id);
-    return (
+    const occurrenceId = occurrenceOf(operation);
+    const blockOpen = occurrenceId !== null && openBlocks.includes(occurrenceId);
+    const stepCount = occurrenceId === null ? null : stepCountOf(operation);
+    const expansion = occurrenceId === null ? undefined : expansions[occurrenceId];
+    const row = (
       <div
         key={operation.id}
         role="option"
         aria-selected={selected}
+        aria-expanded={occurrenceId === null ? undefined : blockOpen}
         data-step-id={operation.id}
         data-instruction-id={nested ? undefined : step.instruction.id}
         tabIndex={selected ? 0 : -1}
         className={`step-row${nested ? " operation-row" : ""}${selected ? " selected" : ""}${
           operation.enabled && sectionEnabled ? "" : " disabled"
         }`}
-        onClick={() => workspace.select(operation.id)}
-        onFocus={() => workspace.select(operation.id)}
+        onClick={() => selectRow({ key: operation.id, instructionId: step.instruction.id, operationId: operation.id })}
+        onFocus={() => selectRow({ key: operation.id, instructionId: step.instruction.id, operationId: operation.id })}
       >
         <input
           type="checkbox"
@@ -191,6 +362,42 @@ export function StepList({
         )}
         {operation.unresolved === true && <span className="error step-flag">Needs review</span>}
         {(!operation.enabled || !sectionEnabled) && <span className="muted step-flag">Disabled</span>}
+        {/* PROJ-05: a collapsed reference still says it is a block and how much
+            of the case it stands for. */}
+        {occurrenceId !== null && (
+          <span className="muted step-flag" data-occurrence-summary={occurrenceId}>
+            {stepCount === null
+              ? "Block"
+              : `Block · ${stepCount} ${stepCount === 1 ? "step" : "steps"}`}
+          </span>
+        )}
+        {occurrenceId !== null && (
+          <button
+            type="button"
+            className="link"
+            aria-label={blockOpen ? `Collapse block ${label}` : `Expand block ${label}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleBlock(occurrenceId);
+            }}
+          >
+            {blockOpen ? "Collapse" : "Expand"}
+          </button>
+        )}
+      </div>
+    );
+
+    if (occurrenceId === null || !blockOpen) return row;
+    return (
+      <div key={`${operation.id}-block`} className="block-group">
+        {row}
+        {expansion?.error != null && expansion.error !== "" ? (
+          <p className="error" role="alert" data-occurrence-error={occurrenceId}>
+            {expansion.error}
+          </p>
+        ) : (
+          childrenOf(operation, label).map(childRow)
+        )}
       </div>
     );
   };
@@ -392,6 +599,21 @@ export function StepList({
           <p>
             {`${chosen.length} ${chosen.length === 1 ? "operation" : "operations"} selected. A block keeps them in one place, and every case that uses it points at this exact revision.`}
           </p>
+          {/* PROJ-05: what the block will hold, and which links leave the case
+              before any of it is extracted. */}
+          <h3>What the block will run</h3>
+          <ol id="extract-preview">
+            {extraction.operations.map((operation) => (
+              <li key={operation.id}>{instructionFor(operation)}</li>
+            ))}
+          </ol>
+          {extraction.affectedLinks.length > 0 && (
+            <p className="error" role="alert" id="extract-links">
+              {`${extraction.affectedLinks.length} linked step(s) stay in the case and point into the block: ${extraction.affectedLinks
+                .map((operation) => operation.id)
+                .join(", ")}. Repair the links after extracting.`}
+            </p>
+          )}
           <div className="field">
             <label htmlFor="block-id">Block ID</label>
             <input id="block-id" type="text" value={blockId} onChange={(event) => setBlockId(event.target.value)} />

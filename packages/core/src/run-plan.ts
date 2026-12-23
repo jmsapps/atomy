@@ -12,6 +12,7 @@ export interface PlannedStep {
   readonly step: Step;
   readonly instruction: string;
   readonly required: boolean;
+  readonly blockRevisionIds?: readonly string[];
 }
 
 /** RUN-01: the frozen plan a run executes. Nothing here can change mid-run. */
@@ -136,6 +137,7 @@ export function freezePlan(
       instruction: instructionFor(step),
       // Manual steps are gaps, not required executable work (RUN-05).
       required: entry.step.kind !== "manual",
+      ...(entry.blockRevisionIds.length === 0 ? {} : { blockRevisionIds: entry.blockRevisionIds }),
       };
     });
 

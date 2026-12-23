@@ -271,6 +271,7 @@ export interface ExpandedStep {
   readonly occurrenceId: string | null;
   readonly blockUuid: string | null;
   readonly blockRevisionId: string | null;
+  readonly blockRevisionIds: readonly string[];
   /** BLK-02: an expanded reference is read-only inside the case. */
   readonly readOnly: boolean;
 }
@@ -304,6 +305,7 @@ interface ExpansionContext {
   readonly insideBlock: boolean;
   readonly blockUuid: string | null;
   readonly blockRevisionId: string | null;
+  readonly blockRevisionIds: readonly string[];
   readonly counter: { total: number };
 }
 
@@ -341,6 +343,7 @@ export function expandCase(definition: CaseDefinition, resolve: BlockResolver): 
         insideBlock: false,
         blockUuid: null,
         blockRevisionId: null,
+        blockRevisionIds: [],
         counter,
       }),
     );
@@ -388,6 +391,7 @@ function expandSteps(steps: readonly Step[], context: ExpansionContext): Expande
       occurrenceId: context.chain.at(-1) ?? null,
       blockUuid: context.blockUuid,
       blockRevisionId: context.blockRevisionId,
+      blockRevisionIds: context.blockRevisionIds,
       readOnly: context.insideBlock,
     });
   }
@@ -447,7 +451,127 @@ function expandReference(step: Step, context: ExpansionContext): ExpandedStep[] 
     insideBlock: true,
     blockUuid: block.uuid,
     blockRevisionId: block.revisionId,
+    blockRevisionIds: [...context.blockRevisionIds, block.revisionId],
   });
+}
+
+export interface BlockUse {
+  readonly occurrenceId: string;
+  readonly path: string;
+  readonly direct: boolean;
+  readonly pinnedRevisionId: string;
+  readonly follows: boolean;
+}
+
+export function blockUses(
+  definition: CaseDefinition,
+  blockUuid: string,
+  resolve: BlockResolver,
+): readonly BlockUse[] {
+  const uses: BlockUse[] = [];
+  let visited = 0;
+
+  const walk = (steps: readonly Step[], chain: readonly string[], open: readonly string[]): void => {
+    for (const step of steps) {
+      const binding = step.blockRef;
+      if (step.kind !== "block" || step.enabled === false || binding === undefined) continue;
+      visited += 1;
+      if (visited > MAX_EXPANDED_STEPS) return;
+
+      const occurrenceId = step.occurrenceId ?? step.id;
+      const path = [...chain, occurrenceId];
+      const block = resolve(binding);
+      if (binding.uuid === blockUuid) {
+        uses.push({
+          occurrenceId,
+          path: path.join(" → "),
+          direct: chain.length === 0,
+          pinnedRevisionId: block?.revisionId ?? binding.revisionId,
+          follows: followsLatest(binding),
+        });
+      }
+      if (block === null || open.includes(block.uuid) || path.length >= MAX_BLOCK_DEPTH) continue;
+      walk(block.steps, path, [...open, block.uuid]);
+    }
+  };
+
+  for (const section of definition.sections) walk(section.steps, [], []);
+  return uses;
+}
+
+export function setBlockPolicy(
+  definition: CaseDefinition,
+  occurrenceId: string,
+  block: BlockDefinition,
+  follow: "latest" | "pinned",
+): { readonly definition: CaseDefinition; readonly problems: readonly BindingProblem[] } {
+  let found = false;
+  const problems: BindingProblem[] = [];
+
+  const sections = definition.sections.map((section) => ({
+    ...section,
+    steps: section.steps.map((step) => {
+      if (step.kind !== "block" || (step.occurrenceId ?? step.id) !== occurrenceId) return step;
+      if (step.blockRef?.uuid !== block.uuid) return step;
+      found = true;
+      problems.push(...validateBinding(block, step));
+      return { ...step, blockRef: { ...step.blockRef, revisionId: block.revisionId, name: block.name, follow } };
+    }),
+  }));
+
+  if (!found) {
+    problems.push({ occurrenceId, input: "", reason: `no use of ${block.id} at ${occurrenceId}` });
+  }
+  return { definition: problems.length > 0 ? definition : { ...definition, sections }, problems };
+}
+
+/** PROJ-05: one expanded step and the nested number it reads under in the case. */
+export interface OutlineEntry {
+  readonly occurrence: string;
+  /** The number the list shows, such as 2.1 or 2.1.1. */
+  readonly number: string;
+  /** How deep below the reference this step sits; a direct child is 1. */
+  readonly depth: number;
+}
+
+/**
+ * PROJ-05: number the expansion of one reference in place. Children of the step
+ * numbered 2 read as 2.1 and 2.2, and a nested block carries on from its own
+ * parent, so 2.2.1 belongs to the block 2.2 stands for.
+ */
+export function occurrenceOutline(
+  occurrences: readonly string[],
+  stepNumber: number | string,
+): readonly OutlineEntry[] {
+  const first = occurrences[0];
+  if (first === undefined) return [];
+  // The case, the section and the occurrence this expansion belongs to.
+  const root = first.split("/").slice(0, 3).join("/");
+  const numbers = new Map<string, string>([[root, `${stepNumber}`]]);
+  const children = new Map<string, number>();
+
+  const numberOf = (key: string): string => {
+    const known = numbers.get(key);
+    if (known !== undefined) return known;
+    const parent = key.split("/").slice(0, -1).join("/");
+    const parentNumber = numberOf(parent);
+    const next = (children.get(parent) ?? 0) + 1;
+    children.set(parent, next);
+    const number = `${parentNumber}.${next}`;
+    numbers.set(key, number);
+    return number;
+  };
+
+  return occurrences.map((occurrence) => ({
+    occurrence,
+    number: numberOf(occurrence),
+    depth: occurrence.split("/").length - 3,
+  }));
+}
+
+/** The occurrence key a step's own sibling would have, inside the same block use. */
+function siblingOccurrence(occurrence: string, stepId: string): string {
+  return [...occurrence.split("/").slice(0, -1), stepId].join("/");
 }
 
 /**
@@ -480,16 +604,33 @@ export function detachOccurrence(
           insideBlock: false,
           blockUuid: null,
           blockRevisionId: null,
+          blockRevisionIds: [],
           counter: { total: 0 },
         });
         replaced = step.id;
+
+        // PROJ-05: a link inside the copy has to follow the copy. The same block
+        // used twice inside this occurrence produces two copies of the same step,
+        // so a link is keyed by the occurrence chain it sits in, not by step ID.
+        const copiedIds = new Map<string, string>();
+        for (const [index, entry] of expanded.entries()) {
+          copiedIds.set(entry.occurrence, `${occurrenceId}-${index + 1}`);
+        }
+
         return expanded.map((entry, index) => {
           const id = `${occurrenceId}-${index + 1}`;
           detached.push(id);
+          // A link that pointed outside the copy is left as it was, so the editor
+          // asks for it to be repaired rather than silently dropping the evidence.
+          const after =
+            entry.step.after === undefined
+              ? undefined
+              : copiedIds.get(siblingOccurrence(entry.occurrence, entry.step.after));
           return {
             ...entry.step,
             id,
             enabled: entry.step.enabled !== false,
+            ...(after === undefined ? {} : { after }),
             detachedFrom: {
               uuid: entry.blockUuid!,
               revisionId: entry.blockRevisionId!,
@@ -500,8 +641,23 @@ export function detachOccurrence(
       });
 
       if (replaced === null) return { ...section, steps };
-      const instructions = replaceOperations(section.instructions, [replaced], detached);
-      return { ...section, steps, ...(instructions === undefined ? {} : { instructions }) };
+
+      // PROJ-05: a whole block row becomes the copied steps, each numbered in its
+      // own right. A reference inside a larger step leaves that step intact, so its
+      // surrounding operations keep the instruction they were written under.
+      const owner = resolveInstructions(section).find((instruction) =>
+        instruction.operationIds.includes(replaced!),
+      );
+      const instructions =
+        owner !== undefined && owner.operationIds.length === 1
+          ? (section.instructions ?? []).filter((instruction) => instruction.id !== owner.id)
+          : replaceOperations(section.instructions, [replaced], detached);
+
+      return {
+        ...section,
+        steps,
+        ...(instructions === undefined ? {} : { instructions }),
+      };
     }),
   };
 }
@@ -646,8 +802,8 @@ export function remapPins(
       steps: section.steps.map((step) =>
         step.kind === "block" &&
         step.blockRef?.uuid === from.uuid &&
-        step.blockRef.revisionId === from.revisionId
-          ? { ...step, blockRef: to }
+        (followsLatest(step.blockRef) || step.blockRef.revisionId === from.revisionId)
+          ? { ...step, blockRef: { ...to, ...(step.blockRef.follow === undefined ? {} : { follow: step.blockRef.follow }) } }
           : step,
       ),
     })),
@@ -708,6 +864,7 @@ export function swapOccurrence(
           revisionId: target.revisionId,
           id: target.id,
           name: target.name,
+          follow: "latest",
         },
         bindings,
       };
@@ -886,7 +1043,13 @@ export function extractBlock(
     kind: "block",
     enabled: true,
     occurrenceId,
-    blockRef: { uuid: identity.uuid, revisionId: identity.revisionId, id: identity.id, name: identity.name },
+    blockRef: {
+      uuid: identity.uuid,
+      revisionId: identity.revisionId,
+      id: identity.id,
+      name: identity.name,
+      follow: "latest",
+    },
     bindings: Object.fromEntries(
       inputs.map((input) => [input.name, `{credential: ${input.name.replace(/-/g, ".")}}`]),
     ),

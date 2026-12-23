@@ -304,6 +304,7 @@ export function useWorkspace(): Workspace {
             revisionId: block.activeRevisionId,
             id: block.id,
             name: block.name,
+            follow: "latest",
           },
           bindings: Object.fromEntries(
             Object.entries(bindings).filter(([, value]) => value !== ""),

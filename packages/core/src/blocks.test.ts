@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   blockRevisionDiff,
+  blockUses,
+  type BlockBinding,
+  remapPins,
+  setBlockPolicy,
   detachOccurrence,
   expandCase,
   extractBlock,
@@ -15,11 +19,13 @@ import {
   type BlockDefinition,
   type BlockResolver,
   followsLatest,
+  occurrenceOutline,
   stageBlock,
 } from "./blocks.js";
 import { freezePlan } from "./run-plan.js";
 import { validateDefinition, type CaseDefinition } from "./definition.js";
-import type { Step } from "./case-draft.js";
+import { resolveInstructions } from "./instructions.js";
+import { definitionToDraft, draftErrors, type Step } from "./case-draft.js";
 
 const LOGIN: BlockDefinition = {
   schemaVersion: 1,
@@ -406,6 +412,154 @@ describe("detaching one occurrence (BLK-02)", () => {
     expect(expanded).toHaveLength(8);
     expect(expanded[0]?.readOnly).toBe(false);
     expect(expanded[4]?.readOnly).toBe(true);
+  });
+});
+
+describe("a detached copy keeps the links inside it (ST-12.1, PROJ-05)", () => {
+  /** A block whose evidence follows the check in the same block. */
+  const EVIDENCED: BlockDefinition = {
+    ...LOGIN,
+    uuid: "block-evidenced",
+    id: "BLK-EVIDENCED",
+    revisionId: "evidenced-rev-1",
+    inputs: [],
+    steps: [
+      { id: "check", kind: "assert", enabled: true, operator: "visible", target: { name: "Total" } },
+      { id: "shot", kind: "screenshot", enabled: true, caption: "the total", after: "check" },
+    ],
+  };
+
+  const resolveEvidenced: BlockResolver = (binding) =>
+    binding.uuid === EVIDENCED.uuid ? EVIDENCED : null;
+
+  function used(occurrenceId: string): Step {
+    return {
+      id: occurrenceId,
+      kind: "block",
+      enabled: true,
+      occurrenceId,
+      blockRef: { uuid: EVIDENCED.uuid, revisionId: EVIDENCED.revisionId, id: EVIDENCED.id },
+    };
+  }
+
+  it("points the copied evidence at the copied check, not the block's own step", () => {
+    const detached = detachOccurrence(caseWith([used("totals-1")]), "totals-1", resolveEvidenced);
+    const steps = detached.sections[0]!.steps;
+
+    expect(steps.map((step) => step.id)).toEqual(["totals-1-1", "totals-1-2"]);
+    expect(steps[1]?.after).toBe("totals-1-1");
+    // The link resolves inside the case, so the copy needs no repair before saving.
+    expect(validateDefinition(detached)).toEqual([]);
+    expect([...draftErrors(definitionToDraft(detached)).keys()]).toEqual([]);
+  });
+
+  it("keeps each use's links inside that use when the same block is detached twice", () => {
+    const twiceOver = caseWith([used("totals-1"), used("totals-2")]);
+    const once = detachOccurrence(twiceOver, "totals-1", resolveEvidenced);
+    const steps = detachOccurrence(once, "totals-2", resolveEvidenced).sections[0]!.steps;
+
+    expect(steps.map((step) => step.after)).toEqual([undefined, "totals-1-1", undefined, "totals-2-1"]);
+  });
+
+  it("leaves a link that pointed outside the copy for review rather than dropping it", () => {
+    const outward: BlockDefinition = {
+      ...EVIDENCED,
+      revisionId: "evidenced-rev-2",
+      steps: [{ id: "shot", kind: "screenshot", enabled: true, caption: "the total", after: "elsewhere" }],
+    };
+    const detached = detachOccurrence(
+      caseWith([{ ...used("totals-1"), blockRef: { uuid: outward.uuid, revisionId: outward.revisionId } }]),
+      "totals-1",
+      (binding) => (binding.revisionId === outward.revisionId ? outward : null),
+    );
+    expect(detached.sections[0]!.steps[0]?.after).toBe("elsewhere");
+  });
+});
+
+describe("where a detached copy is numbered (ST-12.1, PROJ-05)", () => {
+  const twice = caseWith([
+    reference("login-1", CREDENTIALS),
+    reference("login-2", { ...CREDENTIALS, landing: "Customers" }),
+  ]);
+
+  function numbered(definition: CaseDefinition): readonly (readonly string[])[] {
+    return definition.sections.flatMap((section) =>
+      resolveInstructions(section).map((instruction) => instruction.operationIds),
+    );
+  }
+
+  it("turns a whole block row into one numbered step per copied step", () => {
+    const grouped: CaseDefinition = {
+      ...twice,
+      sections: twice.sections.map((section) => ({
+        ...section,
+        instructions: [
+          { id: "step-login-1", text: "Sign in.", operationIds: ["login-1"] },
+          { id: "step-login-2", text: "Sign in again.", operationIds: ["login-2"] },
+        ],
+      })),
+    };
+
+    const detached = detachOccurrence(grouped, "login-1", resolve);
+    expect(numbered(detached)).toEqual([
+      ["login-1-1"],
+      ["login-1-2"],
+      ["login-1-3"],
+      ["login-1-4"],
+      ["login-2"],
+    ]);
+  });
+
+  it("keeps a reference inside a larger step in that step, with its neighbours", () => {
+    const inside: CaseDefinition = {
+      ...twice,
+      sections: twice.sections.map((section) => ({
+        ...section,
+        steps: [
+          ...section.steps,
+          { id: "note", kind: "manual" as const, enabled: true, description: "Check the banner." },
+        ],
+        instructions: [
+          { id: "step-login-1", text: "Sign in.", operationIds: ["login-1"] },
+          { id: "step-both", text: "Sign in again and look.", operationIds: ["login-2", "note"] },
+        ],
+      })),
+    };
+
+    const detached = detachOccurrence(inside, "login-2", resolve);
+    expect(numbered(detached)).toEqual([
+      ["login-1"],
+      ["login-2-1", "login-2-2", "login-2-3", "login-2-4", "note"],
+    ]);
+  });
+});
+
+describe("numbering an expansion in place (ST-12.1, PROJ-05)", () => {
+  it("numbers the children of step 2 as 2.1 and 2.2", () => {
+    const outline = occurrenceOutline(
+      ["case-1/main/login-1/open", "case-1/main/login-1/user"],
+      2,
+    );
+    expect(outline.map((entry) => entry.number)).toEqual(["2.1", "2.2"]);
+    expect(outline.map((entry) => entry.depth)).toEqual([1, 1]);
+  });
+
+  it("carries a nested block on from the number of the reference inside it", () => {
+    const outline = occurrenceOutline(
+      [
+        "case-1/main/flow-1/open",
+        "case-1/main/flow-1/credentials/user",
+        "case-1/main/flow-1/credentials/pass",
+        "case-1/main/flow-1/submit",
+      ],
+      3,
+    );
+    expect(outline.map((entry) => entry.number)).toEqual(["3.1", "3.2.1", "3.2.2", "3.3"]);
+    expect(outline.map((entry) => entry.depth)).toEqual([1, 2, 2, 1]);
+  });
+
+  it("has nothing to number for a reference that expands to nothing", () => {
+    expect(occurrenceOutline([], 1)).toEqual([]);
   });
 });
 
@@ -892,5 +1046,106 @@ describe("staging a block from a recorded step (PROJ-05, ST-8.1)", () => {
     expect(() => stageBlock(steps, ["open"], identity, { start: "current" })).toThrow(
       "at least one operation",
     );
+  });
+});
+
+describe("latest and pinned uses (ST-12.2, PROJ-05)", () => {
+  const leaf = (revisionId: string, value: string, type: "text" | "number" = "text"): BlockDefinition => ({
+    schemaVersion: 1,
+    kind: "block",
+    uuid: "leaf",
+    id: "BLK-LEAF",
+    name: "Leaf",
+    revisionId,
+    inputs: [{ name: "who", type, required: true }],
+    steps: [{ id: "typed", kind: "action", enabled: true, action: "fill", target: { label: value }, value: "{input: who}" }],
+  });
+  const leafUse = (occurrenceId: string, follow: "latest" | "pinned"): Step => ({
+    id: occurrenceId,
+    kind: "block",
+    enabled: true,
+    occurrenceId,
+    blockRef: { uuid: "leaf", revisionId: "leaf-1", id: "BLK-LEAF", follow },
+    bindings: { who: "alex" },
+  });
+  const wrapper: BlockDefinition = {
+    ...leaf("wrap-1", "unused"),
+    uuid: "wrap",
+    id: "BLK-WRAP",
+    inputs: [],
+    steps: [leafUse("inner", "latest")],
+  };
+  const wrapUse = (occurrenceId: string): Step => ({
+    id: occurrenceId,
+    kind: "block",
+    enabled: true,
+    occurrenceId,
+    blockRef: { uuid: "wrap", revisionId: "wrap-1", id: "BLK-WRAP" },
+  });
+  const twoGroups: CaseDefinition = {
+    ...caseWith([]),
+    sections: [
+      { id: "first", name: "First", steps: [wrapUse("a")] },
+      { id: "second", name: "Second", steps: [wrapUse("b"), leafUse("direct", "pinned")] },
+    ],
+  };
+  const graph = (active: BlockDefinition) => (binding: BlockBinding): BlockDefinition | null => {
+    if (binding.uuid === "wrap") return wrapper;
+    if (binding.follow === "latest") return active;
+    return binding.revisionId === "leaf-1" ? leaf("leaf-1", "Old") : active;
+  };
+  const labels = (definition: CaseDefinition, active: BlockDefinition) =>
+    expandCase(definition, graph(active)).map((entry) => entry.step.target?.label);
+
+  it("moves followers through a pinned parent and leaves a pinned use alone", () => {
+    const active = leaf("leaf-2", "New");
+    expect(labels(twoGroups, active)).toEqual(["New", "New", "Old"]);
+    expect(expandCase(twoGroups, graph(active)).map((entry) => entry.blockRevisionIds)).toEqual([
+      ["wrap-1", "leaf-2"],
+      ["wrap-1", "leaf-2"],
+      ["leaf-1"],
+    ]);
+  });
+
+  it("indexes every use of a nested block with its policy", () => {
+    expect(blockUses(twoGroups, "leaf", graph(leaf("leaf-2", "New")))).toEqual([
+      { occurrenceId: "inner", path: "a → inner", direct: false, pinnedRevisionId: "leaf-2", follows: true },
+      { occurrenceId: "inner", path: "b → inner", direct: false, pinnedRevisionId: "leaf-2", follows: true },
+      { occurrenceId: "direct", path: "direct", direct: true, pinnedRevisionId: "leaf-1", follows: false },
+    ]);
+  });
+
+  it("switches one use to a pin and back", () => {
+    const active = leaf("leaf-2", "New");
+    const followed = setBlockPolicy(twoGroups, "direct", active, "latest");
+    expect(followed.problems).toEqual([]);
+    expect(labels(followed.definition, leaf("leaf-3", "Newest"))).toEqual(["Newest", "Newest", "Newest"]);
+
+    const pinned = setBlockPolicy(followed.definition, "direct", leaf("leaf-1", "Old"), "pinned");
+    expect(labels(pinned.definition, leaf("leaf-3", "Newest"))).toEqual(["Newest", "Newest", "Old"]);
+  });
+
+  it("names the path whose binding the changed input type rejects", () => {
+    const active = leaf("leaf-2", "New", "number");
+    expect(() => expandCase(twoGroups, graph(active))).toThrow("alex is not a number");
+    expect(setBlockPolicy(twoGroups, "direct", active, "latest").definition).toBe(twoGroups);
+  });
+
+  it("stops at a cycle introduced by a newer revision", () => {
+    const loop: BlockDefinition = { ...leaf("leaf-2", "New"), steps: [wrapUse("back")] };
+    expect(() => expandCase(twoGroups, graph(loop))).toThrow("refers back to itself");
+    expect(blockUses(twoGroups, "leaf", graph(loop)).map((use) => use.path)).toContain("a → inner");
+  });
+
+  it("keeps the policy of a use whose block was copied on import", () => {
+    const moved = remapPins(twoGroups, { uuid: "leaf", revisionId: "leaf-2" }, { uuid: "copy", revisionId: "copy-1" });
+    const refs = moved.sections[1]!.steps.map((step) => step.blockRef);
+    expect(refs[1]).toEqual(twoGroups.sections[1]!.steps[1]!.blockRef);
+    const followed = remapPins(
+      caseWith([leafUse("direct", "latest")]),
+      { uuid: "leaf", revisionId: "leaf-2" },
+      { uuid: "copy", revisionId: "copy-1" },
+    );
+    expect(followed.sections[0]!.steps[0]!.blockRef).toEqual({ uuid: "copy", revisionId: "copy-1", follow: "latest" });
   });
 });

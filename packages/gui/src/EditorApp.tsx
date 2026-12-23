@@ -28,6 +28,9 @@ import type {
 import {
   createDraft,
   definitionToDraft,
+  resolveInstructions,
+  type BlockReviewEvent,
+  type CaseDraft,
   draftFromRecording,
   draftToDefinition,
   freezePlan,
@@ -38,13 +41,14 @@ import {
 } from "@atomy/core";
 import { connect, type Connection, type ConnectionState } from "./connection.js";
 import { useWorkspace, type RecordingMode } from "./workspace/useWorkspace.js";
-import { StepList } from "./workspace/StepList.js";
+import { StepList, type BlockChildSelection } from "./workspace/StepList.js";
 import { PropertiesPanel } from "./workspace/PropertiesPanel.js";
 import { InstructionsPanel } from "./workspace/InstructionsPanel.js";
 import { ResultsPanel } from "./workspace/ResultsPanel.js";
 import { RecordingPanel } from "./workspace/RecordingPanel.js";
 import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
+import { SharedBlockPanel } from "./workspace/SharedBlockPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
 import { BrowserPanel } from "./workspace/BrowserPanel.js";
 import { SaveStepDialog, type PendingStepReview } from "./workspace/SaveStepDialog.js";
@@ -139,6 +143,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     stepId: string | null;
     caseUuid: string;
     replacing: readonly string[];
+    sharedBlock: boolean;
     instructions: readonly string[];
   } | null>(null);
   const insertRequests = useRef<number | null>(null);
@@ -168,7 +173,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [blocks, setBlocks] = useState<readonly BlockSummary[]>([]);
   const [blockUsage, setBlockUsage] = useState<Record<string, readonly BlockUsageEntry[]>>({});
   const [sourceBlockUuid, setSourceBlockUuid] = useState<string | null>(null);
-  const [expansion, setExpansion] = useState<OccurrenceExpandedEvent | null>(null);
+  // PROJ-05: one expansion per occurrence, so several block rows can be open at once.
+  const [expansions, setExpansions] = useState<Record<string, OccurrenceExpandedEvent>>({});
+  /** PROJ-05: the read-only child of a block reference the analyst selected. */
+  const [blockChild, setBlockChild] = useState<BlockChildSelection | null>(null);
   const [datasets, setDatasets] = useState<readonly DatasetSummary[]>([]);
   const [upgradeResult, setUpgradeResult] = useState<BlockUpgradedEvent | null>(null);
   const [openCaseUuid, setOpenCaseUuid] = useState<string | null>(null);
@@ -213,6 +221,15 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     boundary: SetupBoundary;
     instructionId: string | null;
   } | null>(null);
+  const [shared, setShared] = useState<{
+    block: BlockDefinition;
+    caseDraft: CaseDraft;
+    occurrence: string;
+  } | null>(null);
+  const [blockReview, setBlockReview] = useState<BlockReviewEvent | null>(null);
+  const [sharedError, setSharedError] = useState("");
+  const sharedRef = useRef(shared);
+  sharedRef.current = shared;
   const [tab, setTab] = useState<Tab>("instructions");
   const channel = useRef<Connection | null>(null);
   const prefilled = useRef(false);
@@ -298,6 +315,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             boundary: SetupBoundary;
             stepId: string | null;
             replacing: readonly string[];
+            occurrence?: string;
           } | null;
         };
         const recovered = draftFromRecording(
@@ -316,6 +334,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             stepId: checkpoint.edit.stepId,
             caseUuid: checkpoint.edit.caseUuid,
             replacing: checkpoint.edit.replacing,
+            sharedBlock: checkpoint.edit.occurrence !== undefined,
             instructions: recovered.draft.sections
               .flatMap((section) => section.instructions ?? [])
               .map((instruction) => instruction.text ?? instruction.id),
@@ -370,7 +389,18 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         return;
       }
       if (event.type === "occurrence-expanded") {
-        setExpansion(event);
+        setExpansions((current) => ({ ...current, [event.occurrenceId]: event }));
+        return;
+      }
+      if (event.type === "block-review") {
+        setBlockReview(event);
+        return;
+      }
+      if (event.type === "block-published") {
+        if (sharedRef.current !== null) workspace.replace(sharedRef.current.caseDraft);
+        setShared(null);
+        setBlockReview(null);
+        setExpansions({});
         return;
       }
       if (event.type === "block-upgraded") {
@@ -398,6 +428,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           setViewingPastRun(false);
         }
         if (event.reason === "opened") {
+          setShared(null);
+          setBlockReview(null);
           const definition = event.definition as CaseDefinition | null;
           // A case with no saved revision yet still opens as its own named draft.
           workspace.replace(
@@ -611,6 +643,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const draftRef = useRef(workspace.draft);
   draftRef.current = workspace.draft;
 
+  const selectedVersion =
+    workspace.selected?.kind === "block"
+      ? `${workspace.selected.blockRef?.follow} ${workspace.selected.blockRef?.revisionId}`
+      : null;
+
   useEffect(() => {
     if (!connected || selectedOccurrence === null) return;
     void send({
@@ -622,7 +659,76 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         revisionId: newUuid(),
       }),
     });
-  }, [connected, selectedOccurrence, send]);
+  }, [connected, selectedOccurrence, selectedVersion, send]);
+
+  // PROJ-05: a reference reports how many cases share the block it stands for, so
+  // the case editor needs the definitions and their usage without visiting Blocks.
+  const selectedBlockUuid =
+    workspace.selected?.kind === "block" ? (workspace.selected.blockRef?.uuid ?? null) : null;
+  useEffect(() => {
+    if (!connected) return;
+    void send({ type: "list-blocks" });
+  }, [connected, send]);
+  useEffect(() => {
+    if (!connected || selectedBlockUuid === null) return;
+    void send({ type: "block-usage", blockUuid: selectedBlockUuid });
+  }, [connected, selectedBlockUuid, send]);
+
+  const editSharedBlock = (blockUuid: string): void => {
+    const summary = blocks.find((entry) => entry.uuid === blockUuid);
+    const reference = workspace.selected;
+    if (summary === undefined || reference === undefined || openCaseUuid === null) return;
+    const block = summary.definition as BlockDefinition;
+    const sectionId = workspace.draft.sections.find((section) =>
+      section.steps.some((step) => step.id === reference.id),
+    )?.id;
+    const chain =
+      blockChild === null
+        ? [sectionId, reference.occurrenceId ?? reference.id]
+        : blockChild.occurrence.split("/").slice(1, -1);
+    setShared({ block, caseDraft: workspace.draft, occurrence: [openCaseUuid, ...chain].join("/") });
+    setSharedError("");
+    setBlockChild(null);
+    workspace.replace(
+      definitionToDraft({
+        uuid: block.uuid,
+        name: block.name,
+        sections: [
+          {
+            id: "block",
+            name: block.name,
+            steps: block.steps,
+            ...(block.instructions === undefined ? {} : { instructions: block.instructions }),
+          },
+        ],
+      }),
+    );
+  };
+
+  const editedBlock = (): BlockDefinition | null => {
+    const section = workspace.draft.sections[0];
+    if (shared === null || section === undefined) return null;
+    return {
+      ...shared.block,
+      steps: section.steps.map(({ provisional: _provisional, ...step }) => step),
+      instructions: resolveInstructions(section),
+    };
+  };
+
+  const sendShared = (command: Parameters<typeof send>[0]): void => {
+    setSharedError("");
+    setBlockReview(null);
+    void send(command).then((result) => {
+      if (result?.ok === false) setSharedError(result.error ?? "That block could not be saved.");
+    });
+  };
+
+  // A reference the analyst moved away from takes its open child with it.
+  useEffect(() => {
+    setBlockChild((current) =>
+      current === null || current.occurrenceId === selectedOccurrence ? current : null,
+    );
+  }, [selectedOccurrence]);
 
   useEffect(() => {
     if (!connected) return;
@@ -755,7 +861,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 usage={blockUsage}
                 openBlockUuid={sourceBlockUuid}
                 upgrade={upgradeResult}
-                canInsert={openCaseUuid !== null || mode === "recording"}
+                canInsert={shared === null && (openCaseUuid !== null || mode === "recording")}
                 recording={mode === "recording"}
                 onUpgrade={(blockUuid, toRevisionId, caseUuids) => {
                   setUpgradeResult(null);
@@ -978,10 +1084,35 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 }}
               />
 
+              {shared !== null && (
+                <SharedBlockPanel
+                  name={shared.block.name}
+                  review={blockReview}
+                  error={sharedError}
+                  canSave={!busy && replacingStepId === null}
+                  onSave={() => {
+                    const block = editedBlock();
+                    if (block !== null) sendShared({ type: "review-block", block });
+                  }}
+                  onConfirm={(reviewed) => {
+                    const block = editedBlock();
+                    if (block !== null) sendShared({ type: "publish-block", block, token: reviewed });
+                  }}
+                  onCancelReview={() => setBlockReview(null)}
+                  onClose={() => {
+                    workspace.replace(shared.caseDraft);
+                    setShared(null);
+                    setBlockReview(null);
+                  }}
+                />
+              )}
+
               <section className="panel" aria-labelledby="case-heading">
                 <div className="panel-head">
-                  <h2 id="case-heading">Case</h2>
+                  <h2 id="case-heading">{shared === null ? "Case" : "Recording controls"}</h2>
                 </div>
+                {shared === null && (
+                  <>
                 {openCaseUuid !== null && (
                   <p className="muted" id="open-case-id">
                     {openTcid}
@@ -1061,7 +1192,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     </button>
                   </div>
                 )}
+                  </>
+                )}
                 <div className="actions" id="case-actions">
+                  {shared === null && (
+                    <>
                   <button
                     id="save-case"
                     type="button"
@@ -1150,6 +1285,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   >
                     Cancel run
                   </button>
+                    </>
+                  )}
                   <button
                     id="record"
                     type="button"
@@ -1658,7 +1795,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
 
               <div className="workspace-columns">
                 <StepList
-                onExtractBlock={(blockId, name, stepIds) =>
+                blocks={blocks}
+                expansions={expansions}
+                selectedChild={blockChild}
+                onSelectChild={setBlockChild}
+                onExpandOccurrence={(occurrenceId) =>
+                  void send({
+                    type: "expand-occurrence",
+                    occurrenceId,
+                    definition: draftToDefinition(draftRef.current, {
+                      uuid: draftRef.current.uuid,
+                      id: openTcid ?? draftRef.current.uuid,
+                      revisionId: activeRevisionId ?? newUuid(),
+                    }),
+                  })
+                }
+                {...(shared !== null ? {} : { onExtractBlock: (blockId: string, name: string, stepIds: readonly string[]) =>
                   void send({
                     type: "extract-block",
                     blockId,
@@ -1669,8 +1821,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       id: openTcid ?? workspace.draft.uuid,
                       revisionId: activeRevisionId ?? newUuid(),
                     }),
-                  })
-                }
+                  }) })}
                   workspace={workspace}
                   canRecordOver={
                     recordable &&
@@ -1678,7 +1829,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     replacingStepId === null &&
                     mode !== "recording" &&
                     mode !== "paused" &&
-                    !(openCaseUuid !== null && workspace.draft.dirty)
+                    !(openCaseUuid !== null && workspace.draft.dirty) &&
+                    !(shared !== null && shared.caseDraft.dirty)
                   }
                   onRecordOver={(stepId) => {
                     setReplacingStepId(stepId);
@@ -1700,11 +1852,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       caseUuid: openCaseUuid,
                       boundary: "replace",
                       stepId,
+                      ...(shared === null ? {} : { occurrence: `${shared.occurrence}/${stepId}` }),
                     }).then((result) => {
                       if (result?.ok !== true) setReplacingStepId(null);
                     });
                   }}
-                  canRun={openCaseUuid !== null && targetState === "open" && !running}
+                  canRun={shared === null && openCaseUuid !== null && targetState === "open" && !running}
                   onRunToHere={(stepId) => {
                     const plan = freezePlan(
                       draftToDefinition(workspace.draft, {
@@ -1726,7 +1879,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 <div className="step-side">
                   {/* PROJ-02: Insert step in the editor. Record before and Record
                       after belong to the browser and are offered while recording. */}
-                  {mode !== "recording" && mode !== "paused" && (
+                  {shared === null && mode !== "recording" && mode !== "paused" && (
                     <StepBuilder
                       workspace={workspace}
                       blocks={blocks}
@@ -1778,10 +1931,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                   <PropertiesPanel
                 blocks={blocks}
                 expansion={
-                  expansion !== null && expansion.occurrenceId === selectedOccurrence
-                    ? expansion
-                    : undefined
+                  selectedOccurrence === null ? undefined : expansions[selectedOccurrence]
                 }
+                usage={blockUsage}
+                child={blockChild}
+                {...(shared !== null || openCaseUuid === null ? {} : { onEditShared: editSharedBlock })}
                 onDetach={(occurrenceId) =>
                   void send({
                     type: "detach-block",
@@ -1830,6 +1984,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     This edit stopped before it was finished. Nothing has been changed and
                     nothing has been run.
                   </p>
+                  {recoveredEdit.sharedBlock && (
+                    <p className="muted" id="recovered-edit-shared">
+                      This edit belonged to a shared block. Discard it, open the block from the case
+                      and record over the step again.
+                    </p>
+                  )}
                   <ol className="recorded-list" aria-label="Confirmed steps of the interrupted edit">
                     {recoveredEdit.instructions.map((text, index) => (
                       <li key={`${text}-${index}`}>{text}</li>
@@ -1844,7 +2004,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     <button
                       id="prepare-recovered"
                       type="button"
-                      disabled={busy || targetState !== "open"}
+                      disabled={busy || targetState !== "open" || recoveredEdit.sharedBlock}
                       onClick={() => {
                         // REC-04: preparing again is a deliberate choice, and it starts
                         // a clean recording — the interrupted one is dropped with its
@@ -1964,6 +2124,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                           caseUuid: openCaseUuid,
                           boundary: preview.boundary,
                           ...(preview.stepId === null ? {} : { stepId: preview.stepId }),
+                          ...(shared === null || preview.stepId === null
+                            ? {}
+                            : { occurrence: `${shared.occurrence}/${preview.stepId}` }),
                           confirm: true,
                         }).then((result) => {
                           if (result?.ok !== true) {

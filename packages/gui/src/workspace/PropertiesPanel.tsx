@@ -1,5 +1,6 @@
 import {
   ASSERT_PROPERTIES,
+  followsLatest,
   generatedInstruction,
   isOverrideStale,
   isPageProperty,
@@ -7,11 +8,36 @@ import {
   operatorsFor,
   type AssertProperty,
   type BlockSummary,
+  type BlockUsageEntry,
   type OccurrenceExpandedEvent,
   type Step,
 } from "@atomy/core";
 import type { ReactNode } from "react";
+import type { BlockChildSelection } from "./StepList.js";
 import type { Workspace } from "./useWorkspace.js";
+
+/** PROJ-05: how many cases share this block, counted from its recorded usage. */
+function usageOf(
+  summary: BlockSummary | undefined,
+  usage: Readonly<Record<string, readonly BlockUsageEntry[]>>,
+): number {
+  if (summary === undefined) return 0;
+  const entries = usage[summary.uuid];
+  return entries === undefined ? summary.usedBy : entries.length;
+}
+
+function usageText(count: number): string {
+  return `Used by ${count} ${count === 1 ? "case" : "cases"}`;
+}
+
+/** PROJ-05: which revision this use resolves, in the analyst's words. */
+function policyText(step: Step): string {
+  const binding = step.blockRef;
+  if (binding === undefined) return "";
+  return followsLatest(binding)
+    ? "This case follows the latest version."
+    : "This case is pinned to this version.";
+}
 
 /**
  * BLK-02: a reference expands read-only. Its inputs are the only thing a case edits,
@@ -20,16 +46,22 @@ import type { Workspace } from "./useWorkspace.js";
 function BlockReference({
   step,
   blocks,
+  usage,
   expansion,
   onBind,
+  onVersion,
   onDetach,
+  onEditShared,
   onOpenSource,
   onSwap,
 }: {
   step: Step;
   blocks: readonly BlockSummary[];
+  usage: Readonly<Record<string, readonly BlockUsageEntry[]>>;
   expansion: OccurrenceExpandedEvent | undefined;
   onBind: (bindings: Record<string, string>) => void;
+  onVersion: (version: string) => void;
+  onEditShared?: (blockUuid: string) => void;
   onDetach?: (occurrenceId: string) => void;
   onOpenSource?: (blockUuid: string) => void;
   onSwap?: (occurrenceId: string, blockUuid: string) => void;
@@ -52,8 +84,33 @@ function BlockReference({
         {`This step runs the block “${step.blockRef?.name ?? step.blockRef?.id ?? "shared steps"}”.`}
       </p>
       <p className="muted" id="block-pin">
-        {`Pinned to revision ${pinned}${upToDate ? "" : " — a newer revision of this block exists"}`}
+        {step.blockRef !== undefined && followsLatest(step.blockRef)
+          ? "Runs the latest published revision"
+          : `Pinned to revision ${pinned}${upToDate ? "" : " — a newer revision of this block exists"}`}
       </p>
+      <p className="muted" id="block-usage-count">
+        {usageText(usageOf(summary, usage))}
+      </p>
+      <p className="muted" id="block-policy">
+        {policyText(step)}
+      </p>
+      {summary !== undefined && step.blockRef !== undefined && (
+        <div className="field">
+          <label htmlFor="block-version">Block version</label>
+          <select
+            id="block-version"
+            value={followsLatest(step.blockRef) ? "latest" : pinned}
+            onChange={(event) => onVersion(event.target.value)}
+          >
+            <option value="latest">Follow latest</option>
+            {summary.revisions.map((revision) => (
+              <option key={revision.revisionId} value={revision.revisionId}>
+                {`Pin version ${revision.number}`}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {summary === undefined ? (
         <p className="muted" id="block-unavailable">
@@ -145,7 +202,16 @@ function BlockReference({
           type="button"
           onClick={() => onDetach?.(step.occurrenceId ?? step.id)}
         >
-          Detach this occurrence
+          Detach from block
+        </button>
+        <button
+          id="edit-shared-block"
+          type="button"
+          className="secondary"
+          disabled={summary === undefined}
+          onClick={() => onEditShared?.(step.blockRef!.uuid)}
+        >
+          Edit shared block
         </button>
         <button
           id="open-source-block"
@@ -155,6 +221,73 @@ function BlockReference({
           onClick={() => onOpenSource?.(step.blockRef!.uuid)}
         >
           Open the source block
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * PROJ-05: one of a block's own steps, read inside the case that uses it. It names
+ * the block it belongs to, how widely that block is shared and which revision this
+ * use resolves. Nothing here is editable: changing it is a separate, explicit choice.
+ */
+function BlockChild({
+  child,
+  step,
+  blocks,
+  usage,
+  onDetach,
+  onEditShared,
+}: {
+  child: BlockChildSelection;
+  step: Step;
+  blocks: readonly BlockSummary[];
+  usage: Readonly<Record<string, readonly BlockUsageEntry[]>>;
+  onDetach?: (occurrenceId: string) => void;
+  onEditShared?: (blockUuid: string) => void;
+}): ReactNode {
+  // A nested reference means the step belongs to the inner block, not the one the
+  // case named, so the owner is read from the expansion rather than the reference.
+  const owner = blocks.find((entry) => entry.uuid === child.blockUuid);
+  const named = owner?.name ?? step.blockRef?.name ?? step.blockRef?.id ?? "shared steps";
+
+  return (
+    <section className="panel" id="properties" aria-labelledby="properties-heading">
+      <div className="panel-head">
+        <h2 id="properties-heading">Properties</h2>
+        <span className="muted" id="selected-step-id">
+          {child.number}
+        </span>
+      </div>
+
+      <p id="block-child">{child.instruction}</p>
+      <p className="muted" id="block-child-owner">
+        {`Part of “${named}” · ${usageText(usageOf(owner, usage))}`}
+      </p>
+      <p className="muted" id="block-child-policy">
+        {policyText(step)}
+      </p>
+      <p className="muted" id="block-child-readonly">
+        This step belongs to the block. Detach this use to edit it here, or edit the
+        shared block to change it for every case that follows it.
+      </p>
+
+      <div className="actions">
+        <button
+          id="edit-shared-block"
+          type="button"
+          disabled={owner === undefined}
+          onClick={() => onEditShared?.(owner!.uuid)}
+        >
+          Edit shared block
+        </button>
+        <button
+          id="detach-from-block"
+          type="button"
+          onClick={() => onDetach?.(child.occurrenceId)}
+        >
+          Detach from block
         </button>
       </div>
     </section>
@@ -212,9 +345,12 @@ export function PropertiesPanel({
   previewUrls = {},
   token = "",
   blocks = [],
+  usage = {},
+  child = null,
   expansion,
   onRecapture,
   onDetach,
+  onEditShared,
   onOpenSource,
   onSwap,
 }: {
@@ -222,9 +358,14 @@ export function PropertiesPanel({
   previewUrls?: Record<string, string>;
   token?: string;
   blocks?: readonly BlockSummary[];
+  /** PROJ-05: the recorded usage of each block, for the count a reference shows. */
+  usage?: Readonly<Record<string, readonly BlockUsageEntry[]>>;
+  /** PROJ-05: the block's own step the analyst selected, if any. */
+  child?: BlockChildSelection | null;
   expansion?: OccurrenceExpandedEvent | undefined;
   onRecapture?: (checkpoint: unknown) => void;
   onDetach?: (occurrenceId: string) => void;
+  onEditShared?: (blockUuid: string) => void;
   onOpenSource?: (blockUuid: string) => void;
   onSwap?: (occurrenceId: string, blockUuid: string) => void;
 }): ReactNode {
@@ -248,13 +389,39 @@ export function PropertiesPanel({
   const set = (changes: Partial<Omit<Step, "id">>): void => workspace.update(step.id, changes);
   const targetName = step.target?.name ?? step.target?.label ?? "";
 
+  if (step.kind === "block" && child !== null) {
+    return (
+      <BlockChild
+        child={child}
+        step={step}
+        blocks={blocks}
+        usage={usage}
+        {...(onDetach === undefined ? {} : { onDetach })}
+        {...(onEditShared === undefined ? {} : { onEditShared })}
+      />
+    );
+  }
+
   if (step.kind === "block") {
     return (
       <BlockReference
         step={step}
         blocks={blocks}
+        usage={usage}
         expansion={expansion}
         onBind={(bindings) => set({ bindings })}
+        onVersion={(version) => {
+          const binding = step.blockRef;
+          const summary = blocks.find((entry) => entry.uuid === binding?.uuid);
+          if (binding === undefined || summary === undefined) return;
+          set({
+            blockRef:
+              version === "latest"
+                ? { ...binding, revisionId: summary.activeRevisionId, follow: "latest" }
+                : { ...binding, revisionId: version, follow: "pinned" },
+          });
+        }}
+        {...(onEditShared === undefined ? {} : { onEditShared })}
         {...(onDetach === undefined ? {} : { onDetach })}
         {...(onOpenSource === undefined ? {} : { onOpenSource })}
         {...(onSwap === undefined ? {} : { onSwap })}

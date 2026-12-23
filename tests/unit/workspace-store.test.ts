@@ -516,7 +516,7 @@ describe("shared blocks live beside cases (BLK-01, BLK-04)", () => {
     const usage = store.blockUsage(workspace, blockUuid);
     expect(usage.map((row) => row.tcid)).toEqual(["CUST-001", "CUST-002"]);
     expect(usage[0]?.occurrences).toEqual([
-      { occurrenceId: "login-1", path: "login-1", direct: true, pinnedRevisionId: first.revisionId },
+      { occurrenceId: "login-1", path: "login-1", direct: true, pinnedRevisionId: first.revisionId, follows: false },
     ]);
     expect(usage[1]?.occurrences[0]?.pinnedRevisionId).toBe(second.revisionId);
   });
@@ -679,8 +679,37 @@ describe("a usage graph that follows nesting (ST-14.2)", () => {
         path: "flow-1 → inner",
         direct: false,
         pinnedRevisionId: store.readActiveBlock(inner)!.revisionId,
+        follows: false,
       },
     ]);
+  });
+
+  it("previews a candidate revision against followers only (ST-12.2)", () => {
+    const { inner, outer, caseUuid } = seedGraph();
+    const follower = store.createCase(workspace, "CUST-002", "Follower");
+    store.saveSnapshot(follower, caseUsing(follower, "CUST-002", { uuid: outer, revisionId: store.readActiveBlock(outer)!.revisionId }));
+    const followed = store.readActive(follower)!;
+    store.saveSnapshot(follower, {
+      ...followed,
+      revisionId: newUuid(),
+      sections: followed.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) => ({ ...step, blockRef: { ...step.blockRef!, follow: "latest" as const } })),
+      })),
+    });
+    const candidate: BlockDefinition = {
+      ...store.readActiveBlock(outer)!,
+      revisionId: newUuid(),
+      inputs: [{ name: "count", type: "number", required: true }],
+    };
+
+    const usage = store.blockUsage(workspace, outer, candidate);
+    expect(usage.map((row) => [row.tcid, row.occurrences[0]?.follows, row.problem === null])).toEqual([
+      ["CUST-001", false, true],
+      ["CUST-002", true, false],
+    ]);
+    expect(store.blockUsage(workspace, inner, candidate).map((row) => row.tcid)).toEqual(["CUST-001", "CUST-002"]);
+    expect(store.readActive(caseUuid)).not.toBeNull();
   });
 
   it("still calls a direct reference direct", () => {
@@ -1452,5 +1481,74 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
     expect(store.listRecordings(workspace)).toEqual([]);
     // Discarding something already gone is not an error.
     store.discardRecording("session-1");
+  });
+});
+
+describe("publishing a reviewed shared block (ST-12.3, MVP-28)", () => {
+  function signIn(uuid: string, label: string): BlockDefinition {
+    return {
+      schemaVersion: 1,
+      kind: "block",
+      uuid,
+      id: "BLK-LOGIN",
+      name: "Login",
+      revisionId: newUuid(),
+      inputs: [],
+      steps: [{ id: "press", kind: "action", enabled: true, action: "click", target: { role: "button", name: label } }],
+    };
+  }
+
+  function seed() {
+    const blockUuid = store.createBlock(workspace, "BLK-LOGIN", "Login");
+    const revisionId = store.saveBlock(blockUuid, signIn(blockUuid, "Sign in")).revisionId;
+    const add = (tcid: string, follow: "latest" | "pinned") => {
+      const uuid = store.createCase(workspace, tcid, tcid);
+      const saved = store.saveSnapshot(uuid, {
+        ...definitionFor(uuid, tcid),
+        sections: [{
+          id: "main",
+          name: "Main",
+          steps: [{ id: "use", kind: "block", enabled: true, occurrenceId: "use", blockRef: { uuid: blockUuid, revisionId, follow } }],
+        }],
+      });
+      return { uuid, revisionId: saved.revisionId };
+    };
+    const follower = add("F-1", "latest");
+    const pinned = add("P-1", "pinned");
+    for (const [run, item] of [["follower", follower], ["pinned", pinned]] as const) {
+      store.recordRun({
+        runId: run, caseUuid: item.uuid, revisionId: item.revisionId, tcid: run, caseName: run,
+        environmentLabel: "Local", baseUrl: "http://127.0.0.1", startedAt: "2026-12-22T00:00:00Z",
+        durationMs: 1, outcome: "failed", reason: null, datasetRowId: null, profile: null, browser: null,
+        blockPins: ["use"],
+        steps: [{ occurrence: `${item.uuid}/main/use/press`, stepId: "use/press", instruction: "Click Sign in.", status: "failed", durationMs: 1, blockRevisionIds: [revisionId] }],
+      });
+    }
+    const candidate = { ...store.readActiveBlock(blockUuid)!, steps: signIn(blockUuid, "Continue").steps };
+    return { blockUuid, revisionId, follower, pinned, candidate, add };
+  }
+
+  it("marks only followers for another run and keeps the old expansion", () => {
+    const { follower, pinned, candidate } = seed();
+    const review = store.reviewBlock(workspace, candidate);
+    expect([review.following.map((row) => row.tcid), review.pinned.map((row) => row.tcid)]).toEqual([["F-1"], ["P-1"]]);
+    expect(store.latestRun(follower.uuid)?.stale).toBe(false);
+
+    store.publishBlock(workspace, candidate, review.token);
+
+    expect(store.latestRun(follower.uuid)?.stale).toBe(true);
+    expect(store.latestRun(pinned.uuid)?.stale).toBe(false);
+    expect(store.findRuns(workspace).map((run) => [run.runId, run.stale]).sort()).toEqual([["follower", true], ["pinned", false]]);
+    expect(store.readRun("follower")?.steps[0]?.instruction).toBe("Click Sign in.");
+    expect(store.getCase(follower.uuid)?.activeRevisionId).toBe(follower.revisionId);
+  });
+
+  it("refuses a preview that the affected cases have moved past", () => {
+    const { blockUuid, revisionId, candidate, add } = seed();
+    const review = store.reviewBlock(workspace, candidate);
+    add("F-2", "latest");
+
+    expect(() => store.publishBlock(workspace, candidate, review.token)).toThrow("Review the block again");
+    expect(store.readActiveBlock(blockUuid)?.revisionId).toBe(revisionId);
   });
 });
