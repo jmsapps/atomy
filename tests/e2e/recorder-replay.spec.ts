@@ -69,7 +69,7 @@ for (const target of TARGETS) {
 
       // GUI-06: live steps are visible in the editor while recording.
       await expect(page.locator("#recorded-count")).not.toHaveText("0 steps");
-      await stopRecording(page, "Sign in with the practice account.");
+      await stopRecording(editor, page, "Sign in with the practice account.");
       await expect(page.getByText("Recording finished")).toBeVisible();
 
       const recorded = editor.recorder.steps().map((entry) => entry.step);
@@ -126,9 +126,8 @@ for (const target of TARGETS) {
         const plain = await context.newPage();
         await plain.goto(result.finalUrl!);
         // A clean context has no recorder, no binding and no highlight.
-        expect(await plain.evaluate(() => typeof window.__atomySession)).toBe("undefined");
-        expect(await plain.evaluate(() => typeof window.__atomyEmit)).toBe("undefined");
-        expect(await plain.locator("[data-atomy-highlight]").count()).toBe(0);
+        expect(await plain.evaluate(() => Object.getOwnPropertyNames(window).filter((name) => /atomy/i.test(name)))).toEqual([]);
+        expect(await plain.locator("[data-atomy-highlight], [data-atomy-ui]").count()).toBe(0);
       } finally {
         await browser.close();
       }

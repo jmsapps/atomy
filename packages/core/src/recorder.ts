@@ -32,6 +32,16 @@ export interface SerializedTarget {
   /** How many elements the proposed locator matches right now (REC-02). */
   readonly matchCount: number;
   readonly fragile?: boolean;
+  readonly within?: readonly StepTarget[];
+}
+
+export interface PickObservation {
+  readonly text: string;
+  readonly selector?: string;
+  readonly fillable: boolean;
+  readonly sensitive: boolean;
+  readonly options?: readonly string[];
+  readonly state?: "checked" | "unchecked" | "enabled" | "disabled";
 }
 
 /**
@@ -77,6 +87,9 @@ export interface RecorderEvent {
   readonly expected?: string;
   /** CHECK-01: compare a dropdown's options in the order they are offered. */
   readonly requireOrder?: boolean;
+  readonly scope?: StepTarget;
+  readonly timeoutMs?: number;
+  readonly observed?: PickObservation;
   /**
    * PROJ-05: the block this operation stands for. Only the controller writes it,
    * after the block ran at the live page, so a document can never claim one.
@@ -144,6 +157,26 @@ function isTarget(raw: unknown): raw is SerializedTarget {
   return typeof record["tag"] === "string" && typeof record["matchCount"] === "number";
 }
 
+function parseObservation(raw: unknown): PickObservation | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  const sensitive = record["sensitive"] === true;
+  const options = record["options"];
+  const state = record["state"];
+  return {
+    text: sensitive || typeof record["text"] !== "string" ? "" : record["text"].slice(0, 500),
+    fillable: record["fillable"] === true,
+    sensitive,
+    ...(typeof record["selector"] === "string" ? { selector: record["selector"] } : {}),
+    ...(Array.isArray(options)
+      ? { options: options.filter((option): option is string => typeof option === "string").slice(0, 500) }
+      : {}),
+    ...(state === "checked" || state === "unchecked" || state === "enabled" || state === "disabled"
+      ? { state }
+      : {}),
+  };
+}
+
 /** Validates the narrow binding payload before anything else sees it (GUI-07). */
 export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -189,6 +222,7 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     return null;
   }
 
+  const observed = type === "pick" ? parseObservation(record["observed"]) : undefined;
   const event: RecorderEvent = {
     sessionId,
     documentId,
@@ -208,6 +242,7 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     ...(typeof record["expected"] === "string" ? { expected: record["expected"] } : {}),
     ...(record["requireOrder"] === true ? { requireOrder: true } : {}),
     ...(sensitive ? { sensitive: true } : {}),
+    ...(observed === undefined ? {} : { observed }),
     ...(record["navigationKind"] === "initial" ||
     record["navigationKind"] === "caused" ||
     record["navigationKind"] === "deliberate"
@@ -362,9 +397,13 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
       return {
         kind: "assert",
         ...(target === undefined ? {} : { target }),
-        ...(event.target !== undefined && event.target.matchCount > 1 ? { ambiguous: true } : {}),
+        ...(event.target !== undefined && event.target.matchCount > 1 && event.property !== "count"
+          ? { ambiguous: true }
+          : {}),
+        ...(event.scope === undefined ? {} : { scope: event.scope }),
+        ...(event.timeoutMs === undefined ? {} : { timeoutMs: event.timeoutMs }),
         operator: event.operator ?? "visible",
-        ...(event.property === undefined ? {} : { property: event.property }),
+        property: event.property ?? "visibility",
         ...(event.expected === undefined ? {} : { expected: event.expected }),
         ...(event.requireOrder === true ? { requireOrder: true } : {}),
       };

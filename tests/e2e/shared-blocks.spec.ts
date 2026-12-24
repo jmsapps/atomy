@@ -14,7 +14,7 @@ import {
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
+import { reviewStep, startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
@@ -47,6 +47,7 @@ async function recordLogin(page: Page, targetUrl: string): Promise<void> {
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect.poll(() => editor.recorder.mode).toBe("recording");
   await page.getByRole("button", { name: "Find form fields" }).click();
   await page.getByRole("checkbox", { name: "Confirm Email" }).check();
   await page.getByRole("checkbox", { name: "Confirm Password" }).check();
@@ -56,7 +57,7 @@ async function recordLogin(page: Page, targetUrl: string): Promise<void> {
   await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.email);
   await targetPage.getByRole("button", { name: "Sign in" }).click();
   await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
-  await stopRecording(page, "Sign in with the practice account.");
+  await stopRecording(editor, page, "Sign in with the practice account.");
   await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -590,10 +591,9 @@ test.describe("inserting a block into a live recording (ST-9.1, MVP-26)", () => 
 
     // PROJ-05: Save Step offers the wording saved with the block.
     await page.locator("#save-step").click();
-    await expect(page.locator("#step-instruction")).toHaveValue(
-      "Sign in with the practice account.",
-    );
-    await page.locator("#confirm-save-step").click();
+    await editor.panel.waitForTitle("Save Step 1");
+    expect(await editor.panel.value("Instruction")).toBe("Sign in with the practice account.");
+    await editor.panel.click("Save Step");
     await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
 
     // --- the same current-page block on two different customers --------------
@@ -616,13 +616,11 @@ test.describe("inserting a block into a live recording (ST-9.1, MVP-26)", () => 
       // PROJ-05: this step is navigation as well as the block, so it keeps the
       // analyst's own wording rather than the block's.
       await page.locator("#save-step").click();
-      await expect(page.locator("#step-instruction")).toHaveValue("");
-      await page.locator("#step-instruction").fill(`Set up ${customer}.`);
-      await page.locator("#confirm-save-step").click();
+      await reviewStep(editor, { instruction: `Set up ${customer}.` });
     }
 
     // --- the recording becomes a case, and each use stays its own ------------
-    await stopRecording(page, "Finish up.");
+    await stopRecording(editor, page, "Finish up.");
     await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
     await page.locator("#publish-title").fill("Set up two customers");

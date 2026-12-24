@@ -70,6 +70,7 @@ for (const target of TARGETS) {
       await targetPage.getByRole("heading", { name: "Ada Fairweather" }).waitFor();
 
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       // Type straight into the target — an unconfirmed capture.
       await targetPage.getByLabel("Full name").fill(SECRET);
       await targetPage.getByLabel("Email address").click();
@@ -78,7 +79,8 @@ for (const target of TARGETS) {
         .toBe(true);
 
       // REC-02: the typed value is left undecided, which is what this reviews.
-      await stopRecording(page, "Enter the customer details.", { keepValues: false });
+      await targetPage.close();
+      await expect.poll(() => editor.recorder.mode).toBe("stopped");
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
       return targetPage;
     }
@@ -177,6 +179,7 @@ for (const target of TARGETS) {
       await expect(page.getByText("Target open", { exact: true })).toBeVisible();
 
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
       await page.getByRole("checkbox", { name: "Confirm Password" }).check();

@@ -4,7 +4,7 @@ import { runCase, WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { reviewStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
@@ -314,17 +314,15 @@ for (const target of TARGETS) {
       expect(editor.recorder.preparing).toBe(false);
 
       // The story's §8 insertion: check the administrator badge and keep evidence.
-      await targetPage.getByText("Administrator", { exact: true }).click({ modifiers: ["Control"] });
-      await targetPage.evaluate(() => window.__atomyConfirmCheck?.());
+      await editor.panel.pick(targetPage.getByText("Administrator", { exact: true }));
+      await editor.panel.click("Add check");
       await expect
         .poll(() => editor.recorder.steps().some((entry) => entry.step.kind === "assert"))
         .toBe(true);
       await page.locator("#screenshot").click();
 
       await page.getByRole("button", { name: "Save Step" }).click();
-      const dialog = page.getByRole("dialog", { name: "Save Step" });
-      await dialog.locator("#step-instruction").fill("Verify the administrator badge.");
-      await dialog.locator("#confirm-save-step").click();
+      await reviewStep(editor, { instruction: "Verify the administrator badge." });
 
       await page.getByRole("button", { name: "Finish" }).click();
       await page.getByRole("button", { name: "Insert recorded steps" }).click();

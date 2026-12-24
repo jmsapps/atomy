@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { instrumentationSource } from "@atomy/backend";
+import { bridgeFor, instrumentationSource, runCase } from "@atomy/backend";
+import { draftFromRecording, draftToDefinition, freezePlan, type CaseDefinition } from "@atomy/core";
+import { randomUUID } from "node:crypto";
 import { capturedSummaries, openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL, signIn } from "../support/practice.js";
-import "../support/chrome-types.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -20,14 +21,8 @@ test.describe("safe ordered capture (ST-5.1)", () => {
     await harness.session.start(harness.page);
 
     // Re-running the init script must not install a second set of listeners.
-    await harness.page.evaluate(
-      (source) => new Function(source)(),
-      instrumentationSource(harness.session.sessionId),
-    );
-    await harness.page.evaluate(
-      (source) => new Function(source)(),
-      instrumentationSource(harness.session.sessionId),
-    );
+    await bridgeFor(harness.page)!.evaluate(instrumentationSource(harness.session.sessionId));
+    await bridgeFor(harness.page)!.evaluate(instrumentationSource(harness.session.sessionId));
 
     await harness.page.getByRole("button", { name: "Show recovery options" }).click();
     await expect.poll(() => stepSummaries(harness.session).length).toBeGreaterThan(0);
@@ -201,7 +196,7 @@ test.describe("session recovery and teardown (ST-5.2)", () => {
     expect(capturedSummaries(harness.session)).toHaveLength(atFinish);
     // No highlight survives teardown.
     expect(await page.locator("[data-atomy-highlight]").count()).toBe(0);
-    expect(await page.evaluate(() => typeof window.__atomySession)).toBe("undefined");
+    expect(await page.evaluate(() => Object.keys(window).filter((key) => /atomy/i.test(key)))).toEqual([]);
   });
 
   test("a second session on the same page receives exactly one click (FW-07)", async () => {
@@ -306,85 +301,124 @@ test.describe("picking a target and confirming a check (ST-3.1)", () => {
 
   test("picks Sign in without submitting, and cancelling leaves nothing behind", async () => {
     harness = await openRecorderTarget(`${VITE_URL}/login`);
-    const page = harness.page;
-    await harness.session.start(page);
-
-    const before = capturedSummaries(harness.session).length;
+    const { page, panel, session } = harness;
+    await session.start(page);
+    const before = capturedSummaries(session).length;
     const url = page.url();
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as never as { seen: string[] }).seen = seen;
+      for (const type of ["mousedown", "click", "submit"]) {
+        document.addEventListener(type, () => seen.push(type));
+      }
+    });
 
-    // REC-02: a modified click picks the control instead of activating it.
-    await page.getByRole("button", { name: "Sign in" }).click({ modifiers: ["Control"] });
+    await panel.pick(page.getByRole("button", { name: "Sign in" }));
+    await panel.waitForText("1 match");
+    await panel.click("Cancel");
 
-    const menu = await page.evaluate(() => window.__atomyMenuState?.());
-    expect(menu?.open).toBe(true);
-    expect(menu?.head).toContain("Sign in");
-
-    // Nothing was submitted and no click was recorded.
+    expect(await page.evaluate(() => (window as never as { seen: string[] }).seen)).toEqual([]);
+    expect(capturedSummaries(session)).toHaveLength(before);
     expect(page.url()).toBe(url);
-    expect(capturedSummaries(harness.session).filter((entry) => entry.includes("click"))).toEqual([]);
-
-    expect(await page.evaluate(() => window.__atomyCancelMenu?.())).toBe(true);
-    expect(await page.evaluate(() => window.__atomyMenuState?.())).toBeNull();
-    expect(capturedSummaries(harness.session)).toHaveLength(before);
-    expect(page.url()).toBe(url);
+    expect(harness.controller.desk!.panelOpen).toBe(false);
+    await expect(page.locator("[data-atomy-highlight]")).toBeHidden();
   });
 
-  test("confirms a heading check in two gestures, at a viewport edge", async () => {
+  test("checks an alert and a status message by their text, and replays the check", async () => {
     harness = await openRecorderTarget(`${VITE_URL}/login`);
-    const page = harness.page;
+    const { page, panel, session } = harness;
+    await page.evaluate(() => {
+      const saved = document.createElement("div");
+      saved.setAttribute("role", "status");
+      saved.innerHTML = "<strong>Saved.</strong>  Your changes are live.";
+      document.querySelector("form")!.after(saved);
+    });
+    await session.start(page);
+    await page.getByRole("button", { name: "Sign in" }).click();
+
+    await panel.pick(page.getByRole("alert"));
+    await panel.waitForText("1 match");
+    await panel.waitForText("Check that “Email and password are required.” is visible.");
+    await panel.click("Add check");
+    await panel.pick(page.getByRole("status"));
+    await panel.waitForText("1 match");
+    await panel.click("Cancel");
+
+    const steps = session.steps().map((entry) => entry.step);
+    expect(steps.at(-1)?.target).toEqual({ name: "Email and password are required." });
+    const definition = draftToDefinition(draftFromRecording(session.steps(), session.boundaries, "Alert").draft, {
+      uuid: randomUUID(),
+      id: "ALERT-001",
+      revisionId: randomUUID(),
+    }) as CaseDefinition;
+    const run = await runCase(freezePlan(definition, { baseUrl: VITE_URL }), { headless: true });
+    expect(run.outcome, run.reason ?? "").toBe("passed");
+  });
+
+  test("confirms a visibility check in two gestures, from every edge and inside a scroller", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const { page, panel, session } = harness;
     await signIn(page, VITE_URL);
-    await page.getByRole("heading", { name: "Recent activity" }).waitFor();
-    await harness.session.start(page);
+    const activity = page.getByRole("heading", { name: "Recent activity" });
+    await activity.waitFor();
+    await session.start(page);
 
-    const before = capturedSummaries(harness.session).length;
-
-    // Gesture one: pick the heading. Gesture two: confirm the check.
-    await page.getByRole("heading", { name: "Recent activity" }).click({ modifiers: ["Control"] });
-    const menu = await page.evaluate(() => window.__atomyMenuState?.());
-    expect(menu?.open).toBe(true);
-
-    // REC-02: the panel stays on screen whichever edge the element sits near.
-    const viewport = page.viewportSize()!;
-    expect(menu!.left).toBeGreaterThanOrEqual(0);
-    expect(menu!.top).toBeGreaterThanOrEqual(0);
-    expect(menu!.right).toBeLessThanOrEqual(viewport.width);
-    expect(menu!.bottom).toBeLessThanOrEqual(viewport.height);
-
-    expect(await page.evaluate(() => window.__atomyConfirmCheck?.())).toBe(true);
-
-    await expect.poll(() => capturedSummaries(harness.session).length).toBe(before + 1);
-    const added = harness.session.steps().at(-1)!.step;
-    expect(added.kind).toBe("assert");
-    expect(added.operator).toBe("visible");
-    expect(added.target?.name).toContain("Recent activity");
-    expect(await page.evaluate(() => window.__atomyMenuState?.())).toBeNull();
+    for (const block of ["start", "end"] as const) {
+      await activity.evaluate((node, edge) => node.scrollIntoView({ block: edge }), block);
+      const scroll = await page.evaluate(() => window.scrollY);
+      const before = capturedSummaries(session).length;
+      await panel.pick(activity);
+      await panel.click("Add check");
+      expect(capturedSummaries(session)).toHaveLength(before + 1);
+      expect(session.steps().at(-1)!.step).toMatchObject({
+        kind: "assert",
+        property: "visibility",
+        operator: "visible",
+        target: { role: "heading", name: "Recent activity" },
+      });
+      expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
+      expect(session.mode).toBe("recording");
+    }
   });
 
-  test("offers a keyboard pick and a configurable modifier", async () => {
+  test("offers a keyboard pick, Escape and a configurable modifier", async () => {
     harness = await openRecorderTarget(`${VITE_URL}/login`);
-    const page = harness.page;
-    await harness.session.start(page);
+    const { page, panel, session, controller } = harness;
+    await session.start(page);
 
-    // The keyboard alternative picks whatever is focused.
     await page.getByLabel("Email", { exact: true }).focus();
     await page.keyboard.press("Alt+Shift+P");
-    expect((await page.evaluate(() => window.__atomyMenuState?.()))?.open).toBe(true);
-    await page.evaluate(() => window.__atomyCancelMenu?.());
+    await panel.waitForScreen("check");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => controller.desk!.panelOpen).toBe(false);
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("email");
 
-    // With Alt chosen, Alt picks and Ctrl no longer does.
-    expect(await page.evaluate(() => window.__atomySetPickModifier?.("altKey"))).toBe("altKey");
-    await page.getByRole("button", { name: "Show recovery options" }).click({ modifiers: ["Alt"] });
-    expect((await page.evaluate(() => window.__atomyMenuState?.()))?.open).toBe(true);
-    await page.evaluate(() => window.__atomyCancelMenu?.());
+    await panel.press("Expand recorder");
+    await panel.click("Recorder options");
+    await panel.choose("Pick an element with", "Alt + click");
+    await panel.click("Collapse panel");
+    await panel.pick(page.getByRole("button", { name: "Show recovery options" }), "Alt");
+    await panel.click("Cancel");
 
-    await page.getByRole("button", { name: "Show recovery options" }).click({ modifiers: ["Control"] });
-    expect(await page.evaluate(() => window.__atomyMenuState?.())).toBeNull();
-
-    // An ordinary click is still an ordinary recorded click.
-    const before = capturedSummaries(harness.session).length;
+    const before = capturedSummaries(session).length;
     await page.getByRole("button", { name: "Show recovery options" }).click();
-    await expect.poll(() => capturedSummaries(harness.session).length).toBe(before + 1);
-    expect(capturedSummaries(harness.session).at(-1)).toContain("Show recovery options");
+    await expect.poll(() => capturedSummaries(session).length).toBe(before + 1);
+    expect(controller.desk!.panelOpen).toBe(false);
+  });
+
+  test("walks the page by keyboard from Pick element", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const { page, panel, session } = harness;
+    await session.start(page);
+    await panel.press("Expand recorder");
+    await panel.click("Pick element");
+    await expect(page.locator("[data-atomy-highlight]")).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await panel.waitForScreen("check");
+    await panel.click("Add check");
+    expect(session.steps().at(-1)!.step.kind).toBe("assert");
+    expect(session.mode).toBe("recording");
   });
 
   test("keeps a screenshot in the position it was requested, under a slow capture", async () => {
@@ -400,18 +434,15 @@ test.describe("picking a target and confirming a check (ST-3.1)", () => {
     // asynchronous, so an interaction already in flight when it starts has to land
     // after the screenshot, not before it.
     const capture = harness.session.captureCheckpoint(page, { caption: "before the click" });
-    await page.evaluate(
-      (session) =>
-        window.__atomyEmit?.({
-          sessionId: session,
-          documentId: "in-flight",
-          frameUrl: location.href,
-          sequence: 1,
-          type: "click",
-          target: { tag: "button", role: "button", name: "Show recovery options", matchCount: 1 },
-        }),
-      harness.session.sessionId,
-    );
+    const inFlight = JSON.stringify({
+      sessionId: harness.session.sessionId,
+      documentId: "in-flight",
+      frameUrl: page.url(),
+      sequence: 1,
+      type: "click",
+      target: { tag: "button", role: "button", name: "Show recovery options", matchCount: 1 },
+    });
+    await bridgeFor(page)!.evaluate(`atomyEmit(${JSON.stringify(inFlight)})`);
     await capture;
 
     const kinds = harness.session.steps().map((entry) => entry.step.kind);
@@ -435,7 +466,7 @@ test.describe("picking a target and confirming a check (ST-3.1)", () => {
     const stepsAfterFirst = harness.session.steps().length;
 
     // A recapture that cannot be taken leaves the checkpoint exactly as it was.
-    await page.close();
+    harness.session.setArtifactsRoot("/dev/null/not-a-directory");
 
     await expect(
       harness.session.captureCheckpoint(page, { preserve: original }),
@@ -450,19 +481,15 @@ test.describe("picking a target and confirming a check (ST-3.1)", () => {
     expect(harness.session.steps()).toHaveLength(stepsAfterFirst);
   });
 
-  test("shows capture feedback in place without taking focus", async () => {
+  test("takes a clean screenshot in one gesture and confirms it without taking focus", async () => {
     harness = await openRecorderTarget(`${VITE_URL}/login`);
-    const page = harness.page;
-    await harness.session.start(page);
-
+    const { page, panel, session } = harness;
+    await session.start(page);
     await page.getByLabel("Email", { exact: true }).focus();
-    const focusedBefore = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    await panel.press("Take Screenshot");
 
-    await harness.session.captureCheckpoint(page, { caption: "the sign-in page" });
-
-    expect(await page.evaluate(() => window.__atomyCaptureStatus?.())).toContain("the sign-in page");
-    expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-      focusedBefore,
-    );
+    await panel.waitForText("Screenshot captured", "toast");
+    expect(session.steps().at(-1)!.step.kind).toBe("screenshot");
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("email");
   });
 });

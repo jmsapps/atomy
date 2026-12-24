@@ -2,8 +2,10 @@
 
 Use the Vite React practice app to record a login, check the Dashboard heading,
 save one numbered step and replay it. These instructions follow the current build.
-The saved-value prompts, Save Step dialog and final review appear in the Atomy
-window, so switch back there when prompted.
+Everything from Record to the final Save happens in the target browser. A small
+strip stays on the page, and a side panel opens only when there is something to
+decide. The one exception is typing a new saved value, which happens in the Atomy
+window so that the secret never reaches the target browser's panel.
 
 ## Before you start
 
@@ -46,10 +48,13 @@ until the final review.
 On the browser strip, choose **Case** and click **Record**.
 
 ```text
-[Case]   [Stop]   [Take Screenshot]   [Save Step]
+Case   [Stop]   [Take Screenshot]   [Save Step]   [‹]
 ```
 
-1. Ctrl+click **Email** and choose **Create saved value**.
+The arrow opens the side panel, where you can see what has been recorded so far,
+insert a block, pick an element by keyboard, pause or cancel.
+
+1. Ctrl+click **Email** and choose **Create saved value** in the side panel.
 2. Switch to Atomy. In **Saved values**, confirm the site and field. Choose
    **Username**, enter local name `Practice email` and value `qa@example.test`.
    Click **Save and fill**.
@@ -67,19 +72,21 @@ lets you select a compatible value already saved for this project and site.
 ## 3. Check the heading and take a screenshot
 
 On the dashboard, hold Ctrl and hover over the **Dashboard** heading. Check that
-Atomy identifies the heading, then Ctrl+click it. In the element menu choose
-**text**, **equals**, and enter `Dashboard`. Click **Add check**.
+Atomy identifies the heading, then Ctrl+click it. The side panel opens on
+**Add a check**. Set **Property** to **Text**. The comparison **Equals** and the
+text `Dashboard` are filled in for you. Click **Add check** and the panel closes.
 
 For keyboard picking, focus the element and press Alt+Shift+P. On macOS,
 Ctrl+click is also handled through the modified context-menu gesture.
 
-Click **Take Screenshot** on the strip. Its preview should contain the dashboard
-with Atomy's controls and highlighting hidden.
+Click **Take Screenshot** on the strip. A short confirmation shows the captured
+page without Atomy's controls or highlighting. Choose **Framing** on it only if you
+want to change the area.
 
 ## 4. Save the step, then the case
 
-Click **Save Step**. In the Atomy window, review the operations and enter the
-human-readable details.
+Click **Save Step**. The side panel suggests wording for the step and for each
+action. Keep it, or edit it to match.
 
 | Field | Value |
 |---|---|
@@ -88,18 +95,18 @@ human-readable details.
 | Evidence caption | Dashboard after sign-in |
 
 Leave **Save as Block** unchecked for this walkthrough. Click **Save Step** to
-confirm. The step remains pending and recording resumes on the dashboard.
+confirm. The panel closes and recording carries on from the dashboard. There is
+nothing to resume.
 
-Return to the browser and click **Stop** without recording more actions.
-If an unfinished-step prompt appears, inspect what remains. Use **Save Step** to
+Click **Stop** without recording more actions.
+If **Finish this step?** appears, inspect what remains. Use **Save Step** to
 keep it, **Continue recording** to return, or **Discard these operations** to
 remove just that unfinished part.
 
-In Atomy's **Review and save**, expect one instruction containing the opening
-navigation, two credential fills, Sign in, the heading check and screenshot.
-Enter title `Successful login`, test case ID `LOGIN-001`, and optionally new group
-`Login`. Click **Save**. If that ID already exists, open the existing case or
-choose another ID.
+In **Review and save**, expect one instruction containing the opening navigation,
+two credential fills, Sign in, the heading check and screenshot. Enter case name
+`Successful login`, case ID `LOGIN-001`, and optionally a new group `Login`. Click
+**Save**. If that ID is taken, the panel says so and offers a free one.
 
 Saving the step and publishing the case are separate actions. Review stays
 available if publication fails. Credentials explicitly saved earlier stay in
@@ -107,9 +114,10 @@ protected local storage independently of whether you save or discard the case.
 
 ## 5. Run the saved case
 
-With the saved case open in **Case**, click **Run**. Atomy runs its saved definition
-in a fresh browser context using the credential references. Inspect the result
-and screenshot. The heading check should pass.
+Choose **View in Cases** on the confirmation and switch to the Atomy tab, or
+open the case from **Library** in the Atomy window. Click **Run**. Atomy runs
+its saved definition in a fresh browser context using the credential references.
+Inspect the result and screenshot. The heading check should pass.
 
 Every required action and check must succeed. At least one behavioral check or
 approved visual comparison must pass for the case to pass. Actions and a

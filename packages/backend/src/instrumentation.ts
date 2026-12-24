@@ -44,18 +44,25 @@ const SOURCE = String.raw`
   // back exactly there (REC-01).
   let lastApplicationFocus = null;
 
+  const edited = new WeakSet();
+  let capturing = false;
+  let pickedElement = null;
+  let candidate = null;
+
+  const deliver = (payload) => {
+    if (typeof atomyEmit === "function") atomyEmit(JSON.stringify(payload));
+  };
+
   const emit = (payload) => {
     sequence += 1;
     const envelope = Object.assign(
       { sessionId: SESSION_ID, documentId, frameUrl: location.href, sequence },
       payload,
     );
-    try {
-      if (typeof window.__atomyEmit === "function") window.__atomyEmit(envelope);
-    } catch (_) {
-      /* the channel is gone; nothing to do inside the page */
-    }
+    deliver(envelope);
   };
+
+  const requestControl = (control) => deliver({ sessionId: SESSION_ID, control: control });
 
   // ---------------------------------------------------------------- sensitivity
   const SENSITIVE_HINTS = /pass|secret|otp|token|cvv|security.?code/i;
@@ -101,6 +108,12 @@ const SOURCE = String.raw`
     return ROLE_FOR_TAG[element.tagName] || undefined;
   };
 
+  const captionOf = (label) => {
+    const copy = label.cloneNode(true);
+    for (const control of copy.querySelectorAll("select, input, textarea, button, script, style")) control.remove();
+    return (copy.textContent || "").replace(/\\s+/g, " ").trim();
+  };
+
   const labelTextFor = (element) => {
     const aria = element.getAttribute("aria-label");
     if (aria) return aria.trim();
@@ -111,10 +124,10 @@ const SOURCE = String.raw`
     }
     if (element.id) {
       const label = document.querySelector('label[for="' + CSS.escape(element.id) + '"]');
-      if (label) return (label.textContent || "").trim();
+      if (label) return captionOf(label);
     }
     const wrapping = element.closest("label");
-    if (wrapping) return (wrapping.textContent || "").trim();
+    if (wrapping) return captionOf(wrapping);
     return undefined;
   };
 
@@ -140,6 +153,15 @@ const SOURCE = String.raw`
     return count || 1;
   };
 
+  const ROLES_NAMED_BY_CONTENT = [
+    "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox",
+    "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem",
+  ];
+  const FORM_ROLES = ["textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider"];
+
+  const isFoundByText = (role, name, label) =>
+    !!role && !!name && !label && !ROLES_NAMED_BY_CONTENT.includes(role) && !FORM_ROLES.includes(role);
+
   const describe = (element) => {
     if (!element || element.nodeType !== 1) return undefined;
     if (element.closest && element.closest("[data-atomy-ui]")) return undefined;
@@ -150,212 +172,33 @@ const SOURCE = String.raw`
       tag: element.tagName.toLowerCase(),
       matchCount: countMatches(element, role, name),
     };
-    if (role) description.role = role;
+    if (role && !isFoundByText(role, name, label)) description.role = role;
     if (name) description.name = name;
     if (label) description.label = label;
     if (element.tagName === "INPUT") description.inputType = (element.type || "text").toLowerCase();
     // A target identified only by position is fragile (REC-02).
     if (!name && !label) description.fragile = true;
+    if (description.matchCount > 1) description.within = containersOf(element);
     return description;
   };
 
-  // --------------------------------------------------------------------- strip
-  // REC-01: one compact strip, idle on the first line and recording on the second.
-  // It lives in a closed shadow root so the application's styles and scripts cannot
-  // reach into it, but that isolation is presentation only (§8.1): every privileged
-  // action goes to the controller, which decides from the frame it really came from.
-  let chromeHost = null;
-  let chromeRoot = null;
-  let chromeObserver = null;
-  let dock = "top";
-  let expanded = false;
-  let kind = "Case";
-
-  const DOCK_STYLE = {
-    top: "top:0;left:50%;transform:translateX(-50%);",
-    bottom: "bottom:0;left:50%;transform:translateX(-50%);",
-    left: "left:0;top:50%;transform:translateY(-50%);",
-    right: "right:0;top:50%;transform:translateY(-50%);",
+  const CONTAINER_ROLES = {
+    FIELDSET: "group", FORM: "form", SECTION: "region", NAV: "navigation", ARTICLE: "article",
+    ASIDE: "complementary", DIALOG: "dialog", TABLE: "table", TR: "row", LI: "listitem",
   };
 
-  const send = (type) => {
-    try {
-      if (typeof window.__atomyCommand === "function") return window.__atomyCommand({ type: type });
-    } catch (_) {
-      /* the channel is gone */
+  const containersOf = (element) => {
+    const found = [];
+    for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+      const role = node.getAttribute("role") || CONTAINER_ROLES[node.tagName];
+      if (!role) continue;
+      const legend = node.tagName === "FIELDSET" ? node.querySelector("legend") : null;
+      const owner = document.getElementById(node.getAttribute("aria-labelledby") || "");
+      const name = (node.getAttribute("aria-label") || (owner || legend || {}).textContent || "").trim();
+      if (name && name.length <= 120) found.push({ role: role, name: name });
     }
-    return undefined;
+    return found;
   };
-
-  const chromeStyles =
-    ":host{all:initial;}" +
-    ".strip{position:fixed;z-index:2147483646;display:flex;gap:6px;align-items:center;" +
-    "font:13px/1.4 system-ui,sans-serif;background:#111827;color:#f9fafb;padding:6px 8px;" +
-    "border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,0.3);margin:6px;}" +
-    "button,select{font:inherit;background:#1f2937;color:#f9fafb;border:1px solid #374151;" +
-    "border-radius:4px;padding:3px 8px;cursor:pointer;}" +
-    "button:focus-visible,select:focus-visible{outline:2px solid #60a5fa;outline-offset:1px;}" +
-    "button[disabled],select[disabled]{opacity:0.5;cursor:default;}" +
-    ".more{display:flex;gap:6px;}";
-
-  const buildChrome = () => {
-    const host = document.createElement("div");
-    host.setAttribute("data-atomy-ui", "");
-    const root = host.attachShadow({ mode: "closed" });
-    const style = document.createElement("style");
-    style.textContent = chromeStyles;
-    const strip = document.createElement("div");
-    strip.className = "strip";
-    strip.setAttribute("role", "toolbar");
-    strip.setAttribute("aria-label", "Atomy recorder");
-    strip.tabIndex = -1;
-    root.appendChild(style);
-    root.appendChild(strip);
-    return { host: host, root: root, strip: strip };
-  };
-
-  const action = (label, type, disabled) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.setAttribute("data-atomy-action", type);
-    if (disabled) button.disabled = true;
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      send(type);
-    });
-    return button;
-  };
-
-  const renderChrome = () => {
-    if (!chromeRoot) return;
-    const strip = chromeRoot.querySelector(".strip");
-    if (!strip) return;
-    strip.style.cssText = DOCK_STYLE[dock] || DOCK_STYLE.top;
-    const status = strip.querySelector("[data-atomy-status]");
-    while (strip.firstChild) strip.removeChild(strip.firstChild);
-
-    const selector = document.createElement("select");
-    selector.setAttribute("aria-label", "Recording kind");
-    for (const option of ["Case", "Block"]) {
-      const entry = document.createElement("option");
-      entry.value = option;
-      entry.textContent = option;
-      if (option === kind) entry.selected = true;
-      selector.appendChild(entry);
-    }
-    // REC-01: visible throughout, and locked from Record until save or discard.
-    selector.disabled = mode !== "idle";
-    selector.addEventListener("change", () => {
-      kind = selector.value;
-      send(kind === "Block" ? "kind-block" : "kind-case");
-    });
-    strip.appendChild(selector);
-
-    if (mode === "record") {
-      strip.appendChild(action("Stop", "stop-recording"));
-      strip.appendChild(action("Take Screenshot", "take-screenshot"));
-      strip.appendChild(action("Save Step", "save-step"));
-    } else if (mode === "paused") {
-      // Screenshots and Save Step disappear while paused (MVP-24).
-      strip.appendChild(action("Resume", "resume-recording"));
-      strip.appendChild(action("Stop", "stop-recording"));
-    } else {
-      strip.appendChild(action("Record", "start-recording"));
-    }
-
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.textContent = expanded ? "Less" : "More";
-    toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
-    toggle.setAttribute("aria-label", expanded ? "Collapse recorder" : "Expand recorder");
-    toggle.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      expanded = !expanded;
-      renderChrome();
-      focusChrome();
-    });
-    strip.appendChild(toggle);
-
-    if (status) strip.appendChild(status);
-
-    if (expanded) {
-      const more = document.createElement("div");
-      more.className = "more";
-      if (mode === "record") {
-        // PROJ-05: Insert asks the manager for the block list; nothing is chosen here.
-        more.appendChild(action("Insert", "insert-block"));
-        more.appendChild(action("Pause", "pause-recording"));
-      }
-      more.appendChild(action("Cancel", "cancel-recording"));
-      const move = document.createElement("button");
-      move.type = "button";
-      move.textContent = "Move";
-      move.setAttribute("aria-label", "Dock recorder to the next edge");
-      move.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        moveChrome();
-      });
-      more.appendChild(move);
-      strip.appendChild(more);
-    }
-  };
-
-  const EDGES = ["top", "right", "bottom", "left"];
-
-  // REC-01: docking moves the strip to another edge. Nothing resizes: the strip is
-  // fixed-position, so the application's layout is identical at every edge.
-  const moveChrome = () => {
-    dock = EDGES[(EDGES.indexOf(dock) + 1) % EDGES.length];
-    renderChrome();
-    focusChrome();
-  };
-
-  const focusChrome = () => {
-    if (!chromeRoot) return;
-    const first = chromeRoot.querySelector("select,button");
-    if (first) first.focus();
-  };
-
-  const mountChrome = () => {
-    if (chromeHost && chromeHost.isConnected) return;
-    const built = buildChrome();
-    chromeHost = built.host;
-    chromeRoot = built.root;
-    document.documentElement.appendChild(chromeHost);
-    renderChrome();
-    if (!chromeObserver && typeof MutationObserver === "function") {
-      // A framework rerender can detach the strip. Reattaching the same host keeps
-      // one strip and one set of listeners (REC-01, GUI-04).
-      chromeObserver = new MutationObserver(() => {
-        if (chromeHost && !chromeHost.isConnected) document.documentElement.appendChild(chromeHost);
-      });
-      chromeObserver.observe(document.documentElement, { childList: true, subtree: true });
-    }
-  };
-
-  const unmountChrome = () => {
-    if (chromeObserver) chromeObserver.disconnect();
-    chromeObserver = null;
-    if (chromeHost && chromeHost.isConnected) chromeHost.remove();
-    chromeHost = null;
-    chromeRoot = null;
-  };
-
-  // ---------------------------------------------------------------- element menu
-  // REC-02: Ctrl+hover outlines the candidate and names it; Ctrl+click opens the
-  // menu for that target without activating it. The modifier is configurable for
-  // platforms that reserve Ctrl.
-  let pickModifier = "ctrlKey";
-  let menuHost = null;
-  let menuRoot = null;
-  let menuTarget = null;
-  let picked = null;
-
-  const modifierHeld = (event) => !!event[pickModifier];
 
   const FILLABLE_TYPES = ["text", "email", "search", "tel", "url", "password", "number"];
 
@@ -367,15 +210,153 @@ const SOURCE = String.raw`
     return FILLABLE_TYPES.indexOf(type) !== -1 && !element.disabled && !element.readOnly;
   };
 
-  const fieldSelector = (element) =>
-    element.id ? "#" + CSS.escape(element.id) : '[name="' + element.name + '"]';
+  const observe = (element) => {
+    const sensitive = isSensitive(element);
+    const holdsValue = element.tagName === "INPUT" || element.tagName === "TEXTAREA";
+    const observation = {
+      text: sensitive || holdsValue ? "" : (element.textContent || "").trim().slice(0, 500),
+      fillable: fillable(element),
+      sensitive: sensitive,
+    };
+    if (element.id) observation.selector = "#" + CSS.escape(element.id);
+    else if (element.name) observation.selector = '[name="' + CSS.escape(element.name) + '"]';
+    if (element.tagName === "SELECT") {
+      observation.options = [].slice
+        .call(element.options)
+        .map((option) => (option.label || option.textContent || "").trim());
+    }
+    if (element.type === "checkbox" || element.type === "radio") {
+      observation.state = element.checked ? "checked" : "unchecked";
+    } else if ("disabled" in element) {
+      observation.state = element.disabled ? "disabled" : "enabled";
+    }
+    return observation;
+  };
+
+  const surfaces = {};
+  let surfaceUrl = null;
+  let hiddenForCapture = false;
+  let chromeObserver = null;
+
+  const DOCK_STYLE = {
+    top: { top: "12px", left: "50%", transform: "translateX(-50%)" },
+    bottom: { bottom: "12px", left: "50%", transform: "translateX(-50%)" },
+    left: { left: "12px", top: "50%", transform: "translateY(-50%)" },
+    right: { right: "12px", top: "50%", transform: "translateY(-50%)" },
+    "top-right": { right: "24px", top: "84px" },
+    "bottom-right": { right: "22px", bottom: "22px" },
+  };
+
+  const attachHost = (host) => {
+    const parent = document.documentElement;
+    if (parent && !host.isConnected) parent.appendChild(host);
+  };
+
+  const surface = (name) => {
+    if (surfaces[name]) return surfaces[name];
+    if (surfaceUrl === null) return null;
+    const host = document.createElement("div");
+    host.setAttribute("data-atomy-ui", "");
+    const root = host.attachShadow({ mode: "closed" });
+    const frame = document.createElement("iframe");
+    frame.title = name === "strip" ? "Atomy recorder" : "Atomy notification";
+    frame.src = surfaceUrl + "&surface=" + name;
+    frame.style.cssText = "display:block;border:0;width:100%;height:100%;color-scheme:light;";
+    root.appendChild(frame);
+    surfaces[name] = { host: host, frame: frame, visible: false, dock: "top", area: null, width: 1, height: 1, dx: 0, dy: 0 };
+    layout(surfaces[name]);
+    attachHost(host);
+    return surfaces[name];
+  };
+
+  const hiddenEdge = (entry) => ({
+    right: entry.area ? Math.max(0, window.innerWidth - entry.area.width) : 0,
+    bottom: entry.area ? Math.max(0, window.innerHeight - entry.area.height) : 0,
+  });
+
+  const layout = (entry) => {
+    const shown = entry.visible && !hiddenForCapture;
+    const covered = hiddenEdge(entry);
+    const position = Object.assign({}, DOCK_STYLE[entry.dock]);
+    for (const edge of ["right", "bottom"]) {
+      if (position[edge]) position[edge] = parseInt(position[edge], 10) + covered[edge] + "px";
+    }
+    if (position.top === "50%") position.top = (window.innerHeight - covered.bottom) / 2 + "px";
+    const rules = Object.assign(
+      {
+        all: "initial",
+        position: "fixed",
+        "z-index": "2147483646",
+        width: entry.width + "px",
+        height: entry.height + "px",
+        overflow: "hidden",
+        "border-radius": "12px",
+        "box-shadow": "0 4px 18px rgba(23,41,54,0.22)",
+        visibility: shown ? "visible" : "hidden",
+        "pointer-events": shown ? "auto" : "none",
+      },
+      position,
+    );
+    if (entry.dx || entry.dy) {
+      rules.transform = (rules.transform || "") + " translate(" + entry.dx + "px," + entry.dy + "px)";
+    }
+    entry.host.removeAttribute("style");
+    for (const rule of Object.keys(rules)) entry.host.style.setProperty(rule, rules[rule], "important");
+  };
+
+  const placeSurface = (name, next) => {
+    if (next === null) {
+      if (surfaces[name]) surfaces[name].host.remove();
+      delete surfaces[name];
+      return false;
+    }
+    const entry = surface(name);
+    if (entry === null) return false;
+    Object.assign(entry, next);
+    layout(entry);
+    return true;
+  };
+
+  const mountChrome = (url) => {
+    surfaceUrl = url;
+    surface("strip");
+    if (chromeObserver === null) {
+      chromeObserver = new MutationObserver(() => {
+        for (const name of Object.keys(surfaces)) attachHost(surfaces[name].host);
+      });
+      chromeObserver.observe(document, { childList: true, subtree: true });
+    }
+  };
+
+  const nearestEdge = (box) => {
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const distances = { top: y, bottom: window.innerHeight - y, left: x, right: window.innerWidth - x };
+    return Object.keys(distances).reduce((best, edge) => (distances[edge] < distances[best] ? edge : best));
+  };
+
+  const dragStrip = (dx, dy, done) => {
+    const entry = surfaces.strip;
+    if (!entry) return null;
+    Object.assign(entry, { dx: dx, dy: dy });
+    layout(entry);
+    if (!done) return null;
+    const edge = nearestEdge(entry.host.getBoundingClientRect());
+    Object.assign(entry, { dx: 0, dy: 0 });
+    layout(entry);
+    return edge;
+  };
+
+  let pickModifier = "ctrlKey";
+
+  const modifierHeld = (event) => !!event[pickModifier];
 
   const labelFor = (description) => {
     if (!description) return "";
-    const role = description.role || description.tag;
     const name = description.name || description.label || "";
-    const head = name ? role + ' · "' + name + '"' : role;
-    return head + "  " + description.matchCount + " match" + (description.matchCount === 1 ? "" : "es");
+    const role = description.role || (name && !description.label ? "text" : description.tag);
+    const title = role.charAt(0).toUpperCase() + role.slice(1);
+    return (name ? title + " · " + name : title) + " · " + description.matchCount + " match" + (description.matchCount === 1 ? "" : "es");
   };
 
   let hint = null;
@@ -386,7 +367,7 @@ const SOURCE = String.raw`
       hint.setAttribute("data-atomy-ui", "");
       hint.style.cssText =
         "position:fixed;z-index:2147483647;pointer-events:none;font:12px/1.4 system-ui,sans-serif;" +
-        "background:#111827;color:#f9fafb;padding:2px 6px;border-radius:4px;max-width:60vw;" +
+        "background:#17343e;color:#fff;padding:4px 9px;border-radius:6px;max-width:60vw;" +
         "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
       document.documentElement.appendChild(hint);
     }
@@ -394,217 +375,60 @@ const SOURCE = String.raw`
     hint.textContent = labelFor(description);
     hint.style.display = "block";
     hint.style.left = Math.max(0, box.left) + "px";
-    hint.style.top = Math.max(0, box.top - 22) + "px";
+    hint.style.top = (box.top >= 38 ? box.top - 38 : box.bottom + 10) + "px";
   };
 
   const hideHint = () => {
     if (hint && hint.isConnected) hint.style.display = "none";
   };
 
-  const closeMenu = () => {
-    if (menuHost && menuHost.isConnected) menuHost.remove();
-    menuHost = null;
-    menuRoot = null;
-    menuTarget = null;
-  };
-
-  const MENU_STYLES =
-    ":host{all:initial;}" +
-    ".menu{position:fixed;z-index:2147483647;background:#111827;color:#f9fafb;padding:8px;" +
-    "border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,0.35);font:13px/1.4 system-ui,sans-serif;" +
-    "display:flex;flex-direction:column;gap:6px;min-width:220px;max-width:280px;}" +
-    ".head{font-weight:600;}" +
-    "select,input,button{font:inherit;background:#1f2937;color:#f9fafb;border:1px solid #374151;" +
-    "border-radius:4px;padding:3px 6px;}" +
-    "button{cursor:pointer;}" +
-    "button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #60a5fa;" +
-    "outline-offset:1px;}" +
-    ".row{display:flex;gap:6px;justify-content:flex-end;}";
-
-  // REC-02: the panel opens beside the element and flips when it is close to an
-  // edge, so its confirmation stays on screen and the page never scrolls.
-  const placeMenu = (menu, box) => {
-    const width = 280;
-    const height = 150;
-    const margin = 8;
-    const room = window.innerWidth - box.right;
-    const left = room < width + margin ? Math.max(margin, box.left - width - margin) : box.right + margin;
-    const below = window.innerHeight - box.bottom;
-    const top = below < height + margin ? Math.max(margin, box.top - height - margin) : box.bottom + margin;
-    menu.style.left = Math.min(left, Math.max(margin, window.innerWidth - width - margin)) + "px";
-    menu.style.top = Math.min(top, Math.max(margin, window.innerHeight - height - margin)) + "px";
-  };
-
-  const openMenu = (element, description) => {
-    closeMenu();
+  const proposePick = (element) => {
+    const description = describe(element);
     if (!description) return;
-    menuTarget = element;
-    picked = description;
-
-    const host = document.createElement("div");
-    host.setAttribute("data-atomy-ui", "");
-    const root = host.attachShadow({ mode: "closed" });
-    const style = document.createElement("style");
-    style.textContent = MENU_STYLES;
-    const menu = document.createElement("div");
-    menu.className = "menu";
-    menu.setAttribute("role", "dialog");
-    menu.setAttribute("aria-label", "Element actions");
-
-    const head = document.createElement("div");
-    head.className = "head";
-    head.textContent = labelFor(description);
-    menu.appendChild(head);
-
-    const property = document.createElement("select");
-    property.setAttribute("aria-label", "Check property");
-    // CHECK-01: a dropdown can also be checked for the options it offers.
-    const properties =
-      element.tagName === "SELECT"
-        ? ["visibility", "text", "state", "options"]
-        : ["visibility", "text", "state"];
-    for (const option of properties) {
-      const entry = document.createElement("option");
-      entry.value = option;
-      entry.textContent = option;
-      property.appendChild(entry);
-    }
-    menu.appendChild(property);
-
-    const operator = document.createElement("select");
-    operator.setAttribute("aria-label", "Check operator");
-    const OPERATORS = {
-      visibility: ["visible", "hidden"],
-      text: ["equals", "contains"],
-      state: ["enabled", "disabled", "checked", "unchecked"],
-      options: ["containsExactly"],
-    };
-    const fillOperators = () => {
-      while (operator.firstChild) operator.removeChild(operator.firstChild);
-      for (const option of OPERATORS[property.value] || []) {
-        const entry = document.createElement("option");
-        entry.value = option;
-        entry.textContent = option;
-        operator.appendChild(entry);
-      }
-      const checkingOptions = property.value === "options";
-      expected.style.display = property.value === "text" ? "" : "none";
-      optionList.style.display = checkingOptions ? "" : "none";
-      ordered.style.display = checkingOptions ? "" : "none";
-      if (checkingOptions) {
-        // CHECK-01: list what the page offers now, for the analyst to confirm.
-        optionList.value = [].slice
-          .call(element.options || [])
-          .map((option) => (option.label || option.textContent || "").trim())
-          .join("\n");
-      }
-    };
-    menu.appendChild(operator);
-
-    const expected = document.createElement("input");
-    expected.setAttribute("aria-label", "Expected value");
-    // REC-02: prefill the observed text so a text check is one confirmation away.
-    expected.value = (element.textContent || "").trim().slice(0, 120);
-    menu.appendChild(expected);
-
-    // CHECK-01: an option list needs its own lines, which an input discards.
-    const optionList = document.createElement("textarea");
-    optionList.setAttribute("aria-label", "Expected options");
-    optionList.rows = 4;
-    optionList.style.display = "none";
-    menu.appendChild(optionList);
-
-    const ordered = document.createElement("input");
-    ordered.type = "checkbox";
-    ordered.setAttribute("aria-label", "Require matching order");
-    ordered.style.display = "none";
-    menu.appendChild(ordered);
-
-    property.addEventListener("change", fillOperators);
-    fillOperators();
-
-    const row = document.createElement("div");
-    row.className = "row";
-
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.textContent = "Cancel";
-    cancel.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      dismissMenu();
-    });
-
-    const add = document.createElement("button");
-    add.type = "button";
-    add.textContent = "Add check";
-    add.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const payload = {
-        type: "check",
-        target: description,
-        property: property.value,
-        operator: operator.value,
-      };
-      if (property.value === "text") payload.expected = expected.value;
-      if (property.value === "options") {
-        payload.expected = optionList.value;
-        payload.requireOrder = ordered.checked;
-      }
-      emit(payload);
-      dismissMenu();
-    });
-
-    row.appendChild(cancel);
-    row.appendChild(add);
-    menu.appendChild(row);
-
-    // CRED-01: at a fillable control the analyst can ask for a saved value. The
-    // page proposes where; the prompt itself opens in Atomy, never here.
-    if (fillable(element)) {
-      const saved = document.createElement("div");
-      saved.className = "row";
-      for (const choice of [
-        { label: "Use saved value", mode: "use" },
-        { label: "Create saved value", mode: "create" },
-      ]) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = choice.label;
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          emit({
-            type: "credential-request",
-            requestMode: choice.mode,
-            selector: fieldSelector(element),
-            target: description,
-          });
-          dismissMenu();
-        });
-        saved.appendChild(button);
-      }
-      menu.appendChild(saved);
-    }
-
-    root.appendChild(style);
-    root.appendChild(menu);
-    document.documentElement.appendChild(host);
-    menuHost = host;
-    menuRoot = root;
-    placeMenu(menu, element.getBoundingClientRect());
-    // The confirmation is reachable immediately, by pointer or keyboard.
-    add.focus();
+    pickedElement = element;
+    showHighlight(element);
+    hideHint();
+    emit({ type: "pick", target: description, observed: observe(element) });
   };
 
-  // REC-02: Escape dismisses the menu and returns focus to the picked element.
-  const dismissMenu = () => {
-    const element = menuTarget;
-    closeMenu();
+  const releasePick = (restoreFocus) => {
+    const element = pickedElement;
+    pickedElement = null;
+    candidate = null;
+    clearHighlight();
     hideHint();
-    if (element && element.isConnected && typeof element.focus === "function") element.focus();
-    else if (lastApplicationFocus && lastApplicationFocus.isConnected) lastApplicationFocus.focus();
+    if (restoreFocus !== true) return false;
+    if (element && element.isConnected && typeof element.focus === "function") {
+      element.focus({ preventScroll: true });
+      if (document.activeElement === element) return true;
+    }
+    if (lastApplicationFocus && lastApplicationFocus.isConnected) {
+      lastApplicationFocus.focus({ preventScroll: true });
+      return document.activeElement === lastApplicationFocus;
+    }
+    return false;
+  };
+
+  const PICKABLE =
+    "a[href],button,input:not([type=hidden]),select,textarea,h1,h2,h3,h4,h5,h6,table,img,[role],p,label,li";
+
+  const pickable = () =>
+    [].slice.call(document.querySelectorAll(PICKABLE)).filter((element) => {
+      if (element.closest("[data-atomy-ui]")) return false;
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility === "visible";
+    });
+
+  const moveCandidate = (step) => {
+    const elements = pickable();
+    if (elements.length === 0) return;
+    const from = elements.indexOf(candidate || lastApplicationFocus);
+    const next = from === -1 ? (step > 0 ? 0 : elements.length - 1) : from + step;
+    candidate = elements[(next + elements.length) % elements.length];
+    candidate.scrollIntoView({ block: "nearest", inline: "nearest" });
+    hovered = candidate;
+    showHighlight(candidate);
+    showHint(candidate, describe(candidate));
   };
 
   // ----------------------------------------------------------------- highlight
@@ -614,8 +438,8 @@ const SOURCE = String.raw`
     highlight.setAttribute("data-atomy-highlight", "");
     // Fixed and non-interactive: no layout shift, no hit-test interception.
     highlight.style.cssText =
-      "position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #1d4ed8;" +
-      "background:rgba(29,78,216,0.08);border-radius:3px;transition:none;margin:0;padding:0;";
+      "position:fixed;pointer-events:none;z-index:2147483645;border:3px solid #098a79;box-sizing:border-box;" +
+      "background:rgba(9,138,121,0.06);border-radius:5px;transition:none;margin:0;padding:0;";
     document.documentElement.appendChild(highlight);
     return highlight;
   };
@@ -625,15 +449,21 @@ const SOURCE = String.raw`
     const box = element.getBoundingClientRect();
     const node = ensureHighlight();
     node.style.display = "block";
-    node.style.left = box.left + "px";
-    node.style.top = box.top + "px";
-    node.style.width = box.width + "px";
-    node.style.height = box.height + "px";
+    node.style.left = box.left - 6 + "px";
+    node.style.top = box.top - 6 + "px";
+    node.style.width = box.width + 12 + "px";
+    node.style.height = box.height + 12 + "px";
   };
 
   const clearHighlight = () => {
     if (highlight && highlight.isConnected) highlight.style.display = "none";
     hovered = null;
+    if (pickedElement && pickedElement.isConnected) showHighlight(pickedElement);
+  };
+
+  const followPick = () => {
+    const element = pickedElement || candidate;
+    if (element && element.isConnected) showHighlight(element);
   };
 
   // ------------------------------------------------------------------ listeners
@@ -642,7 +472,6 @@ const SOURCE = String.raw`
   // is skipped by description and matching, so it cannot appear in a locator.
   const insideChrome = (event) => {
     const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-    for (const node of path) if (node === chromeHost) return true;
     const target = event.target;
     return !!(target && target.nodeType === 1 && target.closest && target.closest("[data-atomy-ui]"));
   };
@@ -674,7 +503,7 @@ const SOURCE = String.raw`
   };
 
   const onClick = (event) => {
-    if (insideChrome(event)) return;
+    if (insideChrome(event) || !event.isTrusted) return;
     noteGap();
     // REC-02: a modified click picks the target. It never activates the control,
     // so a picked Sign in cannot submit the form.
@@ -682,9 +511,7 @@ const SOURCE = String.raw`
       // GUI-05: consume the selection gesture so it cannot activate the control.
       event.preventDefault();
       event.stopImmediatePropagation();
-      const description = describe(event.target);
-      emit({ type: "pick", target: description });
-      openMenu(event.target, description);
+      proposePick(event.target);
       return;
     }
     if (mode !== "record") return;
@@ -692,7 +519,7 @@ const SOURCE = String.raw`
   };
 
   const onChange = (event) => {
-    if (insideChrome(event)) return;
+    if (insideChrome(event) || !event.isTrusted) return;
     if (controllerFill) return;
     noteGap();
     if (mode !== "record") return;
@@ -721,6 +548,8 @@ const SOURCE = String.raw`
     // A framework echoing a value back into a control is not a user edit, and must
     // not clear the paused-edit marker.
     if (!event.isTrusted) return;
+    if (mode === "record" && !edited.has(element)) requestControl("editing");
+    edited.add(element);
     if (mode === "paused") {
       suppressedEdits.add(editKey(element));
       noteGap();
@@ -734,6 +563,7 @@ const SOURCE = String.raw`
     if (mode !== "record") return;
     // REC-02: a commit flushes a pending edit. Leaving a control the analyst only
     // looked at is not an edit, so it records nothing.
+    if (!element || !edited.has(element)) return;
     if (focusValues.has(element) && focusValues.get(element) === element.value) return;
     // Typed during the gap: the gap is already flagged and the value is never
     // recorded. The marker stays until the analyst edits the control again, because
@@ -745,9 +575,11 @@ const SOURCE = String.raw`
     if (isSensitive(element)) {
       // The value never leaves the page for a credential control.
       emit({ type: "input-commit", target: describe(element), sensitive: true });
-      return;
+    } else {
+      emit({ type: "input-commit", target: describe(element), value: element.value });
     }
-    emit({ type: "input-commit", target: describe(element), value: element.value });
+    focusValues.set(element, element.value);
+    edited.delete(element);
   };
 
   const onFocusOut = (event) => {
@@ -764,47 +596,44 @@ const SOURCE = String.raw`
     }
   };
 
+  const shortcut = (event, letter) =>
+    event.isTrusted && event.altKey && event.shiftKey && event.code === "Key" + letter;
+
   // REC-01: a discoverable shortcut focuses the strip; Escape returns to the page.
   const onChromeKeyDown = (event) => {
-    if (event.altKey && event.shiftKey && (event.key === "A" || event.key === "a")) {
+    if (shortcut(event, "A")) {
       event.preventDefault();
-      focusChrome();
-      return true;
-    }
-    // REC-02: the keyboard alternative to Ctrl+click, for platforms that reserve
-    // the gesture. It picks whatever the analyst has focused.
-    if (event.altKey && event.shiftKey && (event.key === "P" || event.key === "p")) {
+      requestControl("focus-strip");
+    } else if (capturing && shortcut(event, "P")) {
       event.preventDefault();
       const element = insideChrome(event) ? lastApplicationFocus : event.target;
-      const description = describe(element);
-      if (description) {
-        emit({ type: "pick", target: description });
-        openMenu(element, description);
-      }
-      return true;
-    }
-    if (event.key === "Escape" && menuHost !== null) {
+      if (element && element !== document.body) proposePick(element);
+      else requestControl("pick-element");
+    } else if (event.isTrusted && event.key === "Escape" && pickedElement !== null) {
       event.preventDefault();
-      dismissMenu();
-      return true;
+      event.stopImmediatePropagation();
+      requestControl("escape");
     }
-    if (event.key === "Escape" && insideChrome(event)) {
-      event.preventDefault();
-      if (lastApplicationFocus && lastApplicationFocus.isConnected) lastApplicationFocus.focus();
-      else if (document.body) document.body.focus();
-      return true;
-    }
-    return false;
+  };
+
+  const onPickKeyDown = (event) => {
+    if (event.key === "Escape") requestControl("pick-cancelled");
+    else if (event.key === "Enter" && candidate) proposePick(candidate);
+    else if (event.key === "ArrowDown" || event.key === "ArrowRight") moveCandidate(1);
+    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") moveCandidate(-1);
+    else if (event.key === "Tab") moveCandidate(event.shiftKey ? -1 : 1);
+    else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   };
 
   const onKeyDown = (event) => {
-    if (onChromeKeyDown(event)) return;
-    if (insideChrome(event)) return;
-    noteGap();
-    if (mode === "inspect" && event.key === "Escape") {
-      clearHighlight();
+    if (insideChrome(event) || !event.isTrusted) return;
+    if (mode === "inspect") {
+      onPickKeyDown(event);
       return;
     }
+    noteGap();
     if (mode !== "record") return;
     // Only deliberate commit keys are reported; printable keystrokes never are.
     if (event.key !== "Enter" && event.key !== "Tab" && event.key !== "Escape") return;
@@ -815,19 +644,24 @@ const SOURCE = String.raw`
     }
   };
 
+  const onPickPress = (event) => {
+    if (insideChrome(event) || !event.isTrusted) return;
+    if (mode !== "inspect" && !(mode === "record" && modifierHeld(event))) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
   // REC-02: some platforms reserve the modified click for their own menu — macOS
   // turns Ctrl+click into a context menu and never fires a click at all. Picking
   // therefore also listens here, so the documented gesture works everywhere. An
   // unmodified right-click stays the application's own.
   const onContextMenu = (event) => {
-    if (insideChrome(event)) return;
+    if (insideChrome(event) || !event.isTrusted) return;
     if (mode !== "record" && mode !== "inspect") return;
     if (mode === "record" && !modifierHeld(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const description = describe(event.target);
-    emit({ type: "pick", target: description });
-    openMenu(event.target, description);
+    proposePick(event.target);
   };
 
   // Pasted content is never read, in any mode.
@@ -838,74 +672,84 @@ const SOURCE = String.raw`
     if (element && isSensitive(element)) event.stopPropagation();
   };
 
-  document.addEventListener("pointermove", onPointerMove, true);
-  document.addEventListener("click", onClick, true);
-  document.addEventListener("input", onInput, true);
-  document.addEventListener("change", onChange, true);
-  document.addEventListener("focusout", onFocusOut, true);
-  document.addEventListener("focusin", onFocusIn, true);
-  document.addEventListener("keydown", onKeyDown, true);
-  document.addEventListener("contextmenu", onContextMenu, true);
-  document.addEventListener("paste", onPaste, true);
+  const CAPTURE_LISTENERS = [
+    ["pointermove", onPointerMove],
+    ["pointerdown", onPickPress],
+    ["mousedown", onPickPress],
+    ["mouseup", onPickPress],
+    ["click", onClick],
+    ["input", onInput],
+    ["change", onChange],
+    ["focusout", onFocusOut],
+    ["keydown", onKeyDown],
+    ["contextmenu", onContextMenu],
+    ["paste", onPaste],
+  ];
 
+  const setCapturing = (active) => {
+    if (active === capturing) return;
+    capturing = active;
+    for (const entry of CAPTURE_LISTENERS) {
+      if (active) document.addEventListener(entry[0], entry[1], true);
+      else document.removeEventListener(entry[0], entry[1], true);
+    }
+  };
+
+  document.addEventListener("focusin", onFocusIn, true);
+  document.addEventListener("keydown", onChromeKeyDown, true);
+  document.addEventListener("scroll", followPick, true);
+  window.addEventListener("resize", followPick);
   window.addEventListener("pagehide", clearHighlight);
 
   // ---------------------------------------------------------------- control API
   window.__atomySetMode = (next) => {
     mode = next === "record" || next === "inspect" || next === "paused" ? next : "idle";
-    if (mode !== "inspect") clearHighlight();
-    renderChrome();
+    if (mode !== "idle") setCapturing(true);
+    if (mode !== "inspect") candidate = null;
+    clearHighlight();
+    if (mode === "inspect") moveCandidate(0);
     return mode;
   };
 
-  // REC-01: the strip is mounted on an approved page and taken down with the
-  // session. Capture hides it so no Atomy pixel can reach a piece of evidence.
-  window.__atomyMountChrome = (visible) => {
-    if (visible === false) {
-      unmountChrome();
-      return false;
-    }
-    mountChrome();
+  window.__atomyMountChrome = mountChrome;
+  window.__atomyPlace = placeSurface;
+  window.__atomyDragStrip = dragStrip;
+  window.__atomyReleasePick = releasePick;
+
+  window.__atomyFocusSurface = (name) => {
+    const entry = surfaces[name];
+    if (!entry || !entry.visible) return false;
+    entry.frame.focus({ preventScroll: true });
     return true;
   };
 
   window.__atomyChromeVisible = (visible) => {
-    if (!chromeHost) return false;
-    chromeHost.style.display = visible === false ? "none" : "";
-    return visible !== false;
-  };
-
-  // SHOT-01: capture feedback appears in place and never steals focus.
-  window.__atomyCaptureFeedback = (caption) => {
-    if (!chromeRoot) return false;
-    const strip = chromeRoot.querySelector(".strip");
-    if (!strip) return false;
-    let status = chromeRoot.querySelector("[data-atomy-status]");
-    if (!status) {
-      status = document.createElement("span");
-      status.setAttribute("data-atomy-status", "");
-      status.setAttribute("role", "status");
-      status.setAttribute("aria-live", "polite");
-      strip.appendChild(status);
+    hiddenForCapture = visible === false;
+    for (const name of Object.keys(surfaces)) layout(surfaces[name]);
+    if (hiddenForCapture) {
+      if (highlight) highlight.style.display = "none";
+      hideHint();
+    } else {
+      clearHighlight();
     }
-    status.textContent = "Captured " + String(caption || "the current view");
-    return true;
+    return !hiddenForCapture;
   };
 
-  window.__atomyCaptureStatus = () => {
-    if (!chromeRoot) return null;
-    const status = chromeRoot.querySelector("[data-atomy-status]");
-    return status ? status.textContent : null;
+  window.__atomyChromeState = () => {
+    const strip = surfaces.strip;
+    const box = strip ? strip.host.getBoundingClientRect() : null;
+    return {
+      mounted: !!(strip && strip.host.isConnected),
+      visible: !!(strip && strip.visible && !hiddenForCapture),
+      hosts: document.querySelectorAll("[data-atomy-ui]").length,
+      dock: strip ? strip.dock : null,
+      mode: mode,
+      capturing: capturing,
+      reachable: !!(strip && strip.host.shadowRoot),
+      box: box && { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
+      picked: pickedElement !== null,
+    };
   };
-
-  window.__atomyChromeState = () => ({
-    mounted: !!(chromeHost && chromeHost.isConnected),
-    hosts: document.querySelectorAll("[data-atomy-ui]").length,
-    dock: dock,
-    expanded: expanded,
-    mode: mode,
-    reachable: !!(chromeHost && chromeHost.shadowRoot),
-  });
 
   // REC-02: the picking modifier is configurable.
   window.__atomySetPickModifier = (next) => {
@@ -914,102 +758,19 @@ const SOURCE = String.raw`
     return pickModifier;
   };
 
-  window.__atomyMenuState = () => {
-    if (menuRoot === null) return null;
-    const menu = menuRoot.querySelector(".menu");
-    const box = menu ? menu.getBoundingClientRect() : null;
-    return {
-      open: true,
-      head: (menuRoot.querySelector(".head") || {}).textContent || "",
-      target: picked,
-      left: box ? box.left : 0,
-      top: box ? box.top : 0,
-      right: box ? box.right : 0,
-      bottom: box ? box.bottom : 0,
-    };
-  };
-
-  window.__atomyConfirmCheck = () => {
-    if (menuRoot === null) return false;
-    const buttons = menuRoot.querySelectorAll("button");
-    for (const button of buttons) {
-      if (button.textContent === "Add check") {
-        button.click();
-        return true;
-      }
-    }
-    return false;
-  };
-
-  window.__atomyCheckEditor = () => {
-    if (menuRoot === null) return null;
-    const selects = menuRoot.querySelectorAll("select");
-    const property = selects[0];
-    const operator = selects[1];
-    const expected = menuRoot.querySelector('[aria-label="Expected options"]:not([style*="none"])')
-      || menuRoot.querySelector('[aria-label="Expected value"]');
-    const labels = (node) => [].slice.call(node ? node.options : []).map((option) => option.value);
-    return {
-      properties: labels(property),
-      operators: labels(operator),
-      expected: expected ? expected.value : "",
-      requireOrder: !!(menuRoot.querySelector('[aria-label="Require matching order"]') || {}).checked,
-    };
-  };
-
-  window.__atomySelectProperty = (name) => {
-    if (menuRoot === null) return false;
-    const property = menuRoot.querySelector("select");
-    if (!property) return false;
-    property.value = name;
-    property.dispatchEvent(new Event("change"));
-    return property.value === name;
-  };
-
-  window.__atomyMenuAction = (label) => {
-    if (menuRoot === null) return false;
-    const buttons = menuRoot.querySelectorAll("button");
-    for (const button of buttons) {
-      if (button.textContent === label) {
-        button.click();
-        return true;
-      }
-    }
-    return false;
-  };
-
-  window.__atomyCancelMenu = () => {
-    if (menuRoot === null) return false;
-    const buttons = menuRoot.querySelectorAll("button");
-    for (const button of buttons) {
-      if (button.textContent === "Cancel") {
-        button.click();
-        return true;
-      }
-    }
-    return false;
-  };
-
   window.__atomyTeardown = () => {
-    document.removeEventListener("pointermove", onPointerMove, true);
-    document.removeEventListener("click", onClick, true);
-    document.removeEventListener("input", onInput, true);
-    document.removeEventListener("change", onChange, true);
-    document.removeEventListener("focusout", onFocusOut, true);
-    document.removeEventListener("focusin", onFocusIn, true);
-    document.removeEventListener("keydown", onKeyDown, true);
-    document.removeEventListener("contextmenu", onContextMenu, true);
-    document.removeEventListener("paste", onPaste, true);
+    setCapturing(false);
+    pickedElement = null;
+    candidate = null;
     clearHighlight();
-    if (highlight && highlight.isConnected) highlight.remove();
+    if (highlight) highlight.remove();
     highlight = null;
-    unmountChrome();
-    closeMenu();
-    if (hint && hint.isConnected) hint.remove();
+    if (hint) hint.remove();
     hint = null;
     mode = "idle";
-    delete window[MARKER];
   };
+
+  window.__atomyFlush = () => commitEdit(document.activeElement);
 
   window.__atomyControllerFill = (active) => {
     controllerFill = active === true;

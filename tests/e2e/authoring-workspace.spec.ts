@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import { VITE_URL } from "../support/practice.js";
 
 async function openTarget(page: Page): Promise<void> {
@@ -148,7 +148,8 @@ test.describe("recording workspace (ST-4.2)", () => {
     await page.getByRole("button", { name: "Resume" }).click();
     await expect(page.getByText("Recording", { exact: true })).toBeVisible();
 
-    await page.getByRole("button", { name: "Finish" }).click();
+    await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
+    await stopRecording(editor, page, "Show the recovery options.");
     await expect(page.getByText("Recording finished")).toBeVisible();
     await expect(page.getByRole("button", { name: "Pause" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Finish" })).toBeDisabled();

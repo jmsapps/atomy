@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseCommand, parseStripCommand, STRIP_COMMANDS } from "./protocol.js";
+import { parseCommand } from "./protocol.js";
+import { parseRecorderControl } from "./recorder-view.js";
 import { parseRecorderEvent } from "./recorder.js";
 
 describe("command parsing", () => {
@@ -41,42 +42,39 @@ describe("command parsing", () => {
   });
 });
 
-describe("the in-page recorder strip's command path (ST-2.1)", () => {
-  it("accepts each declared strip command by name alone", () => {
-    for (const type of STRIP_COMMANDS) {
-      expect(parseStripCommand({ type })).toEqual({ type });
-    }
+describe("the recorder controls' own channel (ST-23.1)", () => {
+  const control = (value: unknown) => parseRecorderControl(JSON.stringify(value));
+
+  it("accepts a plain control by name and drops anything smuggled with it", () => {
+    expect(control({ type: "save-step" })).toEqual({ type: "save-step" });
+    expect(control({ type: "record", credential: "qa.password" })).toEqual({ type: "record" });
+  });
+
+  it("carries a field edit with the token and order it was made under", () => {
+    const edit = { type: "change", token: "t", seq: 3, field: "expected", value: "Dashboard" };
+    expect(control(edit)).toEqual(edit);
+    expect(control({ ...edit, seq: undefined })).toBeNull();
+    expect(control({ ...edit, value: { nested: true } })).toBeNull();
   });
 
   it.each([
-    ["set-credentials"],
-    ["fill-fields"],
-    ["save-case"],
-    ["export-report"],
-    ["open-target"],
-    ["evaluate"],
-  ])("refuses %s, which is not the strip's to ask for", (type) => {
-    expect(parseStripCommand({ type })).toBeNull();
+    [{ type: "set-credentials" }],
+    [{ type: "save-case" }],
+    [{ type: "open-target", url: "https://elsewhere.test" }],
+    [{ type: "evaluate", expression: "1" }],
+    [{ type: "dock", edge: "middle" }],
+    [{ type: "drag", dx: "far", dy: 0 }],
+    [{ type: "act", action: "confirm" }],
+    [{ type: 7 }],
+    [null],
+    ["record"],
+    [42],
+  ])("refuses %j", (value) => {
+    expect(control(value)).toBeNull();
   });
 
-  it("refuses a strip command carrying any payload of its own", () => {
-    expect(parseStripCommand({ type: "save-step", value: "secret" })).toBeNull();
-    expect(parseStripCommand({ type: "start-recording", credential: "qa.password" })).toBeNull();
-    expect(parseStripCommand({ type: "take-screenshot", checkpoint: { id: "x" } })).toBeNull();
-  });
-
-  it.each([[null], [undefined], ["start-recording"], [42], [{}], [{ type: 7 }]])(
-    "refuses %s as a strip command",
-    (raw) => {
-      expect(parseStripCommand(raw)).toBeNull();
-    },
-  );
-
-  it("keeps privileged commands off the strip contract entirely", () => {
-    const privileged = ["set-credentials", "save-case", "fill-fields", "commit-import", "run-case"];
-    for (const type of privileged) {
-      expect(STRIP_COMMANDS as readonly string[]).not.toContain(type);
-    }
+  it("refuses anything that is not JSON", () => {
+    expect(parseRecorderControl("record")).toBeNull();
   });
 });
 

@@ -33,7 +33,10 @@ import {
   instructionFor,
   selectedRows,
   previewCollection,
+  draftErrors,
+  draftFromRecording,
   draftToDefinition,
+  stageBlock,
   type CaseDraft,
   freezeCollection,
   preflight,
@@ -49,13 +52,13 @@ import {
   opensRelativePage,
   newCredentialId,
   resolveInstructions,
-  slugify,
   startingOrigin,
   validateBinding,
   swapOccurrence,
   upgradeOccurrences,
   type CredentialReference,
   type MissingBinding,
+  type NewStep,
   type RecordingKind,
   type RunPlan,
   type CollectionSelection,
@@ -71,7 +74,8 @@ import { TargetController } from "./target-controller.js";
 import { BrowserService } from "./browser-service.js";
 import { NoProtectedStore, newSecretHandle, type ProtectedStore } from "./secret-store.js";
 import { startPageHtml } from "./start-page.js";
-import type { RecorderSession } from "./recorder-session.js";
+import type { PublishedRecording, RecorderDesk, RecordingPublication } from "./recorder-desk.js";
+import type { RecorderSession, RecordingCheckpoint } from "./recorder-session.js";
 import type { ScreenshotCheckpoint } from "@atomy/core";
 import {
   StaleWriteError,
@@ -87,6 +91,7 @@ import {
   executeAssertion,
   settle,
   type ExecutionContext,
+  locatorFor,
 } from "./step-execution.js";
 import {
   freezePlan,
@@ -216,6 +221,7 @@ export interface EditorServerOptions {
   readonly port?: number;
   /** Prefills the target field from the --url launch argument (GUI-01). */
   readonly prefillUrl?: string;
+  readonly openManager?: (url: string) => void;
 }
 
 export interface EditorAddress {
@@ -252,6 +258,17 @@ async function readImportPackage(request: IncomingMessage) {
   const staged = await stageMigration(await readUpload(request, 50_200_000));
   if (!staged.summary.ok) throw new MigrationRefused(staged.summary.problems);
   return { graph: confirmMigration(staged), migration: describeMigration(staged.summary) };
+}
+
+async function insertionProblem(page: Page, step: NewStep, cause: unknown): Promise<string> {
+  const message = cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+  if (step.target === undefined || !/Timeout \d+ms exceeded/.test(message)) return message;
+  const found = await locatorFor(page, step.target, step.scope).count().catch(() => 0);
+  const name = step.target.name ?? step.target.label ?? "the element";
+  const path = new URL(page.url()).pathname;
+  if (found === 0) return `Couldn’t find ${name} on ${path}.`;
+  if (found > 1) return `Found ${found} elements named ${name} on ${path}.`;
+  return `${name} on ${path} could not be used.`;
 }
 
 export class EditorServer {
@@ -313,6 +330,7 @@ export class EditorServer {
     wss.on("connection", (socket) => this.#connect(socket));
 
     this.#options.controller.editorOrigin = this.#editorOrigin();
+    this.#connectDesk();
     this.#options.recorder?.onChange(() => this.#publishRecorder());
 
     this.#unsubscribe = this.#options.controller.onChange((snapshot) => {
@@ -684,9 +702,7 @@ export class EditorServer {
           return ok();
 
         case "open-start-page": {
-          const project = this.#projectStartUrl();
-          const page = `${this.#editorOrigin()}/start${project === null ? "" : `?project=${encodeURIComponent(project)}`}`;
-          await this.#options.controller.openStartPage(page);
+          await this.#openStartPage();
           return ok();
         }
 
@@ -807,50 +823,7 @@ export class EditorServer {
         }
 
         case "save-step":
-          await recorder?.requestSaveStep(controller.page);
-          return ok();
-
-        case "cancel-save-step":
-          await recorder?.cancelSaveStep(controller.page);
-          return ok();
-
-        case "confirm-save-step": {
-          if (recorder === undefined) throw new Error("Recording is not available.");
-          // PROJ-05: a block name is unique inside its project, counting the ones
-          // this recording has already staged but not yet published.
-          const staging = command.body.block;
-          const unique =
-            staging === undefined ? "" : this.#uniqueBlockName(staging.name, recorder);
-          const block =
-            staging === undefined
-              ? undefined
-              : {
-                  uuid: randomUUID(),
-                  id: slugify(unique),
-                  name: unique,
-                  start: staging.start,
-                };
-          const saved = await recorder.confirmSaveStep(controller.page, {
-            text: command.body.text,
-            ...(command.body.expectedResult === undefined
-              ? {}
-              : { expectedResult: command.body.expectedResult }),
-            ...(command.body.captions === undefined ? {} : { captions: command.body.captions }),
-            ...(command.body.confirmedValues === undefined
-              ? {}
-              : { confirmedValues: command.body.confirmedValues }),
-            ...(block === undefined ? {} : { block }),
-          });
-          if (saved === null) throw new Error("No step is waiting to be saved.");
-          // REC-05: checkpoint what is now confirmed. A failure is reported and the
-          // live recording is kept, so the analyst can retry rather than lose it.
-          this.#checkpointRecording(recorder);
-          return ok();
-        }
-
-        case "discard-pending":
-          // REC-03: discarding just these operations keeps every confirmed step.
-          recorder?.discardPending();
+          await this.#deskOrThrow().saveStep();
           return ok();
 
         case "publish-recording": {
@@ -916,6 +889,11 @@ export class EditorServer {
         case "recover-recording": {
           const stored = this.#store().readRecording(command.body.sessionId);
           if (stored === null) throw new Error("That recording is no longer stored.");
+          if (stored.caseUuid === null) {
+            if (controller.page === null) await this.#openStartPage();
+            await this.#deskOrThrow().recover(stored.sessionId);
+            return ok();
+          }
           // REC-05: recovery opens the review. Nothing is executed and no target opens.
           this.#send(socket, {
             type: "recording-recovered",
@@ -975,7 +953,8 @@ export class EditorServer {
         }
 
         case "close-target":
-          await recorder?.finish(controller.page);
+          await controller.desk?.leave();
+          this.#publishRecordings();
           await controller.closeTarget();
           return ok();
 
@@ -1004,29 +983,23 @@ export class EditorServer {
           return ok();
 
         case "start-recording":
-          await recorder?.start(page());
+          await this.#deskOrThrow().start(command.body.purpose);
           return ok();
 
         case "pause-recording":
-          await recorder?.pause(page(), "Paused by the analyst.");
+          await this.#deskOrThrow().pause();
           return ok();
 
         case "resume-recording":
-          await recorder?.resume(page());
+          await this.#deskOrThrow().resume();
           return ok();
 
         case "finish-recording":
-          await recorder?.finish(page());
+          await this.#deskOrThrow().stop();
           return ok();
 
         case "cancel-recording":
-          // REC-05: the recording is over — its operations are either in the draft
-          // or deliberately dropped — so its temporary state goes with it.
-          if (recorder !== undefined && this.#options.store !== undefined) {
-            this.#store().discardRecording(recorder.sessionId);
-            this.#publishRecordings();
-          }
-          await recorder?.cancel(controller.page);
+          await controller.desk?.cancel();
           return ok();
 
         case "inspect":
@@ -1879,12 +1852,12 @@ export class EditorServer {
 
     try {
       for (const [index, entry] of runnable.entries()) {
+        if (recorder.insertionCancelled) return;
         try {
           if (entry.step.kind === "assert") await executeAssertion(execution, entry.step);
           else await executeAction(execution, entry.step);
         } catch (cause) {
-          const reason =
-            cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+          const reason = await insertionProblem(page, entry.step, cause);
           // MVP-26: the failure names the block, the action and the page it is on.
           // Nothing partial is recorded and no retry is attempted.
           decided = true;
@@ -1994,6 +1967,7 @@ export class EditorServer {
     // position with nothing before it still owns the opening navigation.
     await recorder.start(page, { seedStart: setup.setup.length === 0 });
     // MVP-14: both sides of the edit, so an interruption can be recovered exactly.
+    this.#options.controller.desk?.adoptDraft();
     recorder.setEdit({
       caseUuid: body.caseUuid,
       boundary: body.boundary,
@@ -2012,6 +1986,7 @@ export class EditorServer {
     let decided = false;
     try {
       for (const [index, planned] of setup.setup.entries()) {
+        if (recorder.insertionCancelled) return;
         try {
           if (planned.step.kind === "assert") await executeAssertion(execution, planned.step);
           else await executeAction(execution, planned.step);
@@ -2051,6 +2026,138 @@ export class EditorServer {
     const plan = freezePlan(definition, { baseUrl, resolveBlock: this.#store().blockResolver() });
     const { values } = await this.#bindCredentials(plan.requiredCredentials);
     return [...values.keys()];
+  }
+
+  #deskOrThrow(): RecorderDesk {
+    const desk = this.#options.controller.desk;
+    if (desk === null) throw new Error("Recording is not available.");
+    return desk;
+  }
+
+  async #openStartPage(): Promise<void> {
+    const project = this.#projectStartUrl();
+    const page = `${this.#editorOrigin()}/start${project === null ? "" : `?project=${encodeURIComponent(project)}`}`;
+    await this.#options.controller.openStartPage(page);
+  }
+
+  #connectDesk(): void {
+    const { controller, recorder, store, openManager } = this.#options;
+    if (controller.desk === null || recorder === undefined || store === undefined) return;
+    controller.desk.services = {
+      blocks: () =>
+        store.listCases(this.#workspaceId(), { kind: "block" }).flatMap((row) => {
+          const block = store.readActiveBlock(row.uuid);
+          return block === null
+            ? []
+            : [
+                {
+                  uuid: row.uuid,
+                  name: row.name,
+                  steps: Math.max(1, (block.instructions ?? []).length),
+                  inputs: block.inputs,
+                },
+              ];
+        }),
+      blockNames: () => store.listCases(this.#workspaceId(), { kind: "block" }).map((row) => row.name),
+      caseIds: () => store.takenIds(this.#workspaceId()),
+      groups: () => this.#project().listGroups().map(({ id, name }) => ({ id, name })),
+      savedValues: (site) =>
+        this.#project()
+          .listCredentials()
+          .filter((entry) => entry.site === site)
+          .map((entry) => ({ value: entry.referenceId, label: `${entry.localName} · ${entry.field}` })),
+      insertBlock: (uuid, bindings) => this.#insertBlock(uuid, bindings),
+      checkpoint: () => this.#checkpointRecording(recorder),
+      recordings: () =>
+        store
+          .listRecordings(this.#workspaceId())
+          .filter((row) => row.caseUuid === null)
+          .map((row) => {
+            const { boundaries, kind } = JSON.parse(row.payload) as RecordingCheckpoint;
+            return {
+              sessionId: row.sessionId,
+              label: boundaries[0]?.text ?? "Unfinished recording",
+              detail: `${kind === "block" ? "Block" : "Case"} · ${boundaries.length} step${boundaries.length === 1 ? "" : "s"}`,
+            };
+          }),
+      readRecording: (id) => {
+        const row = store.readRecording(id);
+        return row === null ? null : (JSON.parse(row.payload) as RecordingCheckpoint);
+      },
+      discardRecording: (id) => {
+        store.discardRecording(id);
+        this.#publishRecordings();
+      },
+      publish: (publication) => this.#publishFromBrowser(recorder, publication),
+      ...(openManager === undefined
+        ? {}
+        : {
+            viewCase: (uuid: string) => {
+              if (this.#showInOpenManager(uuid)) return "shown" as const;
+              openManager(`${this.#address?.url ?? ""}&case=${encodeURIComponent(uuid)}`);
+              return "opened" as const;
+            },
+          }),
+    };
+  }
+
+  #publishFromBrowser(recorder: RecorderSession, publication: RecordingPublication): PublishedRecording {
+    const store = this.#store();
+    const recorded = draftFromRecording(recorder.steps(), recorder.boundaries, publication.name);
+    const issue = [...draftErrors(recorded.draft).values()][0]?.[0];
+    if (issue !== undefined) throw new Error(issue.message);
+    const definition = draftToDefinition(recorded.draft, {
+      uuid: recorded.draft.uuid,
+      id: publication.tcid,
+      revisionId: newUuid(),
+    }) as CaseDefinition;
+
+    const published =
+      publication.kind === "block"
+        ? this.#publishStandaloneBlock(recorder, publication, definition)
+        : store.publishRecording(this.#workspaceId(), {
+            tcid: publication.tcid,
+            name: publication.name,
+            groupId: publication.groupId,
+            ...(publication.newGroupName === "" ? {} : { newGroupName: publication.newGroupName }),
+            blocks: recorded.blocks,
+            definition,
+            sessionId: recorder.recordingId,
+          });
+    this.#publishLibrary({});
+    for (const socket of this.#sockets) this.#publishBlocks(socket, {});
+    this.#publishRecordings();
+    const uuid = "caseUuid" in published ? published.caseUuid : published.blockUuid;
+    return {
+      uuid,
+      number: store.history(uuid).find((revision) => revision.revisionId === published.revisionId)?.number ?? 1,
+      blocks: publication.kind === "block" ? [] : recorded.blocks.map((block) => block.name),
+    };
+  }
+
+  #publishStandaloneBlock(
+    recorder: RecorderSession,
+    publication: RecordingPublication,
+    definition: CaseDefinition,
+  ): { blockUuid: string; revisionId: string } {
+    const section = definition.sections[0]!;
+    const { block } = stageBlock(
+      section.steps,
+      section.steps.map((step) => step.id),
+      { uuid: definition.uuid, id: publication.tcid, name: publication.name, revisionId: definition.revisionId },
+      { start: publication.start },
+    );
+    const kept = new Set(block.steps.map((step) => step.id));
+    const instructions = resolveInstructions(section)
+      .map((instruction) => ({
+        ...instruction,
+        operationIds: instruction.operationIds.filter((id) => kept.has(id)),
+      }))
+      .filter((instruction) => instruction.operationIds.length > 0);
+    return this.#store().publishBlockRecording(this.#workspaceId(), {
+      block: { ...block, instructions },
+      sessionId: recorder.recordingId,
+    });
   }
 
   #recorderOrThrow(): RecorderSession {
@@ -2181,31 +2288,6 @@ export class EditorServer {
     };
   }
 
-  /**
-   * PROJ-05: resolve a block name collision in place, against both the project's
-   * published blocks and the ones this recording has already staged.
-   */
-  #uniqueBlockName(name: string, recorder: RecorderSession): string {
-    const trimmed = name.trim();
-    if (trimmed === "") throw new Error("A block needs a name.");
-    const taken = new Set<string>();
-    if (this.#options.store !== undefined) {
-      for (const row of this.#store().listCases(this.#workspaceId(), { kind: "block" })) {
-        taken.add(row.name);
-      }
-    }
-    for (const boundary of recorder.boundaries) {
-      if (boundary.block !== undefined) taken.add(boundary.block.name);
-    }
-    if (!taken.has(trimmed)) return trimmed;
-
-    for (let suffix = 2; suffix < 100; suffix += 1) {
-      const candidate = `${trimmed} ${suffix}`;
-      if (!taken.has(candidate)) return candidate;
-    }
-    throw new Error(`Too many blocks are already called ${trimmed}.`);
-  }
-
   /** REC-05: write the confirmed recording, and say so plainly if it cannot be written. */
   #checkpointRecording(recorder: RecorderSession): void {
     if (this.#options.store === undefined) return;
@@ -2224,6 +2306,7 @@ export class EditorServer {
         type: "checkpoint-failed",
         reason: cause instanceof Error ? cause.message : String(cause),
       });
+      throw cause;
     }
   }
 
@@ -2554,7 +2637,6 @@ export class EditorServer {
       sessionId: recorder.sessionId,
       kind: recorder.kind,
       kindLocked: recorder.kindLocked,
-      review: recorder.review,
       pending: recorder.pendingOperations,
       // CRED-01: the manager hosts the prompt; the page only said where.
       pendingCredential:
@@ -2575,6 +2657,7 @@ export class EditorServer {
         ...(boundary.block === undefined ? {} : { block: boundary.block }),
       })),
       steps: snapshot.steps.map((entry) => ({
+        recorded: entry.step,
         kind: entry.step.kind,
         // NAV-01: the seeded start carries no captured operation behind it.
         ...(entry.sequences.length === 0 ? { provisional: true } : {}),
@@ -2607,12 +2690,19 @@ export class EditorServer {
       preparing: snapshot.preparing,
       credentialsSet: recorder.hasCredentials,
       insertion: recorder.insertion,
-      insertRequests: recorder.insertRequests,
     });
   }
 
   #send(socket: WebSocket, event: ServerEvent): void {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(event));
+  }
+
+  #showInOpenManager(caseUuid: string): boolean {
+    const manager = [...this.#sockets].filter((socket) => socket.readyState === socket.OPEN).at(-1);
+    const saved = this.#store().listCases(this.#workspaceId(), {}).find((row) => row.uuid === caseUuid);
+    if (manager === undefined || saved === undefined) return false;
+    this.#send(manager, { type: "show-case", caseUuid, name: saved.name });
+    return true;
   }
 
   #broadcast(event: ServerEvent): void {

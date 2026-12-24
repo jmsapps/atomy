@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL, signIn } from "../support/practice.js";
-import "../support/chrome-types.js";
 
 let editor: RunningEditor;
 
@@ -9,238 +8,210 @@ test.afterEach(async () => {
   await editor?.stop();
 });
 
-async function recordOnLogin(page: Page): Promise<Page> {
+async function recordOnLogin(): Promise<Page> {
   editor = await startEditor();
-  await page.goto(editor.url);
-  await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Record", exact: true }).click();
-  await expect.poll(() => editor.recorder.mode).toBe("recording");
+  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await editor.panel.press("Record");
+  expect(editor.recorder.mode).toBe("recording");
   return editor.controller.page!;
 }
 
-/** REC-02: a completed edit, typed the way an analyst types it. */
 async function type(target: Page, label: string, value: string): Promise<void> {
   const control = target.getByLabel(label, { exact: true });
   await control.click();
   await control.fill(value);
 }
 
-async function openSaveStep(page: Page): Promise<void> {
-  await page.locator("#save-step").click();
-  await expect(page.getByRole("dialog", { name: "Save Step" })).toBeVisible();
-}
+const steps = () => editor.recorder.steps().map((entry) => entry.step);
 
-function confirmButton(page: Page) {
-  return page.getByRole("dialog", { name: "Save Step" }).locator("#confirm-save-step");
-}
-
-test.describe("reviewing a step before it is saved (ST-7.1, REC-03)", () => {
-  test("shows the operations, pauses capture, and keeps everything on Cancel", async ({ page }) => {
-    const target = await recordOnLogin(page);
-
+test.describe("reviewing a step before it is saved (ST-23.3, REC-03)", () => {
+  test("suggests wording for every action, pauses capture, and keeps everything on Cancel", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
     await type(target, "Email", PRACTICE_ACCOUNT.email);
     await target.getByRole("button", { name: "Sign in" }).click();
     await expect.poll(() => editor.recorder.pendingOperations).toBeGreaterThan(1);
 
-    await openSaveStep(page);
-
-    // REC-03: capture pauses while the step is under review.
+    await panel.press("Save Step");
+    await panel.waitForTitle("Review test data");
     expect(editor.recorder.mode).toBe("paused");
-    await expect(page.locator("#save-step-summary")).toContainText("action");
-    await page.getByRole("button", { name: "Show operations" }).click();
-    const operations = page.locator("#save-step-operations li");
-    await expect(operations.first()).toContainText("Email");
-    const shown = await operations.count();
-    expect(shown).toBeGreaterThan(1);
+    await panel.click("Save as test data");
 
-    // A step needs a readable instruction before it can be confirmed.
-    await expect(confirmButton(page)).toBeDisabled();
+    await panel.waitForTitle("Save Step 1");
+    expect(await panel.value("Action 1 instruction")).toBe("Open the login page.");
+    expect(await panel.value("Action 2 instruction")).toBe("Fill the Email field.");
+    expect(await panel.value("Action 3 instruction")).toBe("Select Sign in.");
+    const pending = editor.recorder.pendingOperations;
 
-    await page.locator("#cancel-save-step").click();
-    await expect(page.getByRole("dialog", { name: "Save Step" })).toHaveCount(0);
-
-    // REC-03: Cancel retains every operation and carries on recording.
+    await panel.click("Cancel");
     expect(editor.recorder.mode).toBe("recording");
     expect(editor.recorder.boundaries).toEqual([]);
+    expect(editor.recorder.pendingOperations).toBe(pending);
+    expect(editor.controller.desk!.panelOpen).toBe(false);
 
-    // Reopening shows exactly the same operations.
-    await openSaveStep(page);
-    await page.getByRole("button", { name: "Show operations" }).click();
-    await expect(page.locator("#save-step-operations li")).toHaveCount(shown);
-
-    await page.locator("#step-instruction").fill("Sign in with an administrator account.");
-    await page.locator("#step-expected").fill("The heading reads “Dashboard”.");
-    await confirmButton(page).click();
-
-    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
+    await saveStep(editor, {
+      instruction: "Sign in with an administrator account.",
+      expected: "The heading reads “Dashboard”.",
+    });
+    expect(editor.recorder.boundaries).toHaveLength(1);
     expect(editor.recorder.boundaries[0]).toMatchObject({
       text: "Sign in with an administrator account.",
       expectedResult: "The heading reads “Dashboard”.",
     });
-    // Recording continues on the same page, with nothing left pending.
     expect(editor.recorder.mode).toBe("recording");
     expect(editor.recorder.pendingOperations).toBe(0);
-    expect(target.url()).toContain(VITE_URL);
-
-    await editor.recorder.cancel(target);
   });
 
-  test("keeps a confirmed value and strips an unconfirmed one", async ({ page }) => {
-    const target = await recordOnLogin(page);
+  test("a data decision made before Cancel stays decided when the review reopens", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
+    await type(target, "Email", PRACTICE_ACCOUNT.email);
 
+    await panel.press("Save Step");
+    await panel.waitForTitle("Review test data");
+    await panel.click("Save as test data");
+    await panel.waitForTitle("Save Step 1");
+    await panel.click("Cancel");
+
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 1");
+    expect(steps().find((step) => step.action === "fill")?.unresolved).not.toBe(true);
+  });
+
+  test("keeps a saved value and drops a discarded edit", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
     await type(target, "Email", "confirmed@example.test");
     await target.getByRole("button", { name: "Show recovery options" }).click();
-    await type(target, "Recovery email", "unconfirmed@example.test");
+    await type(target, "Recovery email", "discarded@example.test");
     await target.getByRole("button", { name: "Sign in" }).click();
 
-    await openSaveStep(page);
+    await panel.press("Save Step");
+    await panel.waitForTitle("Review test data");
+    expect((await panel.read()).controls.map((control) => control.name)).toEqual(["Email", "Recovery email"]);
 
-    const data = page.getByRole("table", { name: "Test data in this step" });
-    // One row per control, however many events each edit produced.
-    await expect(data.getByRole("row")).toHaveCount(3);
-    await data.getByLabel("Save Email as test data").check();
+    await editor.controller.desk!.host!.evaluate(
+      "panel",
+      `[...document.querySelectorAll("button")].filter((node) => node.textContent === "Discard this edit")[1].click()`,
+    );
+    await expect.poll(async () => (await panel.read()).controls.length).toBe(1);
+    await panel.click("Save as test data");
+    await reviewStep(editor, { instruction: "Enter the account details." });
 
-    await page.locator("#step-instruction").fill("Enter the account details.");
-    await confirmButton(page).click();
-    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
-
-    // REC-02: a confirmed value is the case's test data; an unconfirmed one stays
-    // in the draft for review, marked unresolved, and never reaches storage.
-    const steps = editor.recorder.steps();
-    const confirmed = steps.find((entry) => entry.step.value === "confirmed@example.test");
-    const pending = steps.find((entry) => entry.step.value === "unconfirmed@example.test");
-    expect(confirmed?.step.unresolved).not.toBe(true);
-    expect(pending?.step.unresolved).toBe(true);
-
-    const checkpoint = JSON.stringify(editor.recorder.confirmedCheckpoint());
-    expect(checkpoint).toContain("confirmed@example.test");
-    expect(checkpoint).not.toContain("unconfirmed@example.test");
-
-    await editor.recorder.cancel(target);
+    expect(editor.recorder.boundaries).toHaveLength(1);
+    expect(steps().filter((step) => step.action === "fill").map((step) => step.value)).toEqual([
+      "confirmed@example.test",
+    ]);
+    expect(JSON.stringify(editor.recorder.confirmedCheckpoint())).not.toContain("discarded@example.test");
   });
 
-  test("flushes an edit that was still open when the step was saved", async ({ page }) => {
-    const target = await recordOnLogin(page);
+  test("flushes an edit that was still open when the step was saved", async () => {
+    const target = await recordOnLogin();
+    await type(target, "Email", "still-focused@example.test");
+    await saveStep(editor, { instruction: "Enter the email address." });
 
-    // The analyst types and goes straight to Save Step without leaving the field.
-    const email = target.getByLabel("Email", { exact: true });
-    await email.click();
-    await email.fill("still-focused@example.test");
-
-    await openSaveStep(page);
-
-    const data = page.getByRole("table", { name: "Test data in this step" });
-    await expect(data.getByLabel("Save Email as test data")).toBeVisible();
-    await data.getByLabel("Save Email as test data").check();
-    await page.locator("#step-instruction").fill("Enter the email address.");
-    await confirmButton(page).click();
-
-    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
-    const fills = editor.recorder
-      .steps()
-      .filter((entry) => entry.step.action === "fill" && entry.step.value !== "");
-    expect(fills).toHaveLength(1);
-    expect(fills[0]?.step.value).toBe("still-focused@example.test");
-
-    await editor.recorder.cancel(target);
+    const fills = steps().filter((step) => step.action === "fill");
+    expect(fills.map((step) => step.value)).toEqual(["still-focused@example.test"]);
   });
 
-  test("offers a caption for each checkpoint and keeps the one confirmed", async ({ page }) => {
-    const target = await recordOnLogin(page);
+  test("keeps the wording and caption confirmed, and what each action does", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
+    await target.getByRole("button", { name: "Show recovery options" }).click();
+    await panel.press("Take Screenshot");
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 1");
 
-    await target.getByRole("button", { name: "Sign in" }).click();
-    await editor.recorder.captureCheckpoint(target, { caption: "the current view" });
+    await panel.fill("Action 1 instruction", "Go to the sign-in page.");
+    await panel.fill("Action 2 instruction", "Reveal the recovery form.");
+    await panel.fill("Evidence caption", "The form before submitting");
+    await panel.click("Save Step");
 
-    await openSaveStep(page);
-
-    const caption = page.locator("[id^=caption-]");
-    await expect(caption).toHaveValue("the current view");
-    await caption.fill("The sign-in form before submitting");
-    await page.locator("#step-instruction").fill("Submit the sign-in form.");
-    await confirmButton(page).click();
-
-    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
-    const captions = editor.recorder
-      .steps()
-      .filter((entry) => entry.step.kind === "screenshot")
-      .map((entry) => entry.step.caption);
-    expect(captions).toContain("The sign-in form before submitting");
-
-    await editor.recorder.cancel(target);
-  });
-
-  test("a second step contains only what happened after the first", async ({ page }) => {
-    const target = await recordOnLogin(page);
-
-    await type(target, "Email", PRACTICE_ACCOUNT.email);
-    await openSaveStep(page);
-    await page.locator("#step-instruction").fill("Enter the email address.");
-    await confirmButton(page).click();
-    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
-
-    await type(target, "Password", PRACTICE_ACCOUNT.password);
-    await openSaveStep(page);
-    await page.getByRole("button", { name: "Show operations" }).click();
-
-    const operations = page.locator("#save-step-operations li");
-    await expect(operations).toHaveCount(1);
-    await expect(operations.first()).toContainText("Password");
-    await expect(page.locator("#save-step-summary")).not.toContainText("check");
-    await expect(page.getByRole("heading", { name: "Save Step 2" })).toBeVisible();
-
-    await page.locator("#cancel-save-step").click();
-    await editor.recorder.cancel(target);
-  });
-
-  test("the strip's own Save Step opens the same review", async ({ page }) => {
-    const target = await recordOnLogin(page);
-    await type(target, "Email", PRACTICE_ACCOUNT.email);
-
-    await target.evaluate(() => {
-      const host = document.querySelector("[data-atomy-ui]");
-      return host !== null;
+    const [opening, click, screenshot] = steps();
+    expect(opening).toMatchObject({ action: "goto", value: `${VITE_URL}/login`, description: "Go to the sign-in page." });
+    expect(click).toMatchObject({
+      action: "click",
+      target: { role: "button", name: "Show recovery options" },
+      description: "Reveal the recovery form.",
     });
-    await editor.recorder.requestSaveStep(target);
+    expect(screenshot).toMatchObject({ kind: "screenshot", caption: "The form before submitting" });
+  });
 
-    await expect(page.getByRole("dialog", { name: "Save Step" })).toBeVisible();
-    expect(editor.recorder.mode).toBe("paused");
+  test("continues with exactly one new action and no Resume", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
+    let resumes = 0;
+    editor.recorder.onChange((snapshot) => {
+      if (snapshot.mode === "idle") resumes += 1;
+    });
+    await type(target, "Email", PRACTICE_ACCOUNT.email);
+    await saveStep(editor, { instruction: "Enter the email address." });
 
-    await page.locator("#cancel-save-step").click();
-    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    expect((await panel.read("strip")).buttons.map((button) => button.name)).not.toContain("Resume");
+    await type(target, "Password", PRACTICE_ACCOUNT.password);
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 2");
 
-    await editor.recorder.cancel(target);
+    const actions = (await panel.read()).controls.filter((control) => control.name.startsWith("Action "));
+    expect(actions.map((control) => control.value)).toEqual(["Fill the Password field."]);
+    expect(resumes).toBe(0);
+  });
+
+  test("a repeated confirmation saves the step once", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
+    await target.getByRole("button", { name: "Show recovery options" }).click();
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 1");
+    await editor.controller.desk!.host!.evaluate(
+      "panel",
+      `(() => { const node = document.querySelector("footer .primary"); node.click(); node.click(); node.click(); })()`,
+    );
+    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
+    await editor.controller.desk!.settled();
+    expect(editor.recorder.boundaries).toHaveLength(1);
+    expect(editor.recorder.mode).toBe("recording");
+  });
+
+  test("collapsing mid-review keeps the unfinished wording", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
+    await target.getByRole("button", { name: "Show recovery options" }).click();
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 1");
+    await panel.fill("Instruction", "A half-written instruc");
+    await panel.click("Collapse panel");
+
+    expect(editor.controller.desk!.panelOpen).toBe(false);
+    expect((await panel.read("strip")).buttons.map((button) => button.name)).toEqual(["Save Step 1"]);
+    expect(editor.recorder.boundaries).toEqual([]);
+
+    await panel.press("Save Step 1");
+    await panel.waitForTitle("Save Step 1");
+    expect(await panel.value("Instruction")).toBe("A half-written instruc");
   });
 });
 
-test.describe("prose and executable checks stay separate (ST-7.1, REC-02)", () => {
-  test("editing the wording never changes what a check does", async ({ page }) => {
-    const target = await recordOnLogin(page);
+test.describe("prose and executable checks stay separate (ST-23.3, REC-02)", () => {
+  test("editing the wording never changes what a check does", async () => {
+    const target = await recordOnLogin();
+    const { panel } = editor;
     await signIn(target, VITE_URL);
+    await target.getByRole("heading", { name: "Dashboard" }).click({ modifiers: ["Control"] });
+    await panel.waitForTitle("Add a check");
+    await panel.choose("Property", "Text");
+    expect(await panel.value("Expected text")).toBe("Dashboard");
+    await panel.click("Add check");
 
-    await editor.recorder.handleRawEvent({
-      sessionId: editor.recorder.sessionId,
-      documentId: "doc",
-      frameUrl: target.url(),
-      sequence: 500,
-      type: "check",
-      target: { tag: "h1", role: "heading", name: "Dashboard", matchCount: 1 },
+    await saveStep(editor, {
+      instruction: "Confirm the dashboard is reached.",
+      expected: "Something entirely different.",
+    });
+    expect(steps().find((step) => step.kind === "assert")).toMatchObject({
       property: "text",
       operator: "equals",
       expected: "Dashboard",
+      target: { role: "heading", name: "Dashboard" },
     });
-    await expect.poll(() => editor.recorder.pendingOperations).toBeGreaterThan(0);
-
-    await openSaveStep(page);
-    await page.locator("#step-instruction").fill("Confirm the dashboard is reached.");
-    await page.locator("#step-expected").fill("Something entirely different.");
-    await confirmButton(page).click();
-    await expect.poll(() => editor.recorder.boundaries.length).toBe(1);
-
-    const check = editor.recorder.steps().find((entry) => entry.step.kind === "assert");
-    expect(check?.step).toMatchObject({ operator: "equals", expected: "Dashboard" });
-
-    await editor.recorder.cancel(target);
   });
 });

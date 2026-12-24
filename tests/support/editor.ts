@@ -8,7 +8,8 @@ import {
   WorkspaceStore,
 } from "@atomy/backend";
 import { resolve } from "node:path";
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { RecorderPanel } from "./recorder-panel.js";
 
 export interface RunningEditor {
   readonly url: string;
@@ -16,6 +17,7 @@ export interface RunningEditor {
   readonly token: string;
   readonly controller: TargetController;
   readonly recorder: RecorderSession;
+  readonly panel: RecorderPanel;
   readonly store: WorkspaceStore;
   readonly workspaceId: string;
   readonly server: EditorServer;
@@ -26,6 +28,7 @@ export interface RunningEditor {
 
 export interface StartEditorOptions {
   readonly prefillUrl?: string;
+  readonly openManager?: (url: string) => void;
   readonly port?: number;
   /** Supply a persistent store to survive an editor restart in a test. */
   readonly store?: WorkspaceStore;
@@ -58,6 +61,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     secrets,
     workspaceId: workspace.id,
     runHeadless: true,
+    ...(options.openManager === undefined ? {} : { openManager: options.openManager }),
     ...(options.assets === undefined ? {} : { assets: options.assets }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.prefillUrl === undefined ? {} : { prefillUrl: options.prefillUrl }),
@@ -69,6 +73,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     token: address.token,
     controller,
     recorder,
+    panel: new RecorderPanel(controller),
     store,
     workspaceId: workspace.id,
     server,
@@ -84,29 +89,44 @@ export function editorOrigin(editor: RunningEditor): string {
   return `http://127.0.0.1:${editor.port}`;
 }
 
-/**
- * REC-03: Stop never silently turns leftover operations into a step. When any
- * remain, the analyst says what they are; this answers with one saved step.
- */
+export interface StepAnswers {
+  readonly instruction?: string;
+  readonly expected?: string;
+  readonly values?: "save" | "discard";
+  readonly block?: { readonly name: string; readonly start?: string };
+}
+
+export async function reviewStep(editor: RunningEditor, answers: StepAnswers = {}): Promise<void> {
+  const { panel } = editor;
+  await panel.waitForScreen("data", "step");
+  while (panel.screen === "data") {
+    await panel.click(answers.values === "discard" ? "Discard this edit" : "Save as test data");
+  }
+  if (panel.screen !== "step") return;
+  if (answers.instruction !== undefined) await panel.fill("Instruction", answers.instruction);
+  if (answers.expected !== undefined) await panel.fill("Expected result", answers.expected);
+  if (answers.block !== undefined) {
+    await panel.check("Save as Block");
+    await panel.fill("Block name", answers.block.name);
+    if (answers.block.start !== undefined) await panel.choose("Start", answers.block.start);
+  }
+  await panel.click("Save Step");
+}
+
+export async function saveStep(editor: RunningEditor, answers: StepAnswers = {}): Promise<void> {
+  await editor.panel.press("Save Step");
+  await reviewStep(editor, answers);
+}
+
 export async function stopRecording(
+  editor: RunningEditor,
   page: Page,
   instruction: string,
-  options: { keepValues?: boolean } = {},
+  values: "save" | "discard" = "save",
 ): Promise<void> {
   await page.getByRole("button", { name: "Finish", exact: true }).click();
-  const choices = page.getByRole("dialog", { name: "Unfinished operations" });
-  if (!(await choices.isVisible().catch(() => false))) return;
-
-  await page.locator("#stop-save-step").click();
-  await page.getByRole("dialog", { name: "Save Step" }).waitFor();
-  if (options.keepValues !== false) {
-    // REC-02: keep the values this recording captured, as the analyst would.
-    const data = page.getByRole("table", { name: "Test data in this step" });
-    const boxes = data.getByRole("checkbox");
-    for (let index = 0; index < (await boxes.count()); index += 1) {
-      await boxes.nth(index).check();
-    }
-  }
-  await page.locator("#step-instruction").fill(instruction);
-  await page.locator("#confirm-save-step").click();
+  await expect.poll(() => editor.panel.screen === "unfinished" || editor.recorder.mode === "stopped").toBe(true);
+  if (editor.panel.screen !== "unfinished") return;
+  await editor.panel.click("Save Step");
+  await reviewStep(editor, { instruction, values });
 }

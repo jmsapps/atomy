@@ -1,10 +1,12 @@
 import { BrowserService, RecorderSession, TargetController } from "@atomy/backend";
 import type { Page } from "playwright";
+import { RecorderPanel } from "./recorder-panel.js";
 
 export interface RecorderHarness {
   readonly controller: TargetController;
   readonly session: RecorderSession;
   readonly page: Page;
+  readonly panel: RecorderPanel;
   stop(): Promise<void>;
 }
 
@@ -23,6 +25,7 @@ export async function openRecorderTarget(url: string): Promise<RecorderHarness> 
     controller,
     session,
     page,
+    panel: new RecorderPanel(controller),
     async stop() {
       await controller.dispose();
     },

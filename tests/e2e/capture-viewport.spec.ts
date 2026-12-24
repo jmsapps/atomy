@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { CaptureSuppressed, captureViewport } from "@atomy/backend";
+import { CaptureSuppressed, bridgeFor, captureViewport } from "@atomy/backend";
 import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,7 +163,7 @@ for (const target of TARGETS) {
 
       await session.captureCheckpoint(page, { caption: "first" });
       expect(session.mode).toBe("recording");
-      expect(await page.evaluate(() => window.__atomySetMode?.("record"))).toBe("record");
+      expect(await bridgeFor(page)!.call("__atomySetMode", "record")).toBe("record");
 
       // A suppressed capture must not leave the session in another mode.
       session.setArtifactsRoot("/dev/null/not-a-directory");

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { AssetVault } from "./asset-vault.js";
 import { parseTargetUrl } from "@atomy/core";
 import { EditorServer } from "./editor-server.js";
@@ -91,6 +92,18 @@ function parseArgs(argv: readonly string[]): Options {
   return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, reports };
 }
 
+function openManager(url: string): void {
+  const [command, args] =
+    process.platform === "darwin"
+      ? ["open", [url]]
+      : process.platform === "win32"
+        ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+        : ["xdg-open", [url]];
+  spawn(command as string, args as string[], { detached: true, stdio: "ignore" })
+    .on("error", () => console.log(`Open the saved case at ${url}`))
+    .unref();
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
 
@@ -142,6 +155,7 @@ async function main(): Promise<void> {
     assets: new AssetVault(`${options.workspace}.files`),
     workspaceId: workspace.id,
     port: options.port,
+    openManager,
     ...(options.reports === undefined ? {} : { reportsRoot: options.reports }),
     ...(options.url === undefined ? {} : { prefillUrl: options.url }),
   });

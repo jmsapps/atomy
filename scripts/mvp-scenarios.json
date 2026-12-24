@@ -28,7 +28,7 @@
    "checks": [
     {
      "file": "publish-recording.spec.ts",
-     "title": "shows exactly two pending instructions, then saves one case and one block"
+     "title": "saves one case, one block and one group together, then replays"
     },
     {
      "file": "recorder-capture.spec.ts",
@@ -36,7 +36,7 @@
     },
     {
      "file": "staged-blocks.spec.ts",
-     "title": "saves the sign-in as one step, one reference and no published block"
+     "title": "saves the sign-in as one step and one reference, with nothing published yet"
     }
    ]
   },
@@ -270,7 +270,7 @@
    "checks": [
     {
      "file": "recording-checkpoints.spec.ts",
-     "title": "offers the checkpoint on restart"
+     "title": "returns a restarted recording to the browser review and saves it there"
     },
     {
      "file": "recording-checkpoints.spec.ts",
@@ -278,7 +278,7 @@
     },
     {
      "file": "recording-checkpoints.spec.ts",
-     "title": "a checkpoint that cannot be written"
+     "title": "a recovery copy that cannot be written is reported, and the recording survives"
     },
     {
      "file": "recording-gaps.spec.ts",
@@ -475,19 +475,19 @@
     },
     {
      "file": "staged-blocks.spec.ts",
-     "title": "resolves a name collision"
+     "title": "refuses a taken name and offers one that is free"
     },
     {
      "file": "publish-recording.spec.ts",
-     "title": "offers all three choices"
+     "title": "continues, saves or discards, and never invents a final step"
     },
     {
      "file": "publish-recording.spec.ts",
-     "title": "a failed save publishes nothing"
+     "title": "an interrupted write publishes nothing, keeps the draft and saves on retry"
     },
     {
      "file": "publish-recording.spec.ts",
-     "title": "discarding the recording"
+     "title": "discarding asks once and removes the staged block with the recording"
     }
    ]
   },

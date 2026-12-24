@@ -1,0 +1,46 @@
+# Atomy screen designs
+
+Open [the screen index](index.html) locally in a browser. No server or network is needed. Use **Esc** to return to the index. Each screen has a stable fragment such as `#block`. For a quick look, open the rendered examples below.
+
+| Project list | Expanded case | Selection |
+|---|---|---|
+| ![Projects](previews/projects.png) | ![Edit options below the selected case](previews/expanded.png) | ![Two cases checked across groups](previews/selected.png) |
+| Save Step and stage Login | Stop and publish | Edit an existing case |
+| ![Action instructions and block fields](previews/block.png) | ![Case details and two steps](previews/stop.png) | ![Steps and focused properties](previews/edit.png) |
+
+## How to use these designs
+
+Follow the hierarchy, grouping, labels for core actions and disclosures shown here with the [MVP specification](../specs/mvp/Atomy-MVP-Spec-v0.1.md) and [story](../specs/mvp/Atomy-MVP-User-Story.md). Preserve the distinction between the manager, trusted recorder and target. The white Customer Portal page with purple accents stands in for an arbitrary site. The real panel must be isolated from it.
+
+**The screens define visual hierarchy and action placement.** Use the MVP for behavior, validation, security and keyboard interactions. The HTML is a collection of synthetic examples at 1280 × 720. Only links and selected controls demonstrate transitions. Hovering a static control shows “Layout example only”. Implement every specified action, including those shown as static. A missing prototype link never means a feature is disabled or optional.
+
+The examples use fixed data. Form edits, credentials, navigation, captures and runs are simulated. Never enter real information. The mockup's hash routes, Escape shortcut, markup and placeholder thumbnails are for review only. Use real controls, accessible focus and clean target captures in the implementation. Keep the primary action reachable when content scrolls. Capture separate implementation evidence.
+
+### Details that matter during implementation
+
+- **Recording.** Open browser starts on the optional project URL or the Atomy address page. [Idle](index.html#idle) shows the site after navigation. Record starts capture. Ctrl+click or keyboard picking offers relevant actions. Save and fill fills one field. The analyst submits the form. A check, screenshot and step boundary are three independent actions. The illustrated six operations belong to one numbered step.
+- **Saving.** Save as Block starts unchecked on every case step. Each choice stages one linked occurrence. Confirming a continuous step resumes capture. A step finished from Stop returns to final review. Editor-initiated insertions and replacements use REC-04. The optional View in Cases link illustrates returning to the manager. The case is already saved and runnable.
+- **Results.** Ready means runnable. Failed refers to a previous run. A new approved case can run directly. Opening a failed check preserves the saved expectation. An unexpected Guest option is a failure, never an instruction to accept Guest. The wording warning illustrates a separate deliberate edit.
+- **Collections.** Only checkboxes select cases. Review selection inspects members. Run selected applies RUN-01 to those members. Save as suite names and stores the selection. The first publication, populated library and later shared-block examples use different snapshots. Their counts are examples, never constants.
+- **Shared edits.** The registration example shows a read-only child of Fill customer details. Editing shared content requires an explicit choice and a separate save. The impact example shows the later Login change in story §11. Detach affects one occurrence. See PROJ-05 for both paths.
+
+## Walkthrough
+
+| Story | Open these states | What should be obvious |
+|---|---|---|
+| §1 | [First launch](index.html#empty) · [Projects](index.html#projects) · [Create](index.html#new) · [Cases](index.html#start) · [Settings](index.html#settings) | One centered start action. Reopen by row. One activation opens the browser. The browser preference applies across projects. |
+| §§1–3 | [Idle](index.html#idle) · [Recording](index.html#live) · [Timeline](index.html#timeline) · [Paused](index.html#paused) · [Visible suggestion](index.html#visible) · [Text equals](index.html#check) | Task buttons and a separated edge chevron. Picking shows choices in one side panel. A deliberate pause has Resume. A successful continuous Save Step returns to active capture. |
+| §§2, 12 | [Save and fill](index.html#value) · [Missing bindings](index.html#bind) · [Saved values](index.html#vault) · [Locked](index.html#locked) | Show site, field and destination. Keep management project-scoped. Require authentication before reveal or edit. |
+| §§3–4 | [Step](index.html#step) · [Optional block](index.html#block) · [Typed value](index.html#data) · [Resumed](index.html#next) · [Options](index.html#options) · [Second step](index.html#second) | Edit the action lines and numbered instruction together. Toggle Save as Block to see name and start. Keep one step, one reference and a single submission. |
+| §§4–6 | [Unfinished](index.html#unfinished) · [Stop](index.html#stop) · [Duplicate ID](index.html#retry) · [Saved](index.html#saved) · [Run](index.html#ready) · [First result](index.html#passed) · [Insertion failure](index.html#failed) · [Standalone block](index.html#standalone) | No manager switch to publish. Show a remedy instead of Ready when blocked. A newly saved case has Run on its row. Failed insertion awaits deliberate Resume. |
+| §§7–9, 11 | [Cases](index.html#cases) · [Expand](index.html#expanded) · [Steps](index.html#edit) · [Saved check](index.html#inspect) · [Wording](index.html#wording) · [Blocks](index.html#blocks) · [Shared child](index.html#shared) · [Impact](index.html#impact) | Run stays visible. Expand for Edit and history. Only one selected item's properties are shown. Extraction lives in Step actions. Real conflicts have direct choices. |
+| §§10–12 | [Selection](index.html#selected) · [Save as suite](index.html#suite) · [Suites](index.html#suites) · [Failure](index.html#result) · [Both edited](index.html#exchange) | Check two cases, search for “profile” to see the hidden count, then review the members. Group and suite membership remain independent. Compare expected and observed together. |
+
+## Try the two-step example
+
+1. Open [Idle](index.html#idle) and click Record. On the [login page](index.html#recording), Ctrl+click Email or Password to preview creation of a saved value. The mock skips the choice between using and creating a value. Save and fill returns to the form without entering real data. Click Sign in yourself.
+2. On the [dashboard](index.html#dashboard), Ctrl+click the heading. Change Visibility to Text, then Add check. From [active capture](index.html#verified), click Take Screenshot and then Save Step. Tick Save as Block and confirm.
+3. Click Account settings. On the [settings page](index.html#account), Ctrl+click Account type and choose Add check. From [active capture](index.html#checked), click Take Screenshot. [Review the captured state](index.html#captured), choose Save Step and confirm. Leave Save as Block unchecked.
+4. Click Stop, review the two steps, then Save, View in Cases and Run. For the alternative unfinished-step paths, click Stop before saving Step 2.
+
+If the platform reserves Ctrl+click, open the matching example directly from the index. The real recorder must also support a configurable modifier and keyboard picking.

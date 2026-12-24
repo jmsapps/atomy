@@ -1,11 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { FakeProtectedStore, WorkspaceStore } from "@atomy/backend";
+import { FakeProtectedStore, bridgeFor, WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { ALT_VITE_URL, VITE_URL } from "../support/practice.js";
-import "../support/chrome-types.js";
 
 /** Synthetic canaries. Nothing here is a real account. */
 const CANARY = {
@@ -36,15 +35,8 @@ async function askForSavedValue(
 ): Promise<void> {
   const control = target.getByLabel(label, { exact: true });
   await control.scrollIntoViewIfNeeded();
-  await target.keyboard.down("Control");
-  await control.click({ button: "right", force: true });
-  await target.keyboard.up("Control");
-  await expect.poll(async () => target.evaluate(() => window.__atomyMenuState?.()?.open)).toBe(true);
-  const acted = await target.evaluate(
-    (wanted) => window.__atomyMenuAction?.(wanted) ?? false,
-    choice,
-  );
-  if (!acted) throw new Error(`the element menu offered no ${choice}`);
+  await editor.panel.pick(control);
+  await editor.panel.click(choice);
 }
 
 test.describe("creating a saved value at the field (ST-6.2, CRED-01)", () => {
@@ -324,27 +316,22 @@ test.describe("no bound value escapes (ST-6.2, CRED-02)", () => {
     await editor.recorder.start(target);
 
     const before = editor.recorder.steps().length;
-    await target.evaluate((secret) => {
-      const emit = (payload: unknown): void => {
-        (window as unknown as { __atomyEmit?: (value: unknown) => void }).__atomyEmit?.(payload);
-      };
-      const base = {
-        sessionId: "forged",
-        documentId: "doc",
-        frameUrl: window.location.href,
-        sequence: 9000,
-      };
-      // A binding, a confirmation, and a value smuggled on a selection.
-      emit({ ...base, type: "input-commit", credential: "cred_1", value: secret });
-      emit({ ...base, type: "input-commit", confirmed: true, value: secret });
-      emit({
-        ...base,
-        type: "credential-request",
-        requestMode: "create",
-        selector: "#password",
-        value: secret,
-      });
-    }, CANARY.password);
+    expect(await target.evaluate(() => typeof (window as never)["atomyEmit"])).toBe("undefined");
+    const base = {
+      sessionId: editor.recorder.sessionId,
+      documentId: "forged",
+      frameUrl: target.url(),
+      sequence: 9000,
+      value: CANARY.password,
+    };
+    for (const forged of [
+      { ...base, type: "input-commit", credential: "cred_1" },
+      { ...base, type: "input-commit", confirmed: true },
+      { ...base, type: "credential-request", requestMode: "create", selector: "#password" },
+    ]) {
+      await bridgeFor(target)!.evaluate(`atomyEmit(${JSON.stringify(JSON.stringify(forged))})`);
+    }
+    await expect.poll(() => editor.recorder.snapshot().rejected.length).toBeGreaterThanOrEqual(3);
 
     expect(editor.recorder.steps()).toHaveLength(before);
     expect(JSON.stringify(editor.recorder.snapshot())).not.toContain(CANARY.password);

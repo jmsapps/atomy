@@ -1,10 +1,10 @@
-import { expect, test } from "@playwright/test";
-import { BrowserService } from "@atomy/backend";
+import { expect, test, type Page } from "@playwright/test";
+import { BrowserService, RecorderSession, TargetController, bridgeFor } from "@atomy/backend";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { freePort } from "../support/ports.js";
-import "../support/chrome-types.js";
-import { ALT_VITE_URL, VITE_URL } from "../support/practice.js";
+import { ALT_VITE_URL, VITE_URL, signIn } from "../support/practice.js";
 
 test.describe("target lifecycle", () => {
   let editor: RunningEditor;
@@ -77,7 +77,7 @@ test.describe("target lifecycle", () => {
     expect(new URL(target!.url()).origin).toBe(VITE_URL);
     expect(page.url()).toContain(`127.0.0.1:${editor.port}`);
 
-    // REC-01 replaces the POC's bare target: the compact strip is mounted on an
+    // REC-01 replaces the POC's bare target: the compact strip is shown on an
     // approved page from the moment it opens. What has not changed is that opening
     // records nothing, and that the strip is Atomy's, not the application's.
     const injected = await target!.evaluate(() => ({
@@ -137,174 +137,194 @@ test.describe("target lifecycle", () => {
   });
 });
 
-test.describe("one recorder strip through navigation (ST-2.2)", () => {
+interface ChromeState {
+  readonly mounted: boolean;
+  readonly visible: boolean;
+  readonly hosts: number;
+  readonly dock: string;
+  readonly box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+}
+
+test.describe("one recorder through navigation (ST-23.1)", () => {
   let editor: RunningEditor;
 
   test.afterEach(async () => {
     await editor?.stop();
   });
 
-  async function openTarget(page: import("@playwright/test").Page): Promise<void> {
+  async function openTarget(): Promise<Page> {
     editor = await startEditor();
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    return editor.controller.page!;
   }
 
-  const chromeState = async (target: import("@playwright/test").Page) =>
-    target.evaluate(() => window.__atomyChromeState?.());
-
-  test("keeps exactly one strip across a rerender and a document replacement", async ({ page }) => {
-    await openTarget(page);
-    const target = editor.controller.page!;
-
-    expect(await chromeState(target)).toMatchObject({ mounted: true, hosts: 1, reachable: false });
-
-    // A framework rerender that detaches the strip must not leave the page without
-    // one, and must not produce a second.
-    await target.evaluate(() => {
-      document.querySelector("[data-atomy-ui]")?.remove();
-    });
-    await expect.poll(async () => (await chromeState(target))?.hosts).toBe(1);
-
-    // An in-app route change keeps the same document.
-    await target.getByRole("button", { name: "Sign in" }).click().catch(() => undefined);
-    await expect.poll(async () => (await chromeState(target))?.hosts).toBe(1);
-
-    // A full document replacement reinstalls the instrumentation from scratch.
-    await target.goto(`${VITE_URL}/login`, { waitUntil: "domcontentloaded" });
-    await expect.poll(async () => (await chromeState(target))?.hosts).toBe(1);
-  });
-
-  test("records one event per action after a remount, and nothing from the strip", async ({
-    page,
-  }) => {
-    await openTarget(page);
-    const target = editor.controller.page!;
-    await editor.recorder.start(target);
-
-    await target.evaluate(() => {
-      document.querySelector("[data-atomy-ui]")?.remove();
-    });
-    await expect.poll(async () => (await chromeState(target))?.hosts).toBe(1);
-
-    const before = editor.recorder.steps().length;
-    await target.getByLabel("Email", { exact: true }).fill("qa@example.test");
-    await target.getByRole("button", { name: "Sign in" }).click();
-
-    await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(before);
-    const afterApplication = editor.recorder.steps().length;
-
-    // REC-01: using the strip is not an application interaction.
-    await target.evaluate(() => {
-      const host = document.querySelector("[data-atomy-ui]") as HTMLElement | null;
-      host?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
-    });
-    expect(editor.recorder.steps()).toHaveLength(afterApplication);
-
-    const recorded = JSON.stringify(editor.recorder.steps());
-    expect(recorded).not.toContain("Atomy recorder");
-    expect(recorded).not.toContain("Take Screenshot");
-    expect(recorded).not.toContain("Save Step");
-
-    await editor.recorder.cancel(target);
-  });
-
-  test("moves the strip to another edge without resizing the application", async ({ page }) => {
-    await openTarget(page);
-    const target = editor.controller.page!;
-
-    const viewportBefore = await target.evaluate(() => ({
+  const chromeState = (target: Page) => bridgeFor(target)!.call<ChromeState>("__atomyChromeState");
+  const expectOneStrip = (target: Page) =>
+    expect.poll(() => chromeState(target)).toMatchObject({ mounted: true, visible: true, hosts: 1 });
+  const layout = (target: Page) =>
+    target.evaluate(() => ({
       width: document.documentElement.clientWidth,
       height: document.documentElement.clientHeight,
-      bodyTop: document.body.getBoundingClientRect().top,
+      top: document.body.getBoundingClientRect().top,
+      viewport: [window.innerWidth, window.innerHeight],
+      scroll: window.scrollY,
     }));
-    expect((await chromeState(target))?.dock).toBe("top");
 
-    await target.evaluate(() => window.__atomySetMode?.("idle"));
+  test("keeps one strip across removal, an in-app route, a reload and a new document", async () => {
+    const target = await openTarget();
+    await expectOneStrip(target);
+
+    await target.evaluate(() => document.querySelector("[data-atomy-ui]")?.remove());
+    await expectOneStrip(target);
+
+    await signIn(target, VITE_URL);
+    await expectOneStrip(target);
+    await target.getByRole("button", { name: "Customers", exact: true }).click();
+    await expectOneStrip(target);
+
+    await target.reload();
+    await expectOneStrip(target);
+    await target.goto(`${VITE_URL}/login`);
+    await expectOneStrip(target);
+    expect(editor.recorder.steps().every((entry) => entry.sequences.length === 0)).toBe(true);
+  });
+
+  test("keeps one open panel and the recording through navigation", async () => {
+    const target = await openTarget();
+    const { panel } = editor;
+    await panel.press("Record");
+    await target.getByRole("button", { name: "Show recovery options" }).click();
+    await panel.press("Expand recorder");
+    await panel.waitForTitle("Recording");
+    const session = editor.recorder.sessionId;
+
+    await target.reload();
+    await panel.waitForText("Select Show recovery options.");
+    expect(editor.controller.desk!.panelOpen).toBe(true);
+    expect(editor.recorder.sessionId).toBe(session);
+    expect(editor.recorder.mode).toBe("recording");
+    const panels = await target.context().browser()!.newBrowserCDPSession();
+    const { targetInfos } = await panels.send("Target.getTargets");
+    expect(targetInfos.filter((info) => info.url.endsWith("/panel.html"))).toHaveLength(1);
+
+    await panel.click("Collapse panel");
+    await expectOneStrip(target);
+  });
+
+  test("the panel and the strip never resize, scroll or record the application", async () => {
+    const target = await openTarget();
+    const { panel } = editor;
+    await signIn(target, VITE_URL);
+    await target.getByRole("heading", { name: "Recent activity" }).scrollIntoViewIfNeeded();
+    const before = await layout(target);
+    await panel.press("Record");
+    const recorded = editor.recorder.steps().length;
+
+    await panel.press("Expand recorder");
+    await panel.waitForTitle("Recording");
+    expect(await layout(target)).toEqual(before);
+    await panel.click("Recorder options");
+    await panel.choose("Strip position", "Right");
+    await panel.click("Collapse panel");
+    await expect.poll(async () => (await chromeState(target))?.dock).toBe("right");
+
+    expect(await layout(target)).toEqual(before);
+    expect(editor.recorder.steps()).toHaveLength(recorded);
+  });
+
+  test("works by keyboard alone, and Escape returns to the field in use", async () => {
+    const target = await openTarget();
+    const { panel } = editor;
+    await panel.waitForButton("Record", "strip");
+    await expectOneStrip(target);
+    await target.getByLabel("Email", { exact: true }).focus();
     await target.keyboard.press("Alt+Shift+A");
-    const focused = await target.evaluate(() => document.activeElement?.getAttribute("data-atomy-ui"));
-    expect(focused).toBe("");
+    await expect.poll(async () => (await panel.read("strip")).focused).toBe("Record");
+    expect(await target.evaluate(() => document.activeElement?.hasAttribute("data-atomy-ui"))).toBe(true);
 
-    // Expand, then dock to the next edge, entirely by keyboard.
-    await target.keyboard.press("Tab");
-    await target.keyboard.press("Tab");
-    await target.keyboard.press("Enter");
-    await expect.poll(async () => (await chromeState(target))?.expanded).toBe(true);
-
-    await target.evaluate(() => {
-      const host = document.querySelector("[data-atomy-ui]");
-      return host;
+    await editor.controller.desk!.host!.command("strip", "Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
     });
-    await target.keyboard.press("Tab");
-    await target.keyboard.press("Tab");
-    await target.keyboard.press("Enter");
-
-    const viewportAfter = await target.evaluate(() => ({
-      width: document.documentElement.clientWidth,
-      height: document.documentElement.clientHeight,
-      bodyTop: document.body.getBoundingClientRect().top,
-    }));
-    expect(viewportAfter).toEqual(viewportBefore);
+    await expect.poll(() => target.evaluate(() => document.activeElement?.id)).toBe("email");
+    expect(editor.recorder.mode).toBe("idle");
   });
 
-  test("takes the strip and its listeners down on cancel, then records again", async ({ page }) => {
-    await openTarget(page);
-    const target = editor.controller.page!;
-
-    await editor.recorder.start(target);
+  test("cancelling leaves the page untouched, and recording again starts clean", async () => {
+    const target = await openTarget();
+    const { panel } = editor;
+    await panel.press("Record");
     await target.getByLabel("Email", { exact: true }).fill("qa@example.test");
-    // REC-02: a pending edit is flushed when focus leaves the control.
     await target.keyboard.press("Tab");
     await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(1);
 
-    await editor.recorder.cancel(target);
-    expect(editor.recorder.mode).toBe("idle");
+    await panel.press("Expand recorder");
+    await panel.click("Cancel recording");
+    await panel.waitForText("Everything recorded in it will be discarded.");
+    await panel.click("Keep recording");
+    expect(editor.recorder.mode).toBe("recording");
+    await panel.click("Cancel recording");
+    await editor.controller.desk!.host!.evaluate(
+      "panel",
+      `document.querySelector(".notice .danger").click()`,
+    );
+    await expect.poll(() => editor.recorder.mode).toBe("idle");
 
-    await target.evaluate(() => window.__atomyTeardown?.());
-    expect(await target.evaluate(() => document.querySelectorAll("[data-atomy-ui]").length)).toBe(0);
-
-    // With the observers gone, the application is untouched by Atomy.
     const quiet = editor.recorder.steps().length;
     await target.getByLabel("Email", { exact: true }).fill("ignored@example.test");
     await target.keyboard.press("Tab");
     expect(editor.recorder.steps()).toHaveLength(quiet);
 
-    // A fresh document reinstalls one strip and recording works again.
-    await target.goto(`${VITE_URL}/login`, { waitUntil: "domcontentloaded" });
-    await expect.poll(async () => (await chromeState(target))?.hosts).toBe(1);
-
-    await editor.recorder.start(target);
-    const resumed = editor.recorder.steps().length;
-    await target.getByRole("button", { name: "Sign in" }).click();
-    await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(resumed);
-
-    await editor.recorder.cancel(target);
+    await panel.press("Record");
+    await target.getByRole("button", { name: "Show recovery options" }).click();
+    await expect.poll(() => editor.recorder.pendingOperations).toBe(1);
   });
 
-  test("keeps the strip out of captured evidence", async ({ page }) => {
-    await openTarget(page);
-    const target = editor.controller.page!;
-    await editor.recorder.start(target);
-
-    let visibleDuringCapture: boolean | undefined;
-    await target.exposeFunction("__probeChrome", (visible: boolean) => {
-      visibleDuringCapture = visible;
+  test("keeps the strip and the open panel out of captured evidence", async () => {
+    const target = await openTarget();
+    const { panel } = editor;
+    await target.evaluate(() => {
+      const seen: string[] = [];
+      (window as never as { seen: string[] }).seen = seen;
+      const host = document.querySelector<HTMLElement>("[data-atomy-ui]")!;
+      new MutationObserver(() => seen.push(host.style.visibility)).observe(host, { attributes: true });
     });
+    const clean = await target.locator("body").boundingBox();
+    await panel.press("Record");
+    await panel.press("Expand recorder");
+    await panel.waitForTitle("Recording");
+    const checkpoint = await editor.recorder.captureCheckpoint(target, { caption: "login" });
 
-    await editor.recorder.captureCheckpoint(target, { caption: "login" });
+    const image = readFileSync(editor.recorder.previewFor(checkpoint.id)!);
+    expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([1280, 720]);
+    expect(await target.locator("body").boundingBox()).toEqual(clean);
+    expect(await target.evaluate(() => (window as never as { seen: string[] }).seen)).toContain("hidden");
 
-    // The strip is restored afterwards, and the capture path hid it first.
-    await expect.poll(async () => (await chromeState(target))?.mounted).toBe(true);
-    expect(
-      await target.evaluate(
-        () => (document.querySelector("[data-atomy-ui]") as HTMLElement | null)?.style.display,
-      ),
-    ).toBe("");
-    expect(visibleDuringCapture).toBeUndefined();
+    await panel.click("Collapse panel");
+    await expectOneStrip(target);
+  });
 
-    await editor.recorder.cancel(target);
+  test("explains a panel that cannot start, and reopening the browser recovers", async ({ page }) => {
+    const missing = new TargetController({
+      browsers: new BrowserService({ settings: { authoring: "headless", replay: "headless" } }),
+      recorder: new RecorderSession(),
+      recorderExtension: "/nonexistent/recorder-extension",
+    });
+    await missing.openTarget(`${VITE_URL}/login`);
+    expect(missing.snapshot().detail).toContain("Choose Open browser to try again.");
+    await missing.dispose();
+
+    editor = await startEditor();
+    await page.goto(editor.url);
+    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await page.getByRole("button", { name: "Open browser" }).click();
+      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+      await editor.panel.waitForButton("Record", "strip");
+      await expectOneStrip(editor.controller.page!);
+    }
   });
 });
 

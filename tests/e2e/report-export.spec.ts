@@ -83,7 +83,7 @@ async function automateLoginCase(page: Page, targetUrl: string): Promise<void> {
   );
   await targetPage.getByRole("button", { name: "Sign in" }).click();
   await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
-  await stopRecording(page, "Record the customer journey.");
+  await stopRecording(editor, page, "Record the customer journey.");
   await page.getByRole("button", { name: "Accept the replacement" }).click();
 
   await page.getByRole("button", { name: "Add check" }).click();
@@ -174,13 +174,14 @@ for (const target of TARGETS) {
 
       // Record the rest of the journey: the case narrows the list before it captures.
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await targetPage.getByRole("button", { name: "Customers" }).click();
       await targetPage.getByRole("button", { name: "View Ada Fairweather" }).waitFor();
       await targetPage.getByLabel("Search customers").fill("Ada");
       // The value commits when focus leaves the control.
       await targetPage.getByLabel("Search customers").press("Tab");
       await expect(targetPage.getByRole("button", { name: "View Bruno Castellan" })).toHaveCount(0);
-      await stopRecording(page, "Record the customer journey.");
+      await stopRecording(editor, page, "Record the customer journey.");
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
       // PROJ-02: the recording confirmed one numbered step, so the fill under

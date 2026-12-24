@@ -39,6 +39,7 @@ for (const target of TARGETS) {
       await setCredentials(page);
       await openTarget(page, `${target.url}/login`);
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
 
       await page.getByRole("button", { name: "Find form fields" }).click();
       const fields = page.getByRole("table", { name: /Controls grouped/ });
@@ -68,9 +69,9 @@ for (const target of TARGETS) {
       await expect(targetPage.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
       // Exactly two bindings, both by alias, with no credential text anywhere.
+      const fills = () => editor.recorder.steps().filter((entry) => entry.step.action === "fill");
+      await expect.poll(() => fills().length).toBe(2);
       const steps = editor.recorder.steps();
-      const fills = steps.filter((entry) => entry.step.action === "fill");
-      expect(fills).toHaveLength(2);
       const serialized = JSON.stringify(steps);
       expect(serialized).not.toContain(PRACTICE_ACCOUNT.password);
       expect(serialized).not.toContain(PRACTICE_ACCOUNT.email);
@@ -83,6 +84,7 @@ for (const target of TARGETS) {
       await setCredentials(page);
       await openTarget(page, `${target.url}/login`);
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
 
@@ -102,6 +104,7 @@ for (const target of TARGETS) {
       await setCredentials(page);
       await openTarget(page, `${target.url}/login`);
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
 
@@ -117,6 +120,7 @@ for (const target of TARGETS) {
       await page.goto(editor.url);
       await openTarget(page, `${target.url}/login`);
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
       await page.getByRole("button", { name: "Find form fields" }).click();
 
@@ -144,6 +148,7 @@ for (const target of TARGETS) {
 
       const targetPage = editor.controller.page!;
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
 
       // Sign in on the target, so inspection runs against a signed-in page.
       await targetPage.getByLabel("Email", { exact: true }).fill(PRACTICE_ACCOUNT.email);
@@ -166,6 +171,7 @@ for (const target of TARGETS) {
 
       // Back in record mode the same control behaves normally, exactly once.
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await targetPage.getByRole("button", { name: "Account menu" }).click();
       await expect(targetPage.getByRole("menu")).toBeVisible();
       await expect.poll(() => editor.recorder.steps().length).toBe(before + 1);
@@ -192,6 +198,7 @@ for (const target of TARGETS) {
       expect(bannerAfter!.height).toBeCloseTo(bannerBefore!.height, 0);
 
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await targetPage.getByRole("button", { name: "Show recovery options" }).click();
       await expect(targetPage.getByLabel("Recovery email")).toBeVisible();
     });
@@ -315,6 +322,8 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     // MVP-26: Email is not on the page the redirect landed on, so the operation
     // runs out its own timeout before the insertion gives up.
     await expect.poll(() => editor.recorder.mode, { timeout: 30_000 }).toBe("paused");
+    await editor.panel.waitForTitle("Login stopped");
+    await editor.panel.waitForText("Couldn’t find Email on /dashboard.");
     const stopped = page.locator("#insertion-summary");
     await expect(stopped).toContainText("Login stopped at action 2");
     await expect(stopped).toContainText("Email");
@@ -345,16 +354,15 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     expect(recorded[0]!.step.kind).toBe("block");
 
     await page.locator("#save-step").click();
-    await expect(page.locator("#step-instruction")).toHaveValue(
-      "Sign in with the practice account.",
-    );
-    await page.locator("#confirm-save-step").click();
+    await editor.panel.waitForTitle("Save Step 1");
+    expect(await editor.panel.value("Instruction")).toBe("Sign in with the practice account.");
+    await editor.panel.click("Save Step");
 
     // --- the rest of the story's case, then saved ---------------------------
     await target.getByRole("button", { name: "Account menu" }).click();
     await target.getByRole("menuitem", { name: "Profile" }).click();
     await target.getByRole("heading", { name: "Profile" }).waitFor();
-    await stopRecording(page, "Open my profile.");
+    await stopRecording(editor, page, "Open my profile.");
     await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
     await page.locator("#publish-title").fill("View profile");
@@ -382,7 +390,7 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     await expect.poll(() => editor.recorder.mode).toBe("recording");
 
     await target.getByRole("button", { name: "Show recovery options" }).click();
-    await stopRecording(page, "Open the recovery options.");
+    await stopRecording(editor, page, "Open the recovery options.");
     await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
     await page.locator("#publish-title").fill("Recover an account");

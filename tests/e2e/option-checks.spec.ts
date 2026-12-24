@@ -4,7 +4,6 @@ import { runCase } from "@atomy/backend";
 import { PRACTICE_ACCOUNT, VITE_URL, resetPractice } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import "../support/chrome-types.js";
 
 const CREDENTIALS = {
   username: PRACTICE_ACCOUNT.email,
@@ -183,21 +182,20 @@ test.describe("offering the check at the dropdown (ST-7.2, REC-02)", () => {
 
     const plan = target.getByLabel("Plan", { exact: true });
     await plan.scrollIntoViewIfNeeded();
-    await target.keyboard.down("Control");
-    await plan.click({ button: "right", force: true });
-    await target.keyboard.up("Control");
-    await expect.poll(async () => target.evaluate(() => window.__atomyMenuState?.()?.open)).toBe(true);
+    await editor.panel.pick(plan);
+    await editor.panel.waitForTitle("Check available options");
 
     // CHECK-01: a dropdown offers the options check, prefilled with what it shows.
-    const picked = await target.evaluate(() => window.__atomyCheckEditor?.());
-    expect(picked?.properties).toContain("options");
-
-    await target.evaluate(() => window.__atomySelectProperty?.("options"));
-    const prefilled = await target.evaluate(() => window.__atomyCheckEditor?.());
-    expect(prefilled?.expected.split("\n")).toEqual(["Starter", "Standard", "Premium"]);
-    expect(prefilled?.operators).toEqual(["containsExactly"]);
-
-    await target.evaluate(() => window.__atomyConfirmCheck?.());
+    const offered = await editor.panel.read();
+    const value = (name: string) => offered.controls.find((control) => control.name === name)?.value;
+    expect(value("Property")).toBe("options");
+    expect(value("Comparison")).toBe("containsExactly");
+    for (const option of ["Starter", "Standard", "Premium"]) {
+      expect(offered.controls.find((control) => control.name === option)?.checked).toBe(true);
+    }
+    const selected = await plan.inputValue();
+    await editor.panel.click("Add check");
+    expect(await plan.inputValue()).toBe(selected);
     await expect.poll(() => editor.recorder.steps().filter((e) => e.step.kind === "assert").length).toBe(1);
 
     const check = editor.recorder.steps().find((entry) => entry.step.kind === "assert");

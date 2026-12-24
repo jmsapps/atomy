@@ -3,7 +3,7 @@ import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { stopRecording, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
 import { runCase } from "../../packages/backend/src/runner.js";
@@ -16,7 +16,6 @@ import {
   type CaseDefinition,
 } from "@atomy/core";
 import { openRecorderTarget, type RecorderHarness } from "../support/recorder.js";
-import "../support/chrome-types.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -70,6 +69,7 @@ for (const target of TARGETS) {
 
       // --- record a login ------------------------------------------------------
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
       await page.getByRole("checkbox", { name: "Confirm Password" }).check();
@@ -79,16 +79,15 @@ for (const target of TARGETS) {
       await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
         PRACTICE_ACCOUNT.email,
       );
+      await expect(targetPage.getByLabel("Password", { exact: true })).toHaveValue(
+        PRACTICE_ACCOUNT.password,
+      );
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
 
       // REC-03: operations left over at Stop are never silently made into a step,
       // so the analyst says what this one is.
-      await page.getByRole("button", { name: "Finish" }).click();
-      await page.locator("#stop-save-step").click();
-      await expect(page.getByRole("dialog", { name: "Save Step" })).toBeVisible();
-      await page.locator("#step-instruction").fill("Sign in with the practice account.");
-      await page.locator("#confirm-save-step").click();
+      await stopRecording(editor, page, "Sign in with the practice account.");
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
       // --- author a check, deliberately wrong ---------------------------------
@@ -173,8 +172,10 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
     await harness.session.start(page);
 
     // Navigate, confirm a heading check and take one clean screenshot.
-    await page.getByRole("heading", { name: "Sign in" }).click({ modifiers: ["Control"] });
-    await page.evaluate(() => window.__atomyConfirmCheck?.());
+    const { panel } = harness;
+    await panel.pick(page.getByRole("heading", { name: "Sign in" }));
+    await panel.choose("Property", "Text");
+    await panel.click("Add check");
     await expect
       .poll(() => harness.session.steps().some((entry) => entry.step.kind === "assert"))
       .toBe(true);
@@ -183,7 +184,8 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
 
     // REC-03: Save Step collects everything since the last boundary into one
     // numbered instruction, then Stop ends the recording for review.
-    const boundary = harness.session.saveStep({
+    expect(await harness.session.requestSaveStep(page)).toBe(true);
+    const boundary = await harness.session.confirmSaveStep(page, {
       text: "Open the sign-in page and confirm its heading.",
       expectedResult: "The heading reads “Sign in”.",
     });

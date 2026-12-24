@@ -1,10 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { freezePlan } from "@atomy/core";
 import { BrowserService, runCase } from "@atomy/backend";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { loginCase } from "../support/cases.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
-import "../support/chrome-types.js";
 
 let editor: RunningEditor | undefined;
 
@@ -26,9 +25,9 @@ test.describe("opening a supported browser from an empty project (ST-5.1, BROWSE
     expect(target).not.toBeNull();
 
     // NAV-01: the start page is Atomy's own, so it approves no origin. No strip is
-    // mounted on it and nothing there can be captured.
+    // shown on it and nothing there can be captured.
     await expect(target!.getByRole("heading", { name: "Atomy" })).toBeVisible();
-    expect(await target!.evaluate(() => document.querySelectorAll("[data-atomy-ui]").length)).toBe(0);
+    await expect(target!.locator("[data-atomy-ui]")).toBeHidden();
     expect(editor.recorder.mode).toBe("idle");
 
     // Exploring from the start page creates no steps, and the page it reaches
@@ -215,13 +214,16 @@ test.describe("recorder controls follow the recording (ST-5.1, REC-01, MVP-24)",
     await expect(kind).toBeDisabled();
 
     // Stopping is not deciding: the choice stays locked while the recording waits.
+    await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
+    await saveStep(editor, { instruction: "Show the recovery options." });
     await page.getByRole("button", { name: "Finish", exact: true }).click();
-    await expect.poll(() => editor!.recorder.mode).toBe("stopped");
+    await editor.panel.waitForTitle("Save block");
     await expect(kind).toBeDisabled();
     expect(editor.recorder.setKind("case")).toBe(false);
     expect(editor.recorder.kind).toBe("block");
 
-    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await editor.panel.click("Discard");
+    await editor.panel.click("Discard recording");
     await expect(kind).toBeEnabled();
   });
 
@@ -254,11 +256,9 @@ test.describe("recorder controls follow the recording (ST-5.1, REC-01, MVP-24)",
     await expect(pause).toBeDisabled();
     await expect(finish).toBeEnabled();
 
-    // REC-01: the expanded strip carries pause, resume and cancel on the page too.
-    const target = editor.controller.page!;
-    await expect
-      .poll(async () => target.evaluate(() => window.__atomyChromeState?.()?.mounted))
-      .toBe(true);
+    // REC-01: the page's own strip offers the same choices.
+    const { buttons } = await editor.panel.read("strip");
+    expect(buttons.map((button) => button.name)).toEqual(["Resume", "Stop", "Expand recorder"]);
 
     await page.getByRole("button", { name: "Cancel recording" }).click();
     await expect.poll(() => editor!.recorder.mode).toBe("idle");

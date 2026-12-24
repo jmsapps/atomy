@@ -54,9 +54,11 @@ export function PublishPanel(props: PublishPanelProps): ReactNode {
     <section className="panel" role="region" aria-label="Review and save">
       <div className="panel-head">
         <h2 id="publish-heading">Review and save</h2>
-        <span className="muted" id="publish-count">
-          Ready to save {count}
-        </span>
+        {props.error === "" && (
+          <span className="muted" id="publish-count">
+            Ready to save {count}
+          </span>
+        )}
       </div>
 
       {props.error !== "" && (

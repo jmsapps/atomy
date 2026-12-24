@@ -59,7 +59,6 @@ import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { SharedBlockPanel } from "./workspace/SharedBlockPanel.js";
 import { BlocksPanel } from "./workspace/BlocksPanel.js";
 import { BrowserPanel } from "./workspace/BrowserPanel.js";
-import { SaveStepDialog, type PendingStepReview } from "./workspace/SaveStepDialog.js";
 import { StepProperties } from "./workspace/StepProperties.js";
 import { StepBuilder } from "./workspace/StepBuilder.js";
 import { RecoveryPanel } from "./workspace/RecoveryPanel.js";
@@ -135,11 +134,10 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     reason: null,
   });
   const [pendingCredential, setPendingCredential] = useState<PendingCredentialRequest | null>(null);
-  const [stepReview, setStepReview] = useState<PendingStepReview | null>(null);
   const [recorderBoundaries, setRecorderBoundaries] = useState<RecorderBoundaryMessage[]>([]);
+  const [offeredCase, setOfferedCase] = useState<{ uuid: string; name: string } | null>(null);
   const [recordings, setRecordings] = useState<readonly RecoverableRecording[]>([]);
   const [checkpointError, setCheckpointError] = useState("");
-  const [pendingOperations, setPendingOperations] = useState(0);
   // MVP-26: the insertion that stopped, until it is retried or capture resumes.
   const [insertion, setInsertion] = useState<RecorderEventMessage["insertion"]>(null);
   // REC-04: setup is running at the live page; nothing is captured yet.
@@ -158,11 +156,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     sharedBlock: boolean;
     instructions: readonly string[];
   } | null>(null);
-  const insertRequests = useRef<number | null>(null);
-  const [stopChoice, setStopChoice] = useState(false);
-  // REC-03: Save Step from the Stop prompt opens the same dialog, then proceeds
-  // to review rather than carrying on recording.
-  const [stoppingAfterSave, setStoppingAfterSave] = useState(false);
   const [publishError, setPublishError] = useState("");
   const [recorderSession, setRecorderSession] = useState("");
   const [publishing, setPublishing] = useState(false);
@@ -316,6 +309,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setPublishError("");
         setStagedBlocks([]);
         setOpenCaseUuid(event.caseUuid);
+        return;
+      }
+      if (event.type === "show-case") {
+        const unsaved = draftRef.current.dirty || sharedRef.current?.caseDraft.dirty === true;
+        if (unsaved) setOfferedCase({ uuid: event.caseUuid, name: event.name });
+        else showCase(event.caseUuid);
         return;
       }
       if (event.type === "recordings") {
@@ -547,16 +546,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setRecordingKind(event.kind);
         setKindLocked(event.kindLocked);
         setPendingCredential(event.pendingCredential);
-        setStepReview(event.review);
         setRecorderBoundaries([...event.boundaries]);
-        setPendingOperations(event.pending);
         setInsertion(event.insertion);
         setPreparing(event.preparing);
-        // PROJ-05: Insert on the strip opens the block list in the manager. The
-        // first snapshot only establishes where the count already was.
-        const asked = insertRequests.current;
-        insertRequests.current = event.insertRequests;
-        if (asked !== null && event.insertRequests > asked) setPlace("blocks");
         setRecorderSession(event.sessionId);
         setCredentialsSet(event.credentialsSet);
         setMode(event.mode === "idle" ? "idle" : event.mode);
@@ -700,6 +692,13 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     return result;
   }, []);
 
+  const showCase = useCallback((caseUuid: string): void => {
+    setOfferedCase(null);
+    void send({ type: "open-case", caseUuid }).then((result) => {
+      if (result?.ok === true) setPlace("case");
+    });
+  }, [send]);
+
   const reviewCollectionAgain = (): void => {
     if (collectionSelection.current === null) return;
     setCollectionPreview(null);
@@ -796,6 +795,15 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     if (!connected) return;
     void send({ type: "list-blocks" });
   }, [connected, send]);
+  useEffect(() => {
+    if (!connected) return;
+    const address = new URL(location.href);
+    const linkedCase = address.searchParams.get("case");
+    if (linkedCase === null) return;
+    address.searchParams.delete("case");
+    window.history.replaceState(null, "", address);
+    showCase(linkedCase);
+  }, [connected, showCase]);
   useEffect(() => {
     if (!connected || selectedBlockUuid === null) return;
     void send({ type: "block-usage", blockUuid: selectedBlockUuid });
@@ -965,6 +973,19 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         </nav>
 
         <main className="editor-body">
+          {offeredCase !== null && (
+            <div className="panel-notice" role="status" id="offered-case">
+              <p>{offeredCase.name} was saved. Opening it discards your unsaved changes here.</p>
+              <div className="actions">
+                <button type="button" onClick={() => showCase(offeredCase.uuid)}>
+                  Discard changes and open
+                </button>
+                <button type="button" className="secondary" onClick={() => setOfferedCase(null)}>
+                  Keep editing
+                </button>
+              </div>
+            </div>
+          )}
           {place !== "case" ? (
             place === "reports" ? (
               <ReportsPanel
@@ -1441,7 +1462,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     disabled={busy || preparing || !recordable || (mode === "recording" && !inspecting)}
                     onClick={() => {
                       setInspecting(false);
-                      void send({ type: mode === "paused" ? "resume-recording" : "start-recording" });
+                      void send(
+                        mode === "paused"
+                          ? { type: "resume-recording" }
+                          : { type: "start-recording", purpose: "draft" },
+                      );
                     }}
                   >
                     {mode === "paused" ? "Resume" : "Record"}
@@ -1469,16 +1494,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     type="button"
                     className="secondary"
                     disabled={busy || preparing || (mode !== "recording" && mode !== "paused")}
-                    onClick={() => {
-                      // REC-03: operations left over at Stop are never silently
-                      // turned into a final step. REC-04: a replacement is already
-                      // one step, and Stop returns to its own review.
-                      if (pendingOperations > 0 && replacingStepId === null) {
-                        setStopChoice(true);
-                        return;
-                      }
-                      void send({ type: "finish-recording" });
-                    }}
+                    onClick={() => void send({ type: "finish-recording" })}
                   >
                     Finish
                   </button>
@@ -1568,21 +1584,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                           [replacingStepId],
                           recorderSteps
                             .filter((step) => step.kind !== "screenshot")
-                            .map((step) => ({
-                              kind: step.kind === "manual" ? ("manual" as const) : ("action" as const),
-                              ...(step.action === undefined ? {} : { action: step.action as never }),
-                              ...(step.targetName === undefined && step.targetLabel === undefined
-                                ? {}
-                                : {
-                                    target: {
-                                      ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
-                                      ...(step.targetName === undefined ? {} : { name: step.targetName }),
-                                      ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
-                                    },
-                                  }),
-                              ...(step.value === undefined ? {} : { value: step.value }),
-                              ...(step.unresolved === true ? { unresolved: true } : {}),
-                            })),
+                            .map((step) => step.recorded),
                         );
                         setBrokenLinks(broken.map((step) => ({ id: step.id })));
                         setRecorderSteps([]);
@@ -1602,51 +1604,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                       }}
                     >
                       Cancel
-                    </button>
-                  </div>
-                </section>
-              )}
-
-              {stopChoice && (
-                <section className="panel" role="dialog" aria-label="Unfinished operations">
-                  <p id="unfinished-operations">
-                    {pendingOperations}{" "}
-                    {pendingOperations === 1 ? "operation has" : "operations have"} not been saved
-                    as a step yet.
-                  </p>
-                  <div className="actions">
-                    <button
-                      type="button"
-                      id="stop-save-step"
-                      onClick={() => {
-                        setStopChoice(false);
-                        setStoppingAfterSave(true);
-                        void send({ type: "save-step" });
-                      }}
-                    >
-                      Save Step
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      id="stop-continue"
-                      onClick={() => setStopChoice(false)}
-                    >
-                      Continue recording
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      id="stop-discard-pending"
-                      onClick={() => {
-                        setStopChoice(false);
-                        void (async () => {
-                          await send({ type: "discard-pending" });
-                          await send({ type: "finish-recording" });
-                        })();
-                      }}
-                    >
-                      Discard these operations
                     </button>
                   </div>
                 </section>
@@ -1705,36 +1662,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 busy={busy}
                 onRecover={(sessionId) => void send({ type: "recover-recording", sessionId })}
                 onDiscard={(sessionId) => void send({ type: "discard-recording", sessionId })}
-              />
-
-              <SaveStepDialog
-                review={stepReview}
-                kind={recordingKind}
-                busy={busy}
-                onCancel={() => {
-                  setStoppingAfterSave(false);
-                  void send({ type: "cancel-save-step" });
-                }}
-                onConfirm={(details) => {
-                  void (async () => {
-                    const saved = await send({
-                      type: "confirm-save-step",
-                      text: details.text,
-                      expectedResult: details.expectedResult,
-                      captions: details.captions,
-                      confirmedValues: details.confirmedValues,
-                      ...(details.block === undefined ? {} : { block: details.block }),
-                    });
-                    if (saved?.ok === false) {
-                      setError(saved.error ?? "That step could not be saved.");
-                      return;
-                    }
-                    if (stoppingAfterSave) {
-                      setStoppingAfterSave(false);
-                      await send({ type: "finish-recording" });
-                    }
-                  })();
-                }}
               />
 
               <SavedValuePanel
@@ -1849,43 +1776,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                         },
                       };
                     }
-                    // PROJ-05: an executed insertion is one reference, already bound.
-                    if (step.kind === "block") {
-                      return {
-                        sequences,
-                        step: {
-                          kind: "block" as const,
-                          ...(step.blockRef === undefined ? {} : { blockRef: step.blockRef }),
-                          ...(step.bindings === undefined ? {} : { bindings: step.bindings }),
-                          ...(step.occurrenceId === undefined
-                            ? {}
-                            : { occurrenceId: step.occurrenceId }),
-                        },
-                      };
-                    }
-                    if (step.kind === "manual") {
-                      return {
-                        sequences,
-                        step: {
-                          kind: "manual" as const,
-                          ...(step.value === undefined ? {} : { description: step.value }),
-                        },
-                      };
-                    }
-                    const target = {
-                      ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
-                      ...(step.targetName === undefined ? {} : { name: step.targetName }),
-                      ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
-                    };
                     return {
                       sequences,
                       step: {
-                        kind: (step.kind === "assert" ? "assert" : "action") as never,
+                        ...step.recorded,
                         ...(step.provisional === true ? { provisional: true } : {}),
-                        ...(step.action === undefined ? {} : { action: step.action as never }),
-                        ...(Object.keys(target).length === 0 ? {} : { target }),
-                        ...(step.value === undefined ? {} : { value: step.value }),
-                        ...(step.unresolved === true ? { unresolved: true } : {}),
                       },
                     };
                   });
@@ -1997,7 +1892,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     if (openCaseUuid === null) {
                       // An unsaved draft has no revision to replay, so the old
                       // behaviour stands: record from the page as it is.
-                      void send({ type: "start-recording" }).then((result) => {
+                      void send({ type: "start-recording", purpose: "replacement" }).then((result) => {
                         if (result?.ok !== true) setReplacingStepId(null);
                       });
                       return;

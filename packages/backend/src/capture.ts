@@ -2,6 +2,7 @@ import { MAX_LANDMARKS, type Landmark, type Rect, type StepTarget } from "@atomy
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Page } from "playwright";
+import { bridgeFor } from "./page-bridge.js";
 
 export class CaptureSuppressed extends Error {
   constructor(message: string) {
@@ -242,10 +243,16 @@ export interface CaptureOptions {
 export async function captureViewport(page: Page, options: CaptureOptions): Promise<CaptureResult> {
   const budget = options.timeoutMs ?? 10_000;
 
-  // GUI-05: suspend highlighting before measuring or capturing.
-  await page.evaluate(() => window.__atomySetMode?.("idle")).catch(() => undefined);
-  // REC-01: no Atomy pixel reaches a piece of evidence.
-  await page.evaluate(() => window.__atomyChromeVisible?.(false)).catch(() => undefined);
+  const recorder = bridgeFor(page);
+  await recorder?.call("__atomyChromeVisible", false);
+  try {
+    return await captureConcealed(page, options, budget);
+  } finally {
+    await recorder?.call("__atomyChromeVisible", true);
+  }
+}
+
+async function captureConcealed(page: Page, options: CaptureOptions, budget: number): Promise<CaptureResult> {
   await waitForStableLayout(page, Math.min(budget, 3000));
 
   const before = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
@@ -281,7 +288,6 @@ export async function captureViewport(page: Page, options: CaptureOptions): Prom
         for (const node of document.querySelectorAll("[data-atomy-mask]")) {
           node.removeAttribute("data-atomy-mask");
         }
-        window.__atomyChromeVisible?.(true);
       })
       .catch(() => undefined);
   }

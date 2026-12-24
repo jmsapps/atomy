@@ -3,12 +3,15 @@ import {
   createAdmissionState,
   forgetDocument,
   newUuid,
-  parseStripCommand,
+  operationKey,
   reduceEvents,
+  reviseOperations,
+  type OperationRevision,
+  type NewStep,
+  type StepTarget,
   type RecordedBoundary,
   type AdmissionState,
   type EventSource,
-  instructionFor,
   isSensitive,
   CredentialRefused,
   type CredentialRole,
@@ -18,6 +21,8 @@ import {
   type SetupBoundary,
   type ReducedStep,
   type RejectionReason,
+  type SerializedTarget,
+  suggestedInstruction,
 } from "@atomy/core";
 import type { Frame, Page } from "playwright";
 import { join } from "node:path";
@@ -27,7 +32,7 @@ import {
   type ScreenshotCheckpoint,
 } from "@atomy/core";
 import { captureViewport, CaptureSuppressed } from "./capture.js";
-import { instrumentationSource } from "./instrumentation.js";
+import { bridgeFor } from "./page-bridge.js";
 import type { CredentialPair } from "./step-execution.js";
 
 export type RecorderMode = "idle" | "recording" | "paused" | "stopped";
@@ -143,15 +148,36 @@ export interface RecordedInsertion {
   readonly selfStarting: boolean;
 }
 
-/** REC-03: what Save Step shows for confirmation, before anything is recorded. */
-export interface PendingStepReview {
-  readonly number: number;
-  readonly operations: readonly { kind: string; action?: string; instruction: string }[];
-  /** REC-02: ordinary values captured by typing, each awaiting its own decision. */
-  readonly values: readonly { sequence: number; field: string; value: string }[];
-  readonly checkpoints: readonly { id: string; caption: string }[];
-  /** PROJ-05: the wording an inserted block saved, offered for this step. */
-  readonly suggestion?: string;
+export interface PendingValue {
+  readonly key: number;
+  readonly field: string;
+  readonly value: string;
+}
+
+export type ValueDecision =
+  | { readonly kind: "save"; readonly value: string }
+  | { readonly kind: "bind"; readonly referenceId: string }
+  | { readonly kind: "discard" };
+
+export interface StepDetails {
+  readonly text: string;
+  readonly expectedResult?: string;
+  readonly actions?: ReadonlyMap<number, string>;
+  readonly captions?: ReadonlyMap<number, string>;
+  readonly block?: NonNullable<RecordedBoundary["block"]>;
+  readonly pauseAfter?: string;
+}
+
+export interface RecordedOperation {
+  readonly key: number;
+  readonly step: NewStep;
+  readonly within: readonly StepTarget[];
+  readonly wording?: string;
+}
+
+interface EditState {
+  readonly boundaries: readonly RecordedBoundary[];
+  readonly revisions: ReadonlyMap<number, OperationRevision>;
 }
 
 /** NAV-01: how long after a navigation its redirects are still the same action. */
@@ -169,8 +195,8 @@ function groupValues(events: readonly RecorderEvent[]): Map<string, ValueGroup> 
   const groups = new Map<string, ValueGroup>();
   for (const event of events) {
     if (event.value === undefined || event.value === "") continue;
-    if (event.sensitive === true || event.credential !== undefined) continue;
-    if (event.type !== "input-commit" && event.type !== "change") continue;
+    if (event.sensitive === true || event.credential !== undefined || event.confirmed === true) continue;
+    if (event.type !== "input-commit") continue;
 
     const field = event.target?.label ?? event.target?.name ?? "this control";
     const key = `${field}|${event.target?.tag ?? ""}|${event.target?.inputType ?? ""}`;
@@ -185,10 +211,9 @@ function groupValues(events: readonly RecorderEvent[]): Map<string, ValueGroup> 
   return groups;
 }
 
-function pendingCredentialFrom(event: RecorderEvent): PendingCredential | null {
-  const selector = event.selector;
-  const mode = event.requestMode;
-  if (selector === undefined || mode === undefined) return null;
+function pendingCredentialFrom(event: RecorderEvent, mode: "use" | "create"): PendingCredential | null {
+  const selector = event.observed?.selector;
+  if (selector === undefined) return null;
   let site: string;
   try {
     site = new URL(event.frameUrl).origin;
@@ -237,16 +262,21 @@ export class RecorderSession {
   /** REC-03: the confirmed step boundaries, in order, over this recording. */
   #boundaries: RecordedBoundary[] = [];
   #confirmedThrough = 0;
-  #review: PendingStepReview | null = null;
+  #reviewing = false;
+  #restored: readonly ReducedStep[] = [];
+  #recoveredFrom: string | null = null;
+  #revisions = new Map<number, OperationRevision>();
+  #undoable: EditState[] = [];
+  #redoable: EditState[] = [];
+  #insertionCancelled = false;
   /** PROJ-05: capture is suspended while a block runs, so its actions are not recorded. */
   #executing = false;
   /** MVP-26: this pause exists so the analyst can correct the page by hand. */
   #correcting = false;
   #insertion: InsertionFailure | null = null;
-  #insertRequests = 0;
   #edit: RecordingEdit | null = null;
-  #valueGroups: ReturnType<typeof groupValues> = new Map();
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
+  readonly #pickListeners = new Set<(event: RecorderEvent) => void>();
   /** SHOT-01: previews stay local and never enter a definition. */
   readonly #previews = new Map<string, string>();
   #artifactsRoot = join(process.cwd(), "artifacts", "previews");
@@ -300,18 +330,15 @@ export class RecorderSession {
     return this.#insertion;
   }
 
-  get insertRequests(): number {
-    return this.#insertRequests;
-  }
-
   get approvedOrigins(): readonly string[] {
     return [...this.#approvedOrigins];
   }
 
-  /** PROJ-05: the strip asks for the block list; the manager offers the choice. */
-  requestInsert(): void {
-    this.#insertRequests += 1;
-    this.#publish();
+  onPick(listener: (event: RecorderEvent) => void): () => void {
+    this.#pickListeners.add(listener);
+    return () => {
+      this.#pickListeners.delete(listener);
+    };
   }
 
   /**
@@ -358,9 +385,14 @@ export class RecorderSession {
   }
 
   steps(): readonly ReducedStep[] {
-    return reduceEvents(
-      this.#events,
-      this.#startPath === undefined ? {} : { seedStartPath: this.#startPath },
+    return this.#reduce(this.#events);
+  }
+
+  #reduce(events: readonly RecorderEvent[]): readonly ReducedStep[] {
+    const seeded = this.#restored.length === 0 && this.#startPath !== undefined;
+    return reviseOperations(
+      [...this.#restored, ...reduceEvents(events, seeded ? { seedStartPath: this.#startPath! } : {})],
+      this.#revisions,
     );
   }
 
@@ -383,15 +415,21 @@ export class RecorderSession {
    */
   async captureCheckpoint(
     page: Page,
-    options: { caption?: string; checkpointId?: string; preserve?: ScreenshotCheckpoint } = {},
+    options: {
+      caption?: string;
+      checkpointId?: string;
+      preserve?: ScreenshotCheckpoint;
+      insert?: boolean;
+    } = {},
   ): Promise<ScreenshotCheckpoint> {
+    await this.flushPendingEdits(page);
     const resumeTo = this.#mode;
     // SHOT-01: a recapture refreshes the same checkpoint and keeps its ID.
     const id = options.preserve?.id ?? options.checkpointId ?? `shot-${this.#previews.size + 1}`;
     // REC-03: the checkpoint's position is reserved when the analyst asks for it.
     // Capture is asynchronous, so anything the page does while it runs must land
     // after this screenshot, not before it.
-    const reserved = this.#mode === "recording" ? ++this.#ordinal : null;
+    const reserved = this.#mode === "recording" && options.insert !== false ? ++this.#ordinal : null;
     const path = join(this.#artifactsRoot, `${id}.png`);
 
     // CRED-02: every bound value is masked in evidence, not only the session pair.
@@ -402,7 +440,11 @@ export class RecorderSession {
     ].filter((value) => value !== "");
 
     try {
-      const result = await captureViewport(page, { path, echoes });
+      const result = await captureViewport(page, {
+        path,
+        echoes,
+        ...(options.preserve?.scope === "fullPage" ? { fullPage: true } : {}),
+      });
       const previous = options.preserve;
       // A recapture keeps the analyst's required and removed choices, matched by name.
       const choices = new Map(
@@ -448,10 +490,6 @@ export class RecorderSession {
           checkpoint,
         });
       }
-      await page
-        .mainFrame()
-        .evaluate((caption) => window.__atomyCaptureFeedback?.(caption), checkpoint.caption)
-        .catch(() => undefined);
       this.#publish();
       return checkpoint;
     } finally {
@@ -460,6 +498,18 @@ export class RecorderSession {
       await this.#applyMode(page).catch(() => undefined);
     }
 
+  }
+
+  recapture(page: Page, preserve: ScreenshotCheckpoint): Promise<ScreenshotCheckpoint> {
+    return this.captureCheckpoint(page, { preserve, insert: false });
+  }
+
+  approves(url: string): boolean {
+    try {
+      return this.#approvedOrigins.includes(new URL(url).origin);
+    } catch {
+      return false;
+    }
   }
 
   configure(approvedOrigins: readonly string[], startPath: string): void {
@@ -482,9 +532,7 @@ export class RecorderSession {
     if (this.#mode === "stopped" || this.#mode === "idle") {
       this.#events = [];
       this.#acknowledged = 0;
-      this.#boundaries = [];
-      this.#confirmedThrough = 0;
-      this.#ordinal = 0;
+      this.#forgetEdits();
       if (this.#recorded) this.#startPath = undefined;
       this.#recorded = true;
       // REC-04: a new recording belongs to no edit until one is prepared for it.
@@ -502,16 +550,20 @@ export class RecorderSession {
     this.#causeAvailable = false;
     this.#navigatedAt = null;
     this.#chainKind = "caused";
-    await this.#install(page);
     await this.#applyMode(page);
     this.#publish();
   }
 
-  async #install(page: Page): Promise<void> {
-    const source = instrumentationSource(this.sessionId);
-    for (const frame of page.frames()) {
-      await frame.evaluate(source).catch(() => undefined);
-    }
+  #forgetEdits(): void {
+    this.#boundaries = [];
+    this.#confirmedThrough = 0;
+    this.#ordinal = 0;
+    this.#restored = [];
+    this.#recoveredFrom = null;
+    this.#revisions = new Map();
+    this.#undoable = [];
+    this.#redoable = [];
+    this.#reviewing = false;
   }
 
   async pause(
@@ -551,6 +603,7 @@ export class RecorderSession {
     if (this.#mode !== "recording") throw new Error("Recording is not in progress.");
     if (this.#executing) throw new Error("A block is already running.");
     this.#executing = true;
+    this.#insertionCancelled = false;
     this.#insertion = null;
     await this.#applyMode(page);
     this.#publish();
@@ -599,6 +652,14 @@ export class RecorderSession {
     this.#publish();
   }
 
+  cancelInsertion(): void {
+    if (this.#executing) this.#insertionCancelled = true;
+  }
+
+  get insertionCancelled(): boolean {
+    return this.#insertionCancelled;
+  }
+
   /** The insertion ended without a verdict, so capture simply goes back on. */
   async abandonInsertion(page: Page): Promise<void> {
     if (!this.#executing) return;
@@ -645,6 +706,9 @@ export class RecorderSession {
     this.#insertion = null;
     this.#events = [];
     this.#acknowledged = 0;
+    this.#pauseReason = null;
+    this.#gapFlagged = false;
+    this.#forgetEdits();
     if (page !== null) await this.#teardown(page);
     this.#publish();
   }
@@ -654,29 +718,12 @@ export class RecorderSession {
    * a fresh instrumentation instance that starts idle, so the current mode has to
    * be reapplied against the new DOM.
    */
-  /** REC-01: the strip belongs on an approved page, and only on the main frame. */
-  async mountChrome(page: Page): Promise<void> {
-    const url = page.url();
-    let origin: string;
-    try {
-      origin = new URL(url).origin;
-    } catch {
-      return;
-    }
-    const approved = this.#approvedOrigins.includes(origin);
-    await page
-      .mainFrame()
-      .evaluate((visible) => window.__atomyMountChrome?.(visible), approved)
-      .catch(() => undefined);
-    if (approved) await this.#applyMode(page).catch(() => undefined);
-  }
-
   async reattach(page: Page): Promise<void> {
     await this.#applyMode(page);
   }
 
   async inspect(page: Page): Promise<void> {
-    await page.evaluate(() => window.__atomySetMode?.("inspect")).catch(() => undefined);
+    await bridgeFor(page)?.call("__atomySetMode", "inspect");
   }
 
   async #applyMode(page: Page): Promise<void> {
@@ -686,194 +733,270 @@ export class RecorderSession {
           ? "paused"
           : "idle"
         : "record";
-    for (const frame of page.frames()) {
-      await frame.evaluate((next) => window.__atomySetMode?.(next), wanted).catch(() => undefined);
-    }
+    await bridgeFor(page)?.callEverywhere("__atomySetMode", wanted);
   }
 
   /** GUI-06: detach observers, invalidate the session and prevent further capture. */
   async #teardown(page: Page): Promise<void> {
-    for (const frame of page.frames()) {
-      await frame.evaluate(() => window.__atomyTeardown?.()).catch(() => undefined);
-    }
+    await bridgeFor(page)?.callEverywhere("__atomyTeardown");
   }
 
   // ------------------------------------------------------------------ events
 
-  /**
-   * CRED-02: a strip command is accepted on its name alone, from the approved main
-   * frame of the page the controller currently owns. The page never holds a token:
-   * the authority is where the call physically came from, which only the controller
-   * can attest. Anything that binds a value or publishes an edit stays on the
-   * manager's authenticated channel and is not reachable from here.
-   */
-  /**
-   * REC-03: Save Step collects every operation since the last confirmed boundary
-   * into one numbered instruction and keeps the recording going on the same page.
-   * Nothing is published here: the boundary travels with the draft to final Save.
-   */
-  /**
-   * REC-03: Save Step pauses capture and opens the review. Nothing is confirmed
-   * here — the operations stay exactly as they are until the analyst answers.
-   */
-  async requestSaveStep(page: Page | null): Promise<PendingStepReview | null> {
-    if (this.#mode !== "recording") return null;
-    if (this.pendingOperations === 0) return null;
-    await this.#flushPendingEdits(page);
-    const grouped = groupValues(this.#events.filter((event) => event.sequence > this.#confirmedThrough));
-    this.#valueGroups = grouped;
-    this.#review = this.#reviewOf();
+  async requestSaveStep(page: Page | null): Promise<boolean> {
+    if (this.#mode === "idle" || this.#mode === "stopped" || this.#executing) return false;
+    if (this.#mode === "recording") await this.flushPendingEdits(page);
+    if (this.pendingOperations === 0) return false;
+    this.#reviewing = true;
     this.#mode = "paused";
     this.#pauseReason = "Capture is paused while you review this step.";
     if (page !== null) await this.#applyMode(page);
     this.#publish();
-    return this.#review;
+    return true;
   }
 
-  get review(): PendingStepReview | null {
-    return this.#review;
+  get reviewing(): boolean {
+    return this.#reviewing;
   }
 
-  /** REC-03: Cancel keeps every operation, and recording carries on. */
   async cancelSaveStep(page: Page | null): Promise<void> {
-    if (this.#review === null) return;
-    this.#review = null;
-    this.#mode = "recording";
-    this.#pauseReason = null;
+    if (this.#reviewing) await this.#returnToCapture(page);
+  }
+
+  async #returnToCapture(page: Page | null, paused: string | null = null): Promise<void> {
+    this.#reviewing = false;
+    this.#mode = paused === null ? "recording" : "paused";
+    this.#pauseReason = paused;
     if (page !== null) await this.#applyMode(page);
     this.#publish();
   }
 
-  /**
-   * REC-02 / REC-03: confirming records the boundary and applies the data
-   * decisions. A value the analyst did not confirm keeps its unresolved marker
-   * and loses its text, so nothing unreviewed is persisted with the draft.
-   */
-  async confirmSaveStep(
-    page: Page | null,
-    details: {
-      text: string;
-      expectedResult?: string;
-      captions?: Readonly<Record<string, string>>;
-      confirmedValues?: readonly number[];
-      block?: { uuid: string; id: string; name: string; start: "recorded" | "current" };
-    },
-  ): Promise<RecordedBoundary | null> {
-    if (this.#review === null) return null;
-    if (details.text.trim() === "") throw new Error("A step needs a readable instruction.");
-
-    // REC-02: a confirmed value becomes the case's test data. One left unconfirmed
-    // stays in the draft for review, carrying its unresolved marker, and never
-    // reaches storage.
-    const keep = new Set(details.confirmedValues ?? []);
-    for (const group of this.#valueGroups.values()) {
-      if (!keep.has(group.sequence)) continue;
-      for (const sequence of group.sequences) this.#confirmValue(sequence);
-    }
-    for (const [id, caption] of Object.entries(details.captions ?? {})) {
-      this.#recaption(id, caption);
-    }
-
-    this.#review = null;
-    this.#mode = "recording";
-    this.#pauseReason = null;
-    if (page !== null) await this.#applyMode(page);
-
-    return this.saveStep({
-      text: details.text.trim(),
-      ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
-      ...(details.block === undefined ? {} : { block: details.block }),
-    });
-  }
-
-  /** REC-02: the analyst confirmed this value as the case's test data. */
-  #confirmValue(sequence: number): void {
-    this.#events = this.#events.map((event) =>
-      event.sequence === sequence ? { ...event, confirmed: true } : event,
-    );
-  }
-
-  #recaption(checkpointId: string, caption: string): void {
-    const trimmed = caption.trim();
-    if (trimmed === "") return;
-    this.#events = this.#events.map((event) =>
-      event.type === "screenshot" && event.checkpoint?.id === checkpointId
-        ? { ...event, checkpoint: { ...event.checkpoint, caption: trimmed } }
-        : event,
-    );
-  }
-
-  /** REC-02: a completed edit is flushed before the boundary it belongs to. */
-  async #flushPendingEdits(page: Page | null): Promise<void> {
-    if (page === null) return;
-    await page
-      .evaluate(() => {
-        const active = document.activeElement as HTMLElement | null;
-        if (active !== null && typeof active.blur === "function") active.blur();
-      })
-      .catch(() => undefined);
-    // The commit arrives through the binding, so give it the turn it needs.
-    await page.waitForTimeout(50).catch(() => undefined);
-  }
-
-  /** REC-03: the operations, data proposals and captions this step would carry. */
-  #reviewOf(): PendingStepReview {
-    const from = this.#confirmedThrough + 1;
-    const pending = this.#events.filter((event) => event.sequence >= from);
-    const reduced = reduceEvents(pending);
-
-    return {
-      number: this.#boundaries.length + 1,
-      operations: reduced.map((entry) => ({
-        kind: entry.step.kind,
-        ...(entry.step.action === undefined ? {} : { action: entry.step.action }),
-        instruction: instructionFor({ id: "", enabled: true, ...entry.step }),
-      })),
-      // REC-02: one proposal per control, however many events the page emitted
-      // while it was edited. The latest value is the one under review.
-      values: [...groupValues(pending).values()].map((group) => ({
-        sequence: group.sequence,
-        field: group.field,
-        value: group.value,
-      })),
-      checkpoints: pending
-        .filter((event) => event.type === "screenshot" && event.checkpoint !== undefined)
-        .map((event) => ({
-          id: event.checkpoint!.id,
-          caption: event.checkpoint!.caption,
-        })),
-      // PROJ-05: a step that is one inserted block offers the block's own wording.
-      ...(() => {
-        const inserted = pending.filter((event) => event.type === "block-insert");
-        const only = reduced.length === 1 && inserted.length === 1 ? inserted[0] : undefined;
-        return only?.wording === undefined ? {} : { suggestion: only.wording };
-      })(),
-    };
-  }
-
-  saveStep(
-    details: {
-      text?: string;
-      expectedResult?: string;
-      block?: { uuid: string; id: string; name: string; start: "recorded" | "current" };
-    } = {},
-  ): RecordedBoundary | null {
-    if (this.#mode !== "recording") return null;
-    const from = this.#confirmedThrough + 1;
-    const to = this.#ordinal;
-    if (to < from) return null;
+  async confirmSaveStep(page: Page | null, details: StepDetails): Promise<RecordedBoundary | null> {
+    if (!this.#reviewing) return null;
+    const text = details.text.trim();
+    if (text === "") throw new Error("A step needs a readable instruction.");
+    if (this.pendingValues.length > 0) throw new Error("Decide how to use each typed value first.");
+    this.#confirmSelections();
+    this.#reword(details);
 
     const boundary: RecordedBoundary = {
-      from,
-      to,
-      ...(details.text === undefined ? {} : { text: details.text }),
-      ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
+      from: this.#confirmedThrough + 1,
+      to: this.#ordinal,
+      text,
+      ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult.trim() }),
       ...(details.block === undefined ? {} : { block: details.block }),
     };
     this.#boundaries.push(boundary);
-    this.#confirmedThrough = to;
-    this.#publish();
+    this.#confirmedThrough = boundary.to;
+    this.#undoable = [];
+    this.#redoable = [];
+    await this.#returnToCapture(page, details.pauseAfter ?? null);
     return boundary;
+  }
+
+  #confirmSelections(): void {
+    this.#events = this.#events.map((event) =>
+      event.type === "change" && event.value !== undefined ? { ...event, confirmed: true } : event,
+    );
+  }
+
+  #revise(key: number, revision: OperationRevision): void {
+    this.#revisions.set(key, { ...this.#revisions.get(key), ...revision });
+  }
+
+  #reword(details: Pick<StepDetails, "actions" | "captions">): void {
+    const recorded = new Map(this.steps().map((entry) => [operationKey(entry), entry.step]));
+    for (const [key, text] of details.actions ?? []) {
+      const step = recorded.get(key);
+      const showsCredentialAlias =
+        step?.value?.startsWith("{credential:") === true &&
+        step.description === undefined &&
+        text.trim() === suggestedInstruction(step);
+      if (text.trim() !== "" && !showsCredentialAlias) this.#revise(key, { description: text.trim() });
+    }
+    for (const [key, caption] of details.captions ?? []) {
+      const checkpoint = recorded.get(key)?.checkpoint;
+      const trimmed = caption.trim();
+      if (trimmed === "") continue;
+      this.#revise(key, {
+        caption: trimmed,
+        ...(checkpoint === undefined ? {} : { checkpoint: { ...checkpoint, caption: trimmed } }),
+      });
+    }
+  }
+
+  get pendingValues(): readonly PendingValue[] {
+    const pending = this.#events.filter((event) => event.sequence > this.#confirmedThrough);
+    return [...groupValues(pending).values()].map(({ sequence, field, value }) => ({
+      key: sequence,
+      field,
+      value,
+    }));
+  }
+
+  decideValue(key: number, decision: ValueDecision): void {
+    const pending = this.#events.filter((event) => event.sequence > this.#confirmedThrough);
+    const group = [...groupValues(pending).values()].find((entry) => entry.sequence === key);
+    if (group === undefined) return;
+    const members = new Set(group.sequences);
+    if (decision.kind === "discard") this.#revise(key, { removed: true });
+    this.#events = this.#events.flatMap((event) => {
+      if (!members.has(event.sequence)) return [event];
+      if (decision.kind === "discard") return [{ ...event, value: "", confirmed: true }];
+      if (decision.kind === "save") {
+        return [{ ...event, value: event.sequence === key ? decision.value : event.value ?? "", confirmed: true }];
+      }
+      const { value: _typed, ...rest } = event;
+      return [{ ...rest, sensitive: true, credential: decision.referenceId }];
+    });
+    this.#publish();
+  }
+
+  addCheck(
+    page: Page,
+    target: SerializedTarget | undefined,
+    check: Pick<RecorderEvent, "property" | "operator" | "expected" | "requireOrder" | "scope" | "timeoutMs"> & {
+      readonly instruction?: string;
+    },
+  ): void {
+    if (this.#mode !== "recording") throw new Error("Resume recording before adding a check.");
+    const { instruction, ...details } = check;
+    this.#ordinal += 1;
+    this.#events.push({
+      sessionId: this.sessionId,
+      documentId: "check",
+      frameUrl: page.url(),
+      sequence: this.#ordinal,
+      type: "check",
+      ...(target === undefined ? {} : { target }),
+      ...details,
+    });
+    if (instruction !== undefined && instruction.trim() !== "") {
+      this.#revise(this.#ordinal, { description: instruction.trim() });
+    }
+    this.#publish();
+  }
+
+  requestCredential(event: RecorderEvent, mode: "use" | "create"): boolean {
+    const proposed = pendingCredentialFrom(event, mode);
+    if (proposed === null) return false;
+    this.#pendingCredential = proposed;
+    this.#publish();
+    return true;
+  }
+
+  operations(position: number | "pending"): readonly RecordedOperation[] {
+    const boundary = position === "pending" ? undefined : this.#boundaries[position];
+    const from = position === "pending" ? this.#confirmedThrough + 1 : (boundary?.from ?? 0);
+    const to = position === "pending" ? Number.POSITIVE_INFINITY : (boundary?.to ?? 0);
+    const first = position === "pending" ? this.#boundaries.length === 0 : position === 0;
+    return this.steps()
+      .filter((entry) => {
+        const key = operationKey(entry);
+        return key === 0 ? first : key >= from && key <= to;
+      })
+      .map((entry) => {
+        const key = operationKey(entry);
+        const event = this.#events.find((candidate) => candidate.sequence === key);
+        return {
+          key,
+          step: entry.step,
+          within: event?.target?.within ?? [],
+          ...(event?.wording === undefined ? {} : { wording: event.wording }),
+        };
+      });
+  }
+
+  discardOperation(key: number): void {
+    this.#revise(key, { removed: true });
+    this.#publish();
+  }
+
+  refineOperation(key: number, scope: StepTarget | undefined): void {
+    if (scope !== undefined) this.#revise(key, { scope });
+    this.#publish();
+  }
+
+  replaceCheckpoint(key: number, checkpoint: ScreenshotCheckpoint): void {
+    this.#revise(key, { checkpoint, caption: checkpoint.caption });
+    this.#publish();
+  }
+
+  editStep(index: number, details: Omit<StepDetails, "block">): void {
+    const boundary = this.#boundaries[index];
+    if (boundary === undefined) return;
+    if (details.text.trim() === "") throw new Error("A step needs a readable instruction.");
+    this.#undoable.push(this.#editState());
+    this.#redoable = [];
+    this.#reword(details);
+    this.#boundaries = this.#boundaries.map((entry, position) =>
+      position === index
+        ? { ...entry, text: details.text.trim(), expectedResult: (details.expectedResult ?? "").trim() }
+        : entry,
+    );
+    this.#publish();
+  }
+
+  #editState(): EditState {
+    return { boundaries: [...this.#boundaries], revisions: new Map(this.#revisions) };
+  }
+
+  get canUndo(): boolean {
+    return this.#undoable.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.#redoable.length > 0;
+  }
+
+  undo(): void {
+    this.#exchange(this.#undoable, this.#redoable);
+  }
+
+  redo(): void {
+    this.#exchange(this.#redoable, this.#undoable);
+  }
+
+  #exchange(from: EditState[], to: EditState[]): void {
+    const state = from.pop();
+    if (state === undefined) return;
+    to.push(this.#editState());
+    this.#boundaries = [...state.boundaries];
+    this.#revisions = new Map(state.revisions);
+    this.#publish();
+  }
+
+  get recordingId(): string {
+    return this.#recoveredFrom ?? this.sessionId;
+  }
+
+  get recovered(): boolean {
+    return this.#recoveredFrom !== null;
+  }
+
+  restore(checkpoint: RecordingCheckpoint): void {
+    if (this.#mode === "recording" || this.#mode === "paused") {
+      throw new Error("Finish or cancel the recording in progress first.");
+    }
+    this.#events = [];
+    this.#forgetEdits();
+    this.#restored = checkpoint.steps;
+    this.#boundaries = [...checkpoint.boundaries];
+    this.#confirmedThrough = checkpoint.boundaries.at(-1)?.to ?? 0;
+    this.#ordinal = this.#confirmedThrough;
+    this.#recoveredFrom = checkpoint.sessionId;
+    this.#kind = checkpoint.kind;
+    this.#edit = checkpoint.edit;
+    this.#startPath = checkpoint.startPath ?? undefined;
+    this.#recorded = true;
+    this.#gapFlagged = false;
+    this.#mode = "paused";
+    this.#pauseReason = "This recording was recovered for review.";
+    this.#publish();
+  }
+
+  async flushPendingEdits(page: Page | null): Promise<void> {
+    await bridgeFor(page)?.callEverywhere("__atomyFlush");
   }
 
   /**
@@ -890,11 +1013,11 @@ export class RecorderSession {
           : event,
       );
     return {
-      sessionId: this.sessionId,
+      sessionId: this.recordingId,
       kind: this.#kind,
       startPath: this.#startPath ?? null,
       boundaries: this.#boundaries.map((boundary) => ({ ...boundary })),
-      steps: reduceEvents(confirmed),
+      steps: this.#reduce(confirmed),
       edit: this.#edit === null ? null : { ...this.#edit },
     };
   }
@@ -906,65 +1029,17 @@ export class RecorderSession {
   discardPending(): void {
     this.#events = this.#events.filter((event) => event.sequence <= this.#confirmedThrough);
     this.#ordinal = this.#confirmedThrough;
-    this.#review = null;
+    this.#reviewing = false;
     this.#publish();
   }
 
   /** REC-03: operations captured since the last confirmed boundary. */
   get pendingOperations(): number {
-    return Math.max(0, this.#ordinal - this.#confirmedThrough);
+    return this.operations("pending").filter((operation) => operation.key !== 0).length;
   }
 
   get boundaries(): readonly RecordedBoundary[] {
     return [...this.#boundaries];
-  }
-
-  async handleStripCommand(raw: unknown, source: EventSource, page: Page): Promise<boolean> {
-    if (!source.current || !source.mainFrame) return false;
-    const origin = (() => {
-      try {
-        return new URL(source.frameUrl).origin;
-      } catch {
-        return null;
-      }
-    })();
-    if (origin === null || !this.#approvedOrigins.includes(origin)) return false;
-
-    const command = parseStripCommand(raw);
-    if (command === null) return false;
-
-    switch (command.type) {
-      case "start-recording":
-        await this.start(page);
-        return true;
-      case "save-step":
-        // REC-03: the strip asks; the review opens in the manager.
-        return (await this.requestSaveStep(page)) !== null;
-      case "stop-recording":
-        await this.finish(page);
-        return true;
-      case "pause-recording":
-        await this.pause(page, "Capture paused from the recorder controls.");
-        return true;
-      case "resume-recording":
-        await this.resume(page);
-        return true;
-      case "take-screenshot":
-        await this.captureCheckpoint(page, { caption: "the current view" });
-        return true;
-      case "cancel-recording":
-        await this.cancel(page);
-        return true;
-      case "kind-case":
-        return this.setKind("case");
-      case "kind-block":
-        return this.setKind("block");
-      case "insert-block":
-        // PROJ-05: the strip asks; the block is chosen in the manager.
-        if (this.#mode !== "recording") return false;
-        this.requestInsert();
-        return true;
-    }
   }
 
   handleRawEvent(raw: unknown, source?: EventSource): void {
@@ -983,14 +1058,14 @@ export class RecorderSession {
       return;
     }
 
-    // CRED-01: a request for a saved value is a selection, not an operation. It
-    // opens the manager's prompt and never joins the recorded stream.
-    if (result.event.type === "credential-request") {
-      const proposed = pendingCredentialFrom(result.event);
-      if (proposed === null) return;
-      this.#pendingCredential = proposed;
-      this.#acknowledged = result.event.sequence;
+    if (result.event.type === "check" || result.event.type === "credential-request" || result.event.type === "screenshot") {
+      this.#rejected.push("privileged-field");
       this.#publish();
+      return;
+    }
+    if (result.event.type === "pick") {
+      this.#acknowledged = result.event.sequence;
+      for (const listener of this.#pickListeners) listener(result.event);
       return;
     }
 
@@ -1221,16 +1296,12 @@ export class RecorderSession {
    * focus later leaves the control.
    */
   async #applyWithoutCapture(page: Page, selector: string, apply: () => Promise<void>): Promise<void> {
-    await page.evaluate(() => window.__atomyControllerFill?.(true)).catch(() => undefined);
+    await bridgeFor(page)?.call("__atomyControllerFill", true);
     try {
       await apply();
     } finally {
-      await page
-        .evaluate((target) => {
-          window.__atomyControllerFilled?.(target);
-          window.__atomyControllerFill?.(false);
-        }, selector)
-        .catch(() => undefined);
+      await bridgeFor(page)?.call("__atomyControllerFilled", selector);
+      await bridgeFor(page)?.call("__atomyControllerFill", false);
     }
   }
 
@@ -1365,19 +1436,19 @@ export class RecorderSession {
           ? this.#credentials.username
           : this.#credentials.password;
 
-      await this.#applyWithoutCapture(page, mapping.selector, () => locator.fill(value));
+      const describe = await locator.evaluate((node) => {
+        const element = node as HTMLInputElement;
+        const label =
+          element.getAttribute("aria-label") ??
+          (element.id !== ""
+            ? (document.querySelector(`label[for="${CSS.escape(element.id)}"]`)?.textContent ?? "")
+            : "");
+        return { tag: element.tagName.toLowerCase(), label: label.trim(), type: element.type };
+      });
 
-      if (this.#mode === "recording") {
-        const describe = await locator.evaluate((node) => {
-          const element = node as HTMLInputElement;
-          const label =
-            element.getAttribute("aria-label") ??
-            (element.id !== ""
-              ? (document.querySelector(`label[for="${CSS.escape(element.id)}"]`)?.textContent ?? "")
-              : "");
-          return { tag: element.tagName.toLowerCase(), label: label.trim(), type: element.type };
-        });
-
+      await this.#applyWithoutCapture(page, mapping.selector, async () => {
+        await locator.fill(value);
+        if (this.#mode !== "recording") return;
         this.#ordinal += 1;
         this.#events.push({
           sessionId: this.sessionId,
@@ -1389,7 +1460,7 @@ export class RecorderSession {
           sensitive: true,
           credential: mapping.credential,
         });
-      }
+      });
     }
     this.#publish();
   }
@@ -1397,49 +1468,5 @@ export class RecorderSession {
   /** Credential-bound fills carry an alias, so the step is portable (FORM-05). */
   aliasFor(mapping: FillMapping): string {
     return `{credential: ${mapping.credential}}`;
-  }
-}
-
-declare global {
-  interface Window {
-    __atomySetMode?: (mode: string) => string;
-    __atomyTeardown?: () => void;
-    __atomyDocumentId?: () => string;
-    __atomyControllerFill?: (active: boolean) => boolean;
-    __atomyControllerFilled?: (selector: string) => void;
-    __atomyEmit?: (payload: unknown) => void;
-    __atomyCommand?: (payload: unknown) => Promise<boolean>;
-    __atomyMountChrome?: (visible?: boolean) => boolean;
-    __atomyChromeVisible?: (visible: boolean) => boolean;
-    __atomyCaptureFeedback?: (caption: string) => boolean;
-    __atomyCaptureStatus?: () => string | null;
-    __atomySetPickModifier?: (modifier: string) => string;
-    __atomyConfirmCheck?: () => boolean;
-    __atomyCancelMenu?: () => boolean;
-    __atomyMenuAction?: (label: string) => boolean;
-    __atomyCheckEditor?: () => {
-      properties: string[];
-      operators: string[];
-      expected: string;
-      requireOrder: boolean;
-    } | null;
-    __atomySelectProperty?: (name: string) => boolean;
-    __atomyMenuState?: () => {
-      open: boolean;
-      head: string;
-      target: { role?: string; name?: string; matchCount: number } | null;
-      left: number;
-      top: number;
-      right: number;
-      bottom: number;
-    } | null;
-    __atomyChromeState?: () => {
-      mounted: boolean;
-      hosts: number;
-      dock: string;
-      expanded: boolean;
-      mode: string;
-      reachable: boolean;
-    };
   }
 }

@@ -56,12 +56,16 @@ for (const target of TARGETS) {
       // 3. record the sign-in
       const targetPage = editor.controller.page!;
       await page.getByRole("button", { name: "Record", exact: true }).click();
+      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await page.getByRole("button", { name: "Find form fields" }).click();
       await page.getByRole("checkbox", { name: "Confirm Email" }).check();
       await page.getByRole("checkbox", { name: "Confirm Password" }).check();
       await page.getByRole("button", { name: "Fill selected fields" }).click();
       await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
         PRACTICE_ACCOUNT.email,
+      );
+      await expect(targetPage.getByLabel("Password", { exact: true })).toHaveValue(
+        PRACTICE_ACCOUNT.password,
       );
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
@@ -88,7 +92,7 @@ for (const target of TARGETS) {
       await expect(page.locator("#landmark-review")).toBeVisible();
       await expect(page.locator("#checkpoint-preview")).toBeVisible();
 
-      await stopRecording(page, "Record the customer journey.");
+      await stopRecording(editor, page, "Record the customer journey.");
       await page.getByRole("button", { name: "Insert recorded steps" }).click();
 
       await page.getByRole("button", { name: "Add check" }).click();

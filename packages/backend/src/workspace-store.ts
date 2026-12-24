@@ -843,6 +843,12 @@ export class WorkspaceStore {
   // ------------------------------------------------------------------ cases
 
   /** EDIT-06: a TCID is unique per workspace, and an archived one stays reserved. */
+  takenIds(workspaceId: string): readonly string[] {
+    return this.#prepare("SELECT tcid FROM cases WHERE workspace_id = ?")
+      .all(workspaceId)
+      .map((row) => text(row as SqlRow, "tcid"));
+  }
+
   createCase(workspaceId: string, tcid: string, name: string): string {
     return this.#create(workspaceId, tcid, name, "case");
   }

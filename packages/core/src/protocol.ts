@@ -1,3 +1,4 @@
+import type { NewStep } from "./case-draft.js";
 import {
   CREDENTIAL_ROLES,
   type CredentialRole,
@@ -106,20 +107,6 @@ export interface SaveStepCommand {
   readonly type: "save-step";
 }
 
-export interface CancelSaveStepCommand {
-  readonly type: "cancel-save-step";
-}
-
-export interface ConfirmSaveStepCommand {
-  readonly type: "confirm-save-step";
-  readonly text: string;
-  readonly expectedResult?: string;
-  readonly captions?: Readonly<Record<string, string>>;
-  readonly confirmedValues?: readonly number[];
-  /** REC-03: Save as Block stages this step as a reusable definition. */
-  readonly block?: { readonly name: string; readonly start: "recorded" | "current" };
-}
-
 export interface SetProjectUrlCommand {
   readonly type: "set-project-url";
   readonly url: string;
@@ -140,9 +127,13 @@ export interface ClearCredentialsCommand {
   readonly type: "clear-credentials";
 }
 
+export interface StartRecordingCommand {
+  readonly type: "start-recording";
+  readonly purpose: "draft" | "replacement";
+}
+
 export interface RecorderCommand {
   readonly type:
-    | "start-recording"
     | "pause-recording"
     | "resume-recording"
     | "finish-recording"
@@ -398,11 +389,9 @@ export type CommandBody =
   | FillCredentialCommand
   | CancelCredentialRequestCommand
   | SaveStepCommand
-  | CancelSaveStepCommand
-  | ConfirmSaveStepCommand
+  | StartRecordingCommand
   | RecoverRecordingCommand
   | DiscardRecordingCommand
-  | DiscardPendingCommand
   | PublishRecordingCommand
   | PingCommand
   | SetCredentialsCommand
@@ -474,6 +463,7 @@ export interface HelloEvent {
 }
 
 export interface RecorderStep {
+  readonly recorded: NewStep;
   readonly kind: string;
   readonly action?: string;
   /** REC-02: the role is carried so an inserted step keeps its semantic locator. */
@@ -524,15 +514,6 @@ export interface RecorderEventMessage {
   readonly pending: number;
   /** REC-03: the steps confirmed so far, in order, with anything staged as a block. */
   readonly boundaries: readonly RecorderBoundaryMessage[];
-  /** REC-03: the step waiting to be confirmed in Save Step, if any. */
-  readonly review: {
-    readonly number: number;
-    readonly operations: readonly { kind: string; action?: string; instruction: string }[];
-    readonly values: readonly { sequence: number; field: string; value: string }[];
-    readonly checkpoints: readonly { id: string; caption: string }[];
-    /** PROJ-05: the wording an inserted block saved, offered for this step. */
-    readonly suggestion?: string;
-  } | null;
   /** CRED-01: the control the analyst asked for a saved value at, if any. */
   readonly pendingCredential: {
     readonly mode: "use" | "create";
@@ -554,8 +535,6 @@ export interface RecorderEventMessage {
     readonly reason: string;
     readonly url: string;
   } | null;
-  /** PROJ-05: how many times the strip has asked for the block list. */
-  readonly insertRequests: number;
 }
 
 export interface FieldCandidateMessage {
@@ -748,6 +727,12 @@ export interface RecordingRecoveredEvent {
   readonly caseUuid: string | null;
 }
 
+export interface ShowCaseEvent {
+  readonly type: "show-case";
+  readonly caseUuid: string;
+  readonly name: string;
+}
+
 export interface RecordingsEvent {
   readonly type: "recordings";
   readonly recordings: readonly RecoverableRecording[];
@@ -786,11 +771,6 @@ export interface PositionPreparedEvent {
 export interface CheckpointFailedEvent {
   readonly type: "checkpoint-failed";
   readonly reason: string;
-}
-
-/** REC-03: discard the operations captured since the last confirmed step. */
-export interface DiscardPendingCommand {
-  readonly type: "discard-pending";
 }
 
 /** REC-03: publish the reviewed recording — case, group, blocks and links at once. */
@@ -1099,6 +1079,7 @@ export type ServerEvent =
   | CredentialRevealedEvent
   | CredentialsMissingEvent
   | RecordingsEvent
+  | ShowCaseEvent
   | RecordingRecoveredEvent
   | RecordingPublishedEvent
   | SetupPreviewEvent
@@ -1115,11 +1096,8 @@ const SIMPLE_TYPES = new Set([
   "list-credentials",
   "cancel-credential-request",
   "save-step",
-  "cancel-save-step",
-  "discard-pending",
   "ping",
   "clear-credentials",
-  "start-recording",
   "pause-recording",
   "resume-recording",
   "finish-recording",
@@ -1131,44 +1109,6 @@ const SIMPLE_TYPES = new Set([
 ]);
 
 const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
-
-/**
- * REC-01 / CRED-02: the only commands the in-page strip may ask for. Every one of
- * them is a mode change the controller already owns. Nothing here binds a value,
- * publishes an edit or reaches the vault, so a forged call can at worst ask for a
- * mode the analyst could have clicked.
- */
-export const STRIP_COMMANDS = [
-  "start-recording",
-  "stop-recording",
-  "pause-recording",
-  "resume-recording",
-  "take-screenshot",
-  "save-step",
-  "cancel-recording",
-  "kind-case",
-  "kind-block",
-  /** PROJ-05: the strip asks for the block list; the choice is made in the manager. */
-  "insert-block",
-] as const;
-
-export type StripCommandType = (typeof STRIP_COMMANDS)[number];
-
-export interface StripCommand {
-  readonly type: StripCommandType;
-}
-
-/** CRED-02: the strip proposes by name only; it carries no payload of its own. */
-export function parseStripCommand(raw: unknown): StripCommand | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const record = raw as Record<string, unknown>;
-  const type = record["type"];
-  if (typeof type !== "string") return null;
-  if (!(STRIP_COMMANDS as readonly string[]).includes(type)) return null;
-  // Anything beyond the name is an attempt to smuggle a payload through the strip.
-  if (Object.keys(record).length !== 1) return null;
-  return { type: type as StripCommandType };
-}
 
 /** GUI-07: validate event type and payload; never accept anything else from the channel. */
 export function parseCommand(raw: unknown): Command | null {
@@ -1247,40 +1187,8 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type, sessionId: record["sessionId"] } };
   }
 
-  if (type === "confirm-save-step") {
-    if (typeof record["text"] !== "string") return null;
-    const expected = record["expectedResult"];
-    const captions = record["captions"];
-    const confirmed = record["confirmedValues"];
-    if (expected !== undefined && typeof expected !== "string") return null;
-    if (captions !== undefined && (typeof captions !== "object" || captions === null)) return null;
-    if (confirmed !== undefined && !Array.isArray(confirmed)) return null;
-    if (confirmed !== undefined && confirmed.some((entry) => typeof entry !== "number")) return null;
-
-    const block = record["block"] as Record<string, unknown> | undefined;
-    if (block !== undefined) {
-      if (typeof block["name"] !== "string" || block["name"].trim() === "") return null;
-      if (block["start"] !== "recorded" && block["start"] !== "current") return null;
-    }
-
-    return {
-      id,
-      body: {
-        type: "confirm-save-step",
-        text: record["text"],
-        ...(expected === undefined ? {} : { expectedResult: expected }),
-        ...(captions === undefined ? {} : { captions: captions as Record<string, string> }),
-        ...(confirmed === undefined ? {} : { confirmedValues: confirmed as number[] }),
-        ...(block === undefined
-          ? {}
-          : {
-              block: {
-                name: block["name"] as string,
-                start: block["start"] as "recorded" | "current",
-              },
-            }),
-      },
-    };
+  if (type === "start-recording") {
+    return { id, body: { type, purpose: record["purpose"] === "replacement" ? "replacement" : "draft" } };
   }
 
   if (type === "save-credential") {

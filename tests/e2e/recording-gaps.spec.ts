@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { reviewStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { loginCase } from "../support/cases.js";
 
 const TARGETS = [
@@ -354,10 +354,8 @@ for (const target of TARGETS) {
       const targetPage = editor.controller.page!;
       await targetPage.getByRole("button", { name: "Account menu" }).click();
       await page.getByRole("button", { name: "Save Step" }).click();
-      const dialog = page.getByRole("dialog", { name: "Save Step" });
-      await dialog.locator("#step-instruction").fill("Open the account menu.");
-      await dialog.locator("#confirm-save-step").click();
-      await expect(page.getByRole("dialog", { name: "Save Step" })).toHaveCount(0);
+      await reviewStep(editor, { instruction: "Open the account menu." });
+      expect(editor.controller.desk!.panelOpen).toBe(false);
     }
 
     test.beforeEach(async () => {

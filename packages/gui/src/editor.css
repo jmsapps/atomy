@@ -153,6 +153,7 @@ table.grid input, table.grid select { padding: 5px 7px; font-size: 13px; }
   margin: 12px 0;
 }
 .panel-notice p { margin: 0 0 8px; }
+#offered-case { position: sticky; top: 12px; z-index: 2; margin-bottom: 16px; box-shadow: 0 4px 16px #192e3d26; }
 table.grid td button { margin-right: 6px; }
 
 .section-block { border-bottom: 1px solid var(--line); }

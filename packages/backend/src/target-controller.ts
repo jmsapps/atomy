@@ -2,14 +2,14 @@ import {
   AtomyError,
   originApproved,
   profileForTarget,
-  type EventSource,
-  type LaunchPlan,
   type TargetProfile,
   type TargetState,
 } from "@atomy/core";
-import { type Browser, type BrowserContext, type Frame, type Page } from "playwright";
-import { BrowserService } from "./browser-service.js";
-import { instrumentationSource } from "./instrumentation.js";
+import { type Page } from "playwright";
+import { BrowserService, type RecordingWindow } from "./browser-service.js";
+import { PageBridge } from "./page-bridge.js";
+import { RecorderDesk } from "./recorder-desk.js";
+import { RecorderHost, resolveRecorderExtension } from "./recorder-host.js";
 import type { RecorderSession } from "./recorder-session.js";
 
 export interface TargetSnapshot {
@@ -26,6 +26,7 @@ export interface TargetControllerOptions {
   readonly browsers?: BrowserService;
   /** When supplied, every opened context carries the recording instrumentation. */
   readonly recorder?: RecorderSession;
+  readonly recorderExtension?: string;
 }
 
 function openingProblem(cause: unknown): string {
@@ -40,17 +41,18 @@ function openingProblem(cause: unknown): string {
  * opening a destination never starts recording (GUI-02).
  */
 export class TargetController {
-  #browser: Browser | null = null;
-  #context: BrowserContext | null = null;
+  #window: RecordingWindow | null = null;
+  #host: RecorderHost | null = null;
   #page: Page | null = null;
   #profile: TargetProfile | null = null;
   #state: TargetState = "closed";
   #detail: string | undefined;
   readonly #browsers: BrowserService;
-  #launched: LaunchPlan | null = null;
   readonly #navigationTimeoutMs: number;
   #editorOrigin: string | null = null;
   readonly #recorder: RecorderSession | undefined;
+  readonly #recorderExtension: string;
+  readonly desk: RecorderDesk | null;
   readonly #listeners = new Set<(snapshot: TargetSnapshot) => void>();
 
   constructor(options: TargetControllerOptions = {}) {
@@ -59,6 +61,8 @@ export class TargetController {
       new BrowserService({ settings: { authoring: options.headless === true ? "headless" : "headed" } });
     this.#navigationTimeoutMs = options.navigationTimeoutMs ?? 15_000;
     this.#recorder = options.recorder;
+    this.#recorderExtension = options.recorderExtension ?? resolveRecorderExtension();
+    this.desk = options.recorder === undefined ? null : new RecorderDesk(options.recorder, () => this.#page);
   }
 
   onChange(listener: (snapshot: TargetSnapshot) => void): () => void {
@@ -122,42 +126,31 @@ export class TargetController {
 
     try {
       await this.#closeWindow();
-      const { browser, viewport } = await this.#selectedBrowser();
-      // A fresh isolated context every time: no editor token, storage or profile
-      // is ever shared with the application under test (OPS-01).
-      this.#context = await browser.newContext({ viewport });
-      await this.#installInstrumentation(this.#context, profile.approvedOrigins);
-      this.#page = await this.#context.newPage();
-      this.#watchNavigation(this.#page);
-      this.#page.once("close", () => {
-        if (this.#state === "open") this.#publish("closed", "The target window was closed.");
+      const opened = await this.#browsers.openWindow();
+      this.#window = opened;
+      const page = opened.context.pages()[0] ?? (await opened.context.newPage());
+      this.#page = page;
+      const unavailable = await this.#installRecorder(opened, page, profile.approvedOrigins);
+      this.#watchNavigation(page);
+      page.once("close", () => {
+        if (this.#page !== page || this.#state !== "open") return;
+        void this.#windowClosed();
       });
       await this.#page.goto(url, { timeout: this.#navigationTimeoutMs, waitUntil: "domcontentloaded" });
-      await this.#recorder?.mountChrome(this.#page);
-      this.#publish("open");
+      await this.desk?.pageChanged(page);
+      this.#publish("open", unavailable);
     } catch (cause) {
-      const interrupted = this.#recorder?.mode === "recording" || this.#recorder?.mode === "paused";
-      if (interrupted) await this.#recorder?.finish(null);
+      await this.desk?.leave();
       await this.#closeWindow();
       this.#publish("failed", `Could not open ${url}. ${openingProblem(cause)}`);
       throw new AtomyError("environment", `Could not open ${url}`, "open-target");
     }
   }
 
-  async #selectedBrowser(): Promise<{ browser: Browser; viewport: LaunchPlan["viewport"] }> {
-    const wanted = this.#browsers.resolve("recording");
-    const reusable =
-      this.#browser?.isConnected() === true &&
-      wanted.ok &&
-      wanted.plan.channel === this.#launched?.channel &&
-      wanted.plan.headless === this.#launched.headless;
-    if (this.#browser !== null && reusable) return { browser: this.#browser, viewport: wanted.plan.viewport };
-
-    await this.#closeBrowser();
-    const { browser, plan } = await this.#browsers.launch("recording");
-    this.#browser = browser;
-    this.#launched = plan;
-    return { browser, viewport: plan.viewport };
+  async #windowClosed(): Promise<void> {
+    if (this.#recorder?.edit === null) await this.desk?.leave();
+    await this.#closeWindow();
+    this.#publish("closed", "The target window was closed.");
   }
 
   async closeTarget(): Promise<void> {
@@ -165,37 +158,35 @@ export class TargetController {
     this.#publish("closed");
   }
 
-  async #installInstrumentation(
-    context: BrowserContext,
+  async #installRecorder(
+    opened: RecordingWindow,
+    page: Page,
     approvedOrigins: readonly string[],
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const recorder = this.#recorder;
-    if (recorder === undefined) return;
+    const desk = this.desk;
+    if (recorder === undefined || desk === null) return undefined;
 
     // NAV-01: the case owns where it starts, so the seeded opening navigation is
     // the absolute page recording began on, not a path resolved against a profile.
     recorder.configure(approvedOrigins, this.#profile?.startUrl ?? "/");
-    // GUI-04: one init script, installed once per context, guarded inside the page.
-    await context.addInitScript(instrumentationSource(recorder.sessionId));
-    // GUI-07 / CRED-02: the page reaches the controller through these two bindings
-    // and nothing else. What the delivery is allowed to mean is decided from what
-    // Playwright reports about the frame it came from, never from the payload.
-    await context.exposeBinding("__atomyEmit", (source, payload: unknown) => {
-      recorder.handleRawEvent(payload, this.#observed(source));
+    await PageBridge.attach(page, recorder.sessionId, {
+      onEvent: (payload, source) => recorder.handleRawEvent(payload, source),
+      onControl: (control) => desk.receiveFromPage(control),
+      onDocument: () => void desk.pageChanged(page).then(() => recorder.reattach(page)),
+      isCurrent: (candidate) => candidate === this.#page,
     });
-    await context.exposeBinding("__atomyCommand", async (source, payload: unknown) => {
-      const page = this.#page;
-      if (page === null) return false;
-      return recorder.handleStripCommand(payload, this.#observed(source), page);
-    });
-  }
-
-  #observed(source: { page: Page; frame: Frame }): EventSource {
-    return {
-      frameUrl: source.frame.url(),
-      mainFrame: source.frame === source.page.mainFrame(),
-      current: source.page === this.#page && !source.page.isClosed(),
-    };
+    try {
+      this.#host = await RecorderHost.start(opened.context, this.#recorderExtension, {
+        onControl: (surface, control) => desk.receive(surface, control),
+        onPanelClosed: () => desk.panelClosed(),
+      });
+      desk.attach(this.#host);
+      return undefined;
+    } catch (cause) {
+      const reason = cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+      return `Recording controls could not start. ${reason} Choose Open browser to try again.`;
+    }
   }
 
   #watchNavigation(page: Page): void {
@@ -210,8 +201,8 @@ export class TargetController {
       recorder.noteNavigation(url, url);
       void recorder
         .checkOrigin(page, url)
-        .then(() => recorder.reattach(page))
-        .then(() => recorder.mountChrome(page));
+        .then(() => this.desk?.pageChanged(page))
+        .then(() => recorder.reattach(page));
     });
   }
 
@@ -244,22 +235,18 @@ export class TargetController {
   }
 
   async #closeWindow(): Promise<void> {
-    const context = this.#context;
-    this.#context = null;
+    const opened = this.#window;
+    const host = this.#host;
+    this.#window = null;
+    this.#host = null;
     this.#page = null;
-    if (context !== null) await context.close().catch(() => undefined);
-  }
-
-  async #closeBrowser(): Promise<void> {
-    const browser = this.#browser;
-    this.#browser = null;
-    this.#launched = null;
-    if (browser !== null) await browser.close().catch(() => undefined);
+    this.desk?.detach();
+    await host?.dispose();
+    await opened?.close();
   }
 
   async dispose(): Promise<void> {
     await this.#closeWindow();
-    await this.#closeBrowser();
     this.#state = "closed";
     this.#profile = null;
   }

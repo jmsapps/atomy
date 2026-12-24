@@ -1,4 +1,4 @@
-import { instructionFor, type Step } from "./case-draft.js";
+import { generatedInstruction, instructionFor, type Step } from "./case-draft.js";
 import {
   replaceOperations,
   resolveInstructions,
@@ -955,7 +955,10 @@ export function stageBlock(
     if (!inputs.some((input) => input.name === name)) {
       inputs.push({ name, label: name, type: "credential", required: true });
     }
-    return { ...step, value: `{input: ${name}}` };
+    const bound = { ...step, value: `{input: ${name}}` };
+    return step.descriptionBasis === undefined
+      ? bound
+      : { ...bound, descriptionBasis: generatedInstruction(bound) };
   });
 
   // NAV-01: Start on current page omits the incidental opening navigation and

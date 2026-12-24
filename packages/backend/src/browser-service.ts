@@ -15,7 +15,10 @@ import {
   type Platform,
 } from "@atomy/core";
 import { existsSync } from "node:fs";
-import { chromium, type Browser } from "playwright";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Browser, type BrowserContext } from "playwright";
 
 export interface BrowserServiceOptions {
   readonly platform?: Platform;
@@ -33,6 +36,12 @@ export class BrowserUnavailableError extends Error {
     this.name = "BrowserUnavailableError";
     this.remedy = remedy;
   }
+}
+
+export interface RecordingWindow {
+  readonly context: BrowserContext;
+  readonly plan: LaunchPlan;
+  close(): Promise<void>;
 }
 
 function currentPlatform(): Platform {
@@ -141,16 +150,56 @@ export class BrowserService {
     const resolution = this.resolve(use);
     if (!resolution.ok) throw new BrowserUnavailableError(resolution.reason, resolution.remedy);
 
-    const browser = await this.#launcher(resolution.plan).catch((cause: unknown) => {
-      if (!(cause instanceof Error) || !cause.message.includes("Executable doesn't exist")) throw cause;
-      throw new BrowserUnavailableError(
-        `${browserLabel(resolution.plan.channel)} is not available on this machine.`,
-        "Run `npx playwright install chromium`, or choose an installed browser under Browser.",
-      );
-    });
-    this.#builds.set(resolution.plan.channel, browser.version());
-    this.refresh();
+    const browser = await this.#launcher(resolution.plan).catch((cause: unknown) =>
+      this.#explainLaunch(cause, resolution.plan),
+    );
+    this.#recordBuild(resolution.plan, browser);
     return { browser, plan: resolution.plan };
+  }
+
+  async openWindow(): Promise<RecordingWindow> {
+    const resolution = this.resolve("recording");
+    if (!resolution.ok) throw new BrowserUnavailableError(resolution.reason, resolution.remedy);
+    const { plan } = resolution;
+    const profile = await mkdtemp(join(tmpdir(), "atomy-window-"));
+    const discard = (): Promise<void> => rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+    try {
+      const context = await chromium.launchPersistentContext(profile, {
+        headless: plan.headless,
+        channel: plan.channelArg ?? "chromium",
+        env: browserEnvironment(),
+        viewport: plan.viewport,
+        ignoreDefaultArgs: ["--disable-extensions"],
+        args: ["--enable-unsafe-extension-debugging"],
+      });
+      const browser = context.browser();
+      if (browser !== null) this.#recordBuild(plan, browser);
+      return {
+        context,
+        plan,
+        async close() {
+          await context.close().catch(() => undefined);
+          await discard().catch(() => undefined);
+        },
+      };
+    } catch (cause) {
+      await discard().catch(() => undefined);
+      return this.#explainLaunch(cause, plan);
+    }
+  }
+
+  #explainLaunch(cause: unknown, plan: LaunchPlan): never {
+    if (!(cause instanceof Error) || !cause.message.includes("Executable doesn't exist")) throw cause;
+    throw new BrowserUnavailableError(
+      `${browserLabel(plan.channel)} is not available on this machine.`,
+      "Run `npx playwright install chromium`, or choose an installed browser under Browser.",
+    );
+  }
+
+  #recordBuild(plan: LaunchPlan, browser: Browser): void {
+    this.#builds.set(plan.channel, browser.version());
+    this.refresh();
   }
 
   profileFor(plan: LaunchPlan): string {
