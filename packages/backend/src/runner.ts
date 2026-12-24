@@ -25,6 +25,8 @@ import {
   type ExecutionContext,
 } from "./step-execution.js";
 
+const EARLIER_STEP_FAILED = "An earlier step failed, so this one did not run.";
+
 /** RUN-05 outcomes. "incomplete" ran cleanly but cannot earn a pass. */
 export type RunOutcome = Verdict;
 export type StepStatus = "passed" | "failed" | "skipped" | "unexecuted" | "manual-gap";
@@ -387,6 +389,18 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         continue;
       }
 
+      // MVP-32: a breakpoint belongs to diagnostic replay alone. A full run and a
+      // suite pass straight through it.
+      if (
+        planned.step.pauseBefore === true &&
+        plan.diagnostic &&
+        options.onPause !== undefined &&
+        removal() === null &&
+        !cancelled()
+      ) {
+        await options.onPause(planned, index);
+      }
+
       const removedReason = removal();
       if (removedReason !== null) {
         blocked = stopped = removedReason;
@@ -400,12 +414,6 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         stopped = "the run was cancelled";
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
-      }
-
-      // MVP-32: a breakpoint belongs to diagnostic replay alone. A full run and a
-      // suite pass straight through it.
-      if (planned.step.pauseBefore === true && plan.diagnostic && options.onPause !== undefined) {
-        await options.onPause(planned, index);
       }
 
       const stepBegan = Date.now();
@@ -422,7 +430,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
             errorCategory: "validation",
             durationMs: 0,
           });
-          stopped = `${planned.stepId} failed, so later steps did not run`;
+          stopped = EARLIER_STEP_FAILED;
           options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
           continue;
         }
@@ -465,7 +473,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           ...(failed ? { errorCategory: "capture" as const } : {}),
           durationMs: Date.now() - stepBegan,
         });
-        if (failed) stopped = `${planned.stepId} failed, so later steps did not run`;
+        if (failed) stopped = EARLIER_STEP_FAILED;
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
       }
@@ -532,7 +540,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           errorCategory: planned.step.kind === "assert" ? "assertion" : "environment",
           durationMs: Date.now() - stepBegan,
         });
-        stopped = `${planned.stepId} failed, so later steps did not run`;
+        stopped = EARLIER_STEP_FAILED;
       }
 
       options.onProgress?.(steps.at(-1)!, index, plan.steps.length);

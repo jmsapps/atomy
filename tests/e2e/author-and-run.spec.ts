@@ -1,9 +1,21 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopRecording, startEditor, type RunningEditor } from "../support/editor.js";
+import { publishCase, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import {
+  collapseStep,
+  editCase,
+  expectOutcome,
+  goBack,
+  insertStep,
+  openBrowserAt,
+  openProject,
+  runCase as runFromRow,
+  saveCase,
+  stepRows,
+} from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
 import { runCase } from "../../packages/backend/src/runner.js";
@@ -25,16 +37,6 @@ let editor: RunningEditor;
 let root: string;
 let store: WorkspaceStore;
 
-async function openLibrary(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
-}
-
-async function backToCase(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Case", exact: true }).click();
-  await expect(page.getByLabel("Case title")).toBeVisible();
-}
-
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-author-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
@@ -48,98 +50,61 @@ test.afterEach(async () => {
 });
 
 for (const target of TARGETS) {
-  test.describe(`${target.name} author, preview and run (ST-7.5)`, () => {
-    test("records, checks, saves, previews and runs a case from blank", async ({ page }) => {
-      await page.goto(editor.url);
+  test.describe(`${target.name} author and run (ST-7.5)`, () => {
+    test("records, checks, saves and runs a case from an empty project", async ({ page }) => {
+      editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
+      await openProject(page, editor);
+      await expect(page.getByText("No cases yet")).toBeVisible();
+      await openBrowserAt(page, editor, `${target.url}/login`);
 
-      // --- a blank case in the library ---------------------------------------
-      await openLibrary(page);
-      await page.getByLabel("Case ID").fill("LOGIN-001");
-      await page.getByLabel("Title").fill("Successful login");
-      await page.getByRole("button", { name: "Create case" }).click();
-      await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-
-      // --- credentials and target --------------------------------------------
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-      // --- record a login ------------------------------------------------------
-      await page.getByRole("button", { name: "Record", exact: true }).click();
+      await editor.panel.press("Record");
       await expect.poll(() => editor.recorder.mode).toBe("recording");
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      await page.getByRole("checkbox", { name: "Confirm Email" }).check();
-      await page.getByRole("checkbox", { name: "Confirm Password" }).check();
-      await page.getByRole("button", { name: "Fill selected fields" }).click();
-
       const targetPage = editor.controller.page!;
-      await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
-        PRACTICE_ACCOUNT.email,
-      );
-      await expect(targetPage.getByLabel("Password", { exact: true })).toHaveValue(
-        PRACTICE_ACCOUNT.password,
-      );
+      await editor.recorder.fillConfirmed(targetPage, [
+        { selector: "#email", credential: "qa.username" },
+        { selector: "#password", credential: "qa.password" },
+      ]);
+      await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.email);
+      await expect(targetPage.getByLabel("Password", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.password);
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
-
-      // REC-03: operations left over at Stop are never silently made into a step,
-      // so the analyst says what this one is.
       await stopRecording(editor, page, "Sign in with the practice account.");
-      await page.getByRole("button", { name: "Insert recorded steps" }).click();
+      await publishCase(editor, "Successful login", "LOGIN-001");
 
-      // --- author a check, deliberately wrong ---------------------------------
-      await page.getByRole("button", { name: "Add check" }).click();
-      await page.getByLabel("Target element").fill("Dashboard");
-      await page.getByLabel("Property").selectOption("text");
-      await page.getByLabel("Check", { exact: true }).selectOption("equals");
-      await page.getByLabel("Expected value").fill("Dashboards");
+      await editCase(page, "LOGIN-001");
+      await expect(page.getByRole("heading", { name: "Successful login", level: 1 })).toBeVisible();
+      await expect(stepRows(page).filter({ hasText: "Enter the session" })).toHaveCount(2);
+      await collapseStep(page, 1);
+      await expect(stepRows(page)).toHaveText([/Sign in with the practice account\./]);
+      await insertStep(page, "Add after");
+      await page.getByRole("button", { name: "Add check", exact: true }).click();
+      await page.getByLabel("Element", { exact: true }).fill("Dashboard");
+      await page.getByLabel("Check", { exact: true }).selectOption("text");
+      await page.getByLabel("Must be", { exact: true }).selectOption("equals");
+      await page.getByLabel("Expected value", { exact: true }).fill("Dashboards");
+      await page.getByRole("button", { name: "Save Step", exact: true }).click();
+      await expect(stepRows(page)).toHaveCount(2);
+      const editorText = await page.locator("#case-editor").innerText();
+      expect(editorText).not.toContain(PRACTICE_ACCOUNT.password);
+      expect(editorText).not.toContain("{credential:");
+      await saveCase(page);
+      await goBack(page);
 
-      // --- preview shows the reviewed wording, never the value or reference -----
-      await page.getByRole("tab", { name: "Instructions" }).click();
-      const preview = page.getByRole("tabpanel");
-      await expect(preview).toContainText("Sign in with the practice account.");
-      await expect(preview).not.toContainText(PRACTICE_ACCOUNT.password);
-      await expect(preview).not.toContainText("{credential:");
+      await runFromRow(page, "LOGIN-001");
+      await expectOutcome(page, "Failed");
+      const failedRow = page.getByRole("table", { name: "Run results" }).getByRole("row").filter({ hasText: "Failed" });
+      await expect(failedRow).toHaveCount(1);
+      await expect(failedRow.getByRole("cell").nth(2)).toContainText("Dashboards");
+      await expect(failedRow.getByRole("cell").nth(3)).toContainText(/Dashboard(?!s)/);
 
-      // --- save, reopen ---------------------------------------------------------
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-      await openLibrary(page);
-      await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-      await expect(page.getByLabel("Case title")).toHaveValue("Successful login");
-
-      // --- run: the wrong expectation fails at its own step --------------------
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText("Failed", { timeout: 60_000 });
-
-      const results = page.getByRole("table", { name: "Run results" });
-      const failedRow = results.getByRole("row").filter({ hasText: "failed" });
-      await expect(failedRow).toContainText("Dashboards");
-      await expect(failedRow).toContainText("Dashboard");
-
-      // --- follow the failure to its step, fix it ------------------------------
-      await page.getByRole("button", { name: /^Edit failing step/ }).click();
-      await expect(page.getByLabel("Expected value")).toHaveValue("Dashboards");
-      await page.getByLabel("Expected value").fill("Dashboard");
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-
-      // --- rerun: it passes -----------------------------------------------------
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 60_000 });
-
-      // --- the preview order matches the executed order ------------------------
-      await backToCase(page);
-      await page.getByRole("tab", { name: "Instructions" }).click();
-      const previewOrder = await page
-        .getByRole("tabpanel")
-        .getByRole("row")
-        .evaluateAll((rows) =>
-          rows.slice(1).map((row) => row.querySelectorAll("td")[1]?.textContent?.trim() ?? ""),
-        );
+      await page.getByRole("button", { name: "Edit failing step" }).click();
+      await expect(page.getByLabel("Expected value", { exact: true })).toHaveValue("Dashboards");
+      await page.getByLabel("Expected value", { exact: true }).fill("Dashboard");
+      await saveCase(page);
+      const stepTexts = (await stepRows(page).allInnerTexts()).filter((text) => /^\d+\s/.test(text));
+      await goBack(page);
+      await page.getByRole("button", { name: "Run again" }).click();
+      await expectOutcome(page, "Passed");
 
       const caseUuid = store.listCases(editor.workspaceId)[0]!.uuid;
       const runs = store.listRuns(caseUuid);
@@ -147,7 +112,9 @@ for (const target of TARGETS) {
       const latest = store.readRun(runs[0]!.runId)!;
       expect(latest.outcome).toBe("passed");
       const executed = latest.steps.map((step) => step.instruction);
-      expect(previewOrder).toEqual(["Sign in with the practice account.", executed.at(-1)]);
+      expect(stepTexts).toHaveLength(2);
+      expect(stepTexts[0]).toContain("Sign in with the practice account.");
+      expect(stepTexts[1]).toContain(executed.at(-1)!);
       expect(executed.join(" ")).toContain("the session username");
       expect(executed.join(" ")).toContain("the session password");
       expect(executed.join(" ")).not.toContain(PRACTICE_ACCOUNT.password);

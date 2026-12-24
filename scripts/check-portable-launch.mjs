@@ -14,6 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 
 const VITE = "http://127.0.0.1:5184";
+const LAUNCH_PROJECT = "Launch check";
 const owned = [];
 
 function run(command, args, options = {}) {
@@ -76,21 +77,49 @@ async function startEditorFrom(installDir, cwd, extraArgs, env = process.env, la
   return { child, url, log: () => output };
 }
 
+async function openProject(page, url, name) {
+  await page.goto(url);
+  await page.getByRole("button", { name: `Open ${name}`, exact: true }).click();
+  await page.getByRole("heading", { name, level: 1 }).waitFor({ timeout: 15_000 });
+}
+
+async function chooseTool(page, name) {
+  await page.getByRole("button", { name: "Project", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+async function openLaunchProject(page, url) {
+  await page.goto(url);
+  await page.locator("#new-project:enabled").waitFor({ timeout: 15_000 });
+  if ((await page.getByRole("button", { name: `Open ${LAUNCH_PROJECT}`, exact: true }).count()) > 0) {
+    await openProject(page, url, LAUNCH_PROJECT);
+    return;
+  }
+  await page.locator("#new-project").click();
+  await page.getByLabel("Project name").fill(LAUNCH_PROJECT);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await chooseTool(page, "Project details");
+  await page.getByLabel("Project URL").fill(`${VITE}/login`);
+  await page.getByRole("button", { name: "Save details" }).click();
+  await page.getByText("Saved.", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /^Back to/ }).click();
+}
+
 async function driveEditor(url) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    await page.goto(url);
-    await page.getByText("Connected").waitFor({ timeout: 15_000 });
-
-    for (const target of [`${VITE}/login`]) {
-      await page.getByLabel("Target URL").fill(target);
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await page.getByText("Target open", { exact: true }).waitFor({ timeout: 20_000 });
-      console.log(`  opened ${target}`);
-      await page.getByRole("button", { name: "Close target" }).click();
-      await page.getByText("No target open", { exact: true }).waitFor({ timeout: 10_000 });
-    }
+    const opened = new Promise((done) => {
+      page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
+        const event = JSON.parse(String(payload));
+        if (event.type === "status" && event.target === "open") done(event.targetUrl);
+      }));
+    });
+    await openLaunchProject(page, url);
+    await page.getByRole("button", { name: "Open browser", exact: true }).click();
+    const destination = await Promise.race([opened, delay(20_000, "no page")]);
+    if (destination !== `${VITE}/login`) throw new Error(`Open browser reached ${destination}`);
+    console.log(`  opened ${VITE}/login`);
   } finally {
     await browser.close();
   }
@@ -100,10 +129,8 @@ async function expectBrowserRemedy(url) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    await page.goto(url);
-    await page.getByText("Connected").waitFor({ timeout: 15_000 });
-    await page.getByLabel("Target URL").fill(`${VITE}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
+    await openLaunchProject(page, url);
+    await page.getByRole("button", { name: "Open browser", exact: true }).click();
     const remedy = page.getByText(/is not available on this machine\./).first();
     await remedy.waitFor({ timeout: 15_000 });
     console.log(`  without a browser it says: ${(await remedy.innerText()).trim()}`);
@@ -124,16 +151,13 @@ function security(...args) {
   execFileSync("/usr/bin/security", args, { stdio: "ignore" });
 }
 
-async function openPracticeCase(page, url) {
-  await page.goto(url);
-  await page.getByText("Connected").waitFor({ timeout: 15_000 });
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open ACC-001" }).click();
-  await page.getByRole("button", { name: "Run", exact: true }).click();
+async function runPracticeCase(page, url) {
+  await openProject(page, url, "Customer Portal");
+  await page.getByRole("button", { name: "Run ACC-001", exact: true }).click();
 }
 
 async function saveAndRun(page, url) {
-  await openPracticeCase(page, url);
+  await runPracticeCase(page, url);
   for (const [field, value] of Object.entries(SAVED)) {
     const needed = page.getByRole("group", { name: field, exact: true });
     await needed.getByLabel("New local name").fill(`Practice ${field}`);
@@ -146,7 +170,7 @@ async function saveAndRun(page, url) {
 }
 
 async function runAgain(page, url) {
-  await openPracticeCase(page, url);
+  await runPracticeCase(page, url);
   await page.locator("#run-outcome", { hasText: "Passed" }).waitFor({ timeout: 30_000 });
   if (await page.getByRole("button", { name: "Continue run" }).count()) throw new Error("the restarted editor asked for saved values again");
 }
@@ -202,16 +226,17 @@ async function checkSavedValues(install, workdir, state) {
 
     security("lock-keychain", keychain);
     await withEditor(mac(keychain), async (page, url) => {
-      await openPracticeCase(page, url);
+      await runPracticeCase(page, url);
       await page.getByRole("alert").getByText("Saved values are locked.").waitFor({ timeout: 15_000 });
-      await page.getByRole("button", { name: "Saved values", exact: true }).click();
+      await openProject(page, url, "Customer Portal");
+      await chooseTool(page, "Saved values");
       await page.getByRole("button", { name: "Unlock" }).waitFor({ timeout: 10_000 });
     });
     console.log("  with the keychain locked it refused to run and offered Unlock");
 
     await withEditor(mac(join(state, "missing.keychain-db")), async (page, url) => {
-      await page.goto(url);
-      await page.getByRole("button", { name: "Saved values", exact: true }).click();
+      await openProject(page, url, "Customer Portal");
+      await chooseTool(page, "Saved values");
       await page.getByRole("button", { name: "Check again" }).waitFor({ timeout: 15_000 });
     });
     console.log("  without a keychain it explained how to restore access");

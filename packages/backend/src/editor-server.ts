@@ -36,15 +36,17 @@ import {
   instructionFor,
   selectedRows,
   previewCollection,
+  definitionToDraft,
   draftErrors,
   draftFromRecording,
   draftToDefinition,
+  withNewBlocks,
+  type BlockResolver,
   stageBlock,
   type CaseDraft,
   freezeCollection,
   preflight,
   detachOccurrence,
-  extractBlock,
   newSessionToken,
   newUuid,
   parseCommand,
@@ -52,7 +54,7 @@ import {
   PROTOCOL_VERSION,
   isLegacyAlias,
   missingBindings,
-  opensRelativePage,
+  lacksOwnPage,
   newCredentialId,
   resolveInstructions,
   startingOrigin,
@@ -708,10 +710,9 @@ export class EditorServer {
         case "ping":
           return ok();
 
-        case "open-start-page": {
-          await this.#openStartPage();
+        case "open-browser":
+          await this.#openBrowser();
           return ok();
-        }
 
         case "refresh-browsers":
           this.#browsers.refresh();
@@ -724,11 +725,11 @@ export class EditorServer {
             viewport: command.body.viewport,
             replay: command.body.replay,
           });
-          this.#publishBrowsers();
           if (!chosen.ok) {
             this.#send(socket, { type: "ack", id: command.id, ok: false, error: chosen.error });
             return;
           }
+          this.#publishBrowsers();
           return ok();
         }
 
@@ -1041,7 +1042,8 @@ export class EditorServer {
             }
             const browser = this.#browsers.resolve("run");
             if (!browser.ok) blockers.push(`${browser.reason} ${browser.remedy}`);
-            return { caseUuid: member.caseUuid, tcid: member.plans[0]?.tcid ?? member.caseUuid, groupName: member.groupName, rows: member.plans.length, hasDraft: member.hasDraft, blockers: [...new Set(blockers)] };
+            const { tcid, name } = this.#store().getCase(member.caseUuid)!;
+            return { caseUuid: member.caseUuid, tcid, name, groupName: member.groupName, rows: member.plans.length, hasDraft: member.hasDraft, blockers: [...new Set(blockers)] };
           });
           this.#send(socket, {
             type: "collection-preview", token, caseCount: preview.caseCount, rowCount: preview.rowCount, members, problems: preview.problems,
@@ -1076,9 +1078,9 @@ export class EditorServer {
                 const draft = store.readDraft(member.caseUuid);
                 if (draft === null) continue;
                 const row = store.getCase(member.caseUuid)!;
-                const definition = draftToDefinition(JSON.parse(draft.payload) as CaseDraft, {
-                  uuid: row.uuid, id: row.tcid, revisionId: newUuid(),
-                });
+                const edited = JSON.parse(draft.payload) as CaseDraft;
+                const definition = draftToDefinition(edited, { uuid: row.uuid, id: row.tcid, revisionId: newUuid() });
+                store.publishNewBlocks(this.#workspaceId(), definition, edited.newBlocks ?? []);
                 const prior = store.readActive(row.uuid);
                 store.saveSnapshot(row.uuid, this.#withCredentials(definition, prior?.credentials), { expectedActiveRevisionId: draft.baseRevisionId });
               }
@@ -1102,13 +1104,21 @@ export class EditorServer {
           return ok();
 
         case "create-project": {
-          this.#store().createWorkspace(command.body.name);
-          this.#publishProjects();
+          const name = command.body.name.trim();
+          if (name === "") throw new Error("Give the project a name.");
+          this.#requireSwitchable();
+          await this.#openProject(this.#store().createWorkspace(name).id, socket);
           return ok();
         }
 
+        case "describe-project":
+          this.#store().describeWorkspace(command.body.projectId, command.body.description.trim());
+          this.#publishProjects();
+          return ok();
+
         case "rename-project":
-          this.#store().renameWorkspace(command.body.projectId, command.body.name);
+          if (command.body.name.trim() === "") throw new Error("Give the project a name.");
+          this.#store().renameWorkspace(command.body.projectId, command.body.name.trim());
           this.#publishProjects();
           return ok();
 
@@ -1118,24 +1128,16 @@ export class EditorServer {
           const wanted = store.listWorkspaces().find((project) => project.id === target);
           if (wanted === undefined) throw new Error("That project is not in this workspace.");
 
-          // PROJ-01: finish or cancel the recording, and acknowledge that the draft
-          // is stored, before the selection moves. If storage fails the draft stays
-          // open and the project does not change.
-          if (recorder !== undefined && recorder.mode === "recording") {
-            throw new Error("Finish or cancel the recording before switching project.");
-          }
-
-          const batchRunning = this.#batchProgress !== null;
-          if (this.#cancelRun !== null && !batchRunning) {
-            throw new Error("Finish or cancel the run before switching project.");
-          }
-          this.#selectedProject = wanted.id;
-          this.#saved.endManaging(socket);
-          this.#publishProjects();
-          this.#publishLibrary({});
-          await this.#publishCredentials();
+          if (wanted.id !== this.#openProjectId()) this.#requireSwitchable();
+          await this.#openProject(wanted.id, socket);
           return ok();
         }
+
+        case "rename-case":
+          if (command.body.name.trim() === "") throw new Error("Give the case a name.");
+          this.#store().renameCase(command.body.caseUuid, command.body.name.trim());
+          this.#publishLibrary({});
+          return ok();
 
         case "create-group":
           this.#project().createGroup(command.body.name);
@@ -1149,6 +1151,11 @@ export class EditorServer {
 
         case "move-case":
           this.#project().moveCase(command.body.caseUuid, command.body.groupId);
+          this.#publishLibrary({});
+          return ok();
+
+        case "reorder-groups":
+          this.#project().reorderGroups(command.body.groupIds);
           this.#publishLibrary({});
           return ok();
 
@@ -1194,7 +1201,7 @@ export class EditorServer {
           const detached = detachOccurrence(
             definition,
             command.body.occurrenceId,
-            this.#store().blockResolver(),
+            this.#resolverWith(command.body.newBlocks),
           );
           this.#send(socket, {
             type: "block-extracted",
@@ -1281,7 +1288,7 @@ export class EditorServer {
             })),
           };
           try {
-            const expanded = expandCase(only, this.#store().blockResolver());
+            const expanded = expandCase(only, this.#resolverWith(command.body.newBlocks));
             this.#send(socket, {
               type: "occurrence-expanded",
               occurrenceId,
@@ -1359,40 +1366,6 @@ export class EditorServer {
           return ok();
         }
 
-        case "extract-block": {
-          const store = this.#store();
-          const definition = command.body.definition as CaseDefinition;
-          const blockUuid = store.createBlock(
-            this.#workspaceId(),
-            command.body.blockId,
-            command.body.name,
-          );
-          // The identity exists before extraction so the reference can pin revision 1.
-          const draft = extractBlock(definition, command.body.stepIds, {
-            uuid: blockUuid,
-            id: command.body.blockId,
-            name: command.body.name,
-            revisionId: "pending",
-          });
-          const saved = store.saveBlock(blockUuid, draft.block);
-          const pinned = extractBlock(definition, command.body.stepIds, {
-            uuid: blockUuid,
-            id: command.body.blockId,
-            name: command.body.name,
-            revisionId: saved.revisionId,
-          });
-          this.#send(socket, {
-            type: "block-extracted",
-            reason: "extracted",
-            blockUuid,
-            blockId: command.body.blockId,
-            occurrenceId: pinned.occurrenceId,
-            definition: pinned.definition,
-          });
-          this.#publishBlocks(socket, {});
-          return ok();
-        }
-
         case "create-case": {
           const store = this.#store();
           store.createCase(this.#workspaceId(), command.body.tcid, command.body.name);
@@ -1413,19 +1386,27 @@ export class EditorServer {
           return ok();
 
         case "open-case":
-        case "list-history":
           this.#publishCase(command.body.caseUuid, socket);
+          return ok();
+
+        case "list-history":
+          this.#send(socket, {
+            type: "revisions",
+            caseUuid: command.body.caseUuid,
+            history: this.#store().history(command.body.caseUuid),
+          });
           return ok();
 
         case "save-case": {
           const store = this.#store();
-          const definition = this.#withCredentials(
-            command.body.definition as CaseDefinition,
-            store.readActive(command.body.caseUuid)?.credentials,
-          );
-          store.saveSnapshot(command.body.caseUuid, definition, {
-            expectedActiveRevisionId: command.body.expectedActiveRevisionId,
-            ...(command.body.note === undefined ? {} : { note: command.body.note }),
+          const { caseUuid, expectedActiveRevisionId, note, newBlocks = [] } = command.body;
+          const definition = command.body.definition as CaseDefinition;
+          store.transaction(() => {
+            store.publishNewBlocks(this.#workspaceId(), definition, newBlocks as readonly BlockDefinition[]);
+            store.saveSnapshot(caseUuid, this.#withCredentials(definition, store.readActive(caseUuid)?.credentials), {
+              expectedActiveRevisionId,
+              ...(note === undefined ? {} : { note }),
+            });
           });
           // A save must not overwrite what the analyst has typed since.
           this.#publishCase(command.body.caseUuid, socket, "saved");
@@ -1914,7 +1895,7 @@ export class EditorServer {
     if (definition === null) throw new Error("Save the case before preparing the page for an edit.");
 
     const profile = this.#options.controller.profile;
-    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? null;
+    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? this.#projectStartUrl();
     if (baseUrl === null) {
       throw new Error("Needs destination: give this case a start page, or open a browser to prepare it.");
     }
@@ -1955,8 +1936,12 @@ export class EditorServer {
     }
 
     const recorder = this.#recorderOrThrow();
+    if (this.#options.controller.page === null) {
+      await this.#options.controller.desk?.leave();
+      await this.#options.controller.openTarget(baseUrl);
+    }
     const page = this.#options.controller.page;
-    if (page === null) throw new Error("No target is open.");
+    if (page === null) throw new Error("The browser could not be opened.");
     if (recorder.mode === "recording" || recorder.mode === "paused") {
       throw new Error("Finish or cancel the recording in progress first.");
     }
@@ -1966,7 +1951,7 @@ export class EditorServer {
     // REC-04: when setup replayed, the page is already where the edit belongs and
     // the case already carries its own start, so the recording suggests none. A
     // position with nothing before it still owns the opening navigation.
-    await recorder.start(page, { seedStart: setup.setup.length === 0 });
+    await recorder.start(page, { seedStart: setup.setup.length === 0, preparing: true });
     // MVP-14: both sides of the edit, so an interruption can be recovered exactly.
     this.#options.controller.desk?.adoptDraft();
     recorder.setEdit({
@@ -1976,7 +1961,6 @@ export class EditorServer {
       replacing: setup.replaced.map((planned) => planned.stepId),
       ...(body.occurrence === undefined ? {} : { occurrence: body.occurrence }),
     });
-    await recorder.beginInsertion(page);
     const execution: ExecutionContext = {
       page,
       baseUrl,
@@ -2033,6 +2017,19 @@ export class EditorServer {
     const desk = this.#options.controller.desk;
     if (desk === null) throw new Error("Recording is not available.");
     return desk;
+  }
+
+  async #openBrowser(): Promise<void> {
+    const { controller, prefillUrl } = this.#options;
+    if (controller.page !== null && controller.snapshot().detail === undefined) {
+      await controller.page.bringToFront();
+      return;
+    }
+    const destination = this.#projectStartUrl() ?? prefillUrl;
+    if (destination === undefined) await this.#openStartPage();
+    else await controller.openTarget(destination);
+    const { detail } = controller.snapshot();
+    if (detail !== undefined) throw new Error(detail);
   }
 
   async #openStartPage(): Promise<void> {
@@ -2197,10 +2194,35 @@ export class EditorServer {
   /** PROJ-01: the project the analyst switched to, over the one the editor opened. */
   #selectedProject: string | null = null;
 
+  #openProjectId(): string | null {
+    return this.#selectedProject ?? this.#options.workspaceId ?? null;
+  }
+
   #workspaceId(): string {
-    const id = this.#selectedProject ?? this.#options.workspaceId;
-    if (id === undefined) throw new Error("No workspace is open.");
+    const id = this.#openProjectId();
+    if (id === null) throw new Error("Open a project first.");
     return id;
+  }
+
+  #requireSwitchable(): void {
+    const mode = this.#options.recorder?.mode;
+    if (mode === "recording" || mode === "paused") {
+      throw new Error("Finish or cancel the recording before switching project.");
+    }
+    if (this.#cancelRun !== null && this.#batchProgress === null) {
+      throw new Error("Finish or cancel the run before switching project.");
+    }
+  }
+
+  async #openProject(id: string, socket: WebSocket): Promise<void> {
+    this.#store().markWorkspaceOpened(id, new Date().toISOString());
+    this.#selectedProject = id;
+    this.#saved.endManaging(socket);
+    this.#publishProjects();
+    this.#publishLibrary({});
+    this.#publishBlocks(socket, {});
+    this.#publishRecordings();
+    await this.#publishCredentials();
   }
 
   #groupNameOf(caseUuid: string): string {
@@ -2217,7 +2239,7 @@ export class EditorServer {
   }
 
   async #publishCredentials(): Promise<void> {
-    if (this.#options.store === undefined) return;
+    if (this.#options.store === undefined || this.#openProjectId() === null) return;
     const vault = await this.#saved.status();
     this.#broadcast({ type: "credentials", authenticates: this.#saved.authenticates, entries: this.#saved.entries(this.#project()), vault });
   }
@@ -2325,7 +2347,7 @@ export class EditorServer {
   }
 
   #publishRecordings(): void {
-    if (this.#options.store === undefined) return;
+    if (this.#options.store === undefined || this.#openProjectId() === null) return;
     this.#broadcast({
       type: "recordings",
       recordings: this.#store()
@@ -2400,6 +2422,10 @@ export class EditorServer {
     return this.#store().isImportedRevision(plan.revisionId) && !this.#approvedPackageRuns.has(this.#reviewKey(plan.revisionId, plan.baseUrl));
   }
 
+  #resolverWith(newBlocks: readonly unknown[] = []): BlockResolver {
+    return withNewBlocks(this.#store().blockResolver(), newBlocks as readonly BlockDefinition[]);
+  }
+
   #withCredentials(definition: CaseDefinition, declared: readonly CredentialReference[] = []): CaseDefinition {
     const steps = definition.sections.flatMap((section) => section.steps);
     const opening = steps.find((step) => step.action === "goto")?.value ?? "";
@@ -2438,13 +2464,9 @@ export class EditorServer {
   }
 
   #projectStartUrl(): string | null {
-    if (this.#options.store === undefined || this.#options.workspaceId === undefined) return null;
-    try {
-      const id = this.#workspaceId();
-      return this.#store().listWorkspaces().find((entry) => entry.id === id)?.startUrl ?? null;
-    } catch {
-      return null;
-    }
+    const id = this.#openProjectId();
+    const project = this.#options.store?.listWorkspaces().find((entry) => entry.id === id);
+    return project?.startUrl ?? null;
   }
 
   #publishBrowsers(): void {
@@ -2459,17 +2481,12 @@ export class EditorServer {
   }
 
   #publishProjects(): void {
-    const current = this.#workspaceId();
+    const current = this.#openProjectId();
     this.#broadcast({
       type: "projects",
       projects: this.#store()
-        .listWorkspaces()
-        .map((project) => ({
-          id: project.id,
-          name: project.name,
-          current: project.id === current,
-          startUrl: project.startUrl,
-        })),
+        .summarizeWorkspaces()
+        .map((project) => ({ ...project, current: project.id === current })),
     });
   }
 
@@ -2536,7 +2553,7 @@ export class EditorServer {
   #publishLibrary(filter: { query?: string; tag?: string; includeArchived?: boolean }): void {
     const store = this.#store();
     const project = this.#project();
-    const rows = store.listCases(this.#workspaceId(), filter);
+    const rows = store.listCases(this.#workspaceId(), { includeArchived: true, ...filter });
     this.#broadcast({
       type: "library",
       groups: project.listGroups().map((group) => ({
@@ -2549,6 +2566,7 @@ export class EditorServer {
         uuid: row.uuid,
         tcid: row.tcid,
         name: row.name,
+        groupId: store.groupOf(row.uuid),
         suite: row.suite,
         tags: row.tags,
         archived: row.archived,
@@ -2559,8 +2577,19 @@ export class EditorServer {
           return latest === null ? null : summaryOf(latest);
         })(),
         ...this.#missingDestination(row.uuid),
+        ...this.#firstIssue(row.uuid),
       })),
     });
+    this.#publishProjects();
+  }
+
+  #firstIssue(caseUuid: string): { issue?: { stepId: string; message: string } } {
+    const definition = this.#store().readActive(caseUuid);
+    if (definition === null) return {};
+    const [found] = draftErrors(definitionToDraft(definition));
+    if (found === undefined) return {};
+    const [stepId, errors] = found;
+    return { issue: { stepId, message: errors[0]!.message } };
   }
 
   #missingDestination(caseUuid: string): { destination?: { proposed: string | null } } {
@@ -2569,7 +2598,7 @@ export class EditorServer {
     if (definition === null || startingOrigin(definition) !== null || this.#projectStartUrl() !== null) return {};
     try {
       const plan = freezePlan(definition, { baseUrl: "http://unconfirmed.invalid", resolveBlock: store.blockResolver() });
-      if (!opensRelativePage(plan)) return {};
+      if (!lacksOwnPage(plan)) return {};
     } catch (cause) {
       if (cause instanceof ExpansionError) return {};
       throw cause;

@@ -66,6 +66,23 @@ export function followsLatest(binding: BlockBinding): boolean {
 
 export type BlockResolver = (binding: BlockBinding) => BlockDefinition | null;
 
+export function withNewBlocks(resolve: BlockResolver, blocks: readonly BlockDefinition[]): BlockResolver {
+  return (binding) => resolve(binding) ?? blocks.find((block) => block.uuid === binding.uuid) ?? null;
+}
+
+export function usedNewBlocks(
+  steps: readonly Step[],
+  blocks: readonly BlockDefinition[],
+): readonly BlockDefinition[] {
+  const referenced = new Set(steps.map((step) => step.blockRef?.uuid));
+  const used = [...blocks].reverse().filter((block) => {
+    if (!referenced.has(block.uuid)) return false;
+    block.steps.forEach((step) => referenced.add(step.blockRef?.uuid));
+    return true;
+  });
+  return used.reverse();
+}
+
 const INPUT_REFERENCE = /\{input:\s*([^}]+)\}/g;
 const SENSITIVE_INPUT = /pass|secret|token|otp/i;
 

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openProject } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -122,15 +123,20 @@ test.describe("recovering after losing the editor (ST-23.4, REC-05)", () => {
     return target;
   }
 
-  test("returns a restarted recording to the browser review and saves it there", async ({ page }) => {
+  async function offeredInBrowser(): Promise<string> {
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await editor.panel.press("Expand recorder");
+    await editor.panel.waitForTitle("Ready to record");
+    return (await editor.panel.read()).text;
+  }
+
+  test("returns a restarted recording to the browser review and saves it there", async () => {
     await recordOneStep();
     await reopenEditor();
-    await page.goto(editor.url);
-    const recovery = page.getByRole("region", { name: "Recovered recordings" });
-    await expect(recovery).toContainText("1 confirmed step");
-    await recovery.getByRole("button", { name: "Recover draft" }).click();
-
+    expect(await offeredInBrowser()).toContain("Unsaved recordings");
     const { panel } = editor;
+    await panel.click("Recover");
+
     await panel.waitForTitle("Review and save");
     await panel.waitForText("1 · Enter the administrator email.");
     expect((await panel.read()).buttons.map((button) => button.name)).not.toContain("Resume");
@@ -138,23 +144,10 @@ test.describe("recovering after losing the editor (ST-23.4, REC-05)", () => {
 
     await panel.fill("Case name", "Recovered sign-in");
     await panel.click("Save");
-    await panel.waitForTitle("Ready to record").catch(() => undefined);
     await expect.poll(() => store.listCases(editor.workspaceId, {}).map((row) => row.name)).toEqual([
       "Recovered sign-in",
     ]);
     expect(stored()).toEqual([]);
-  });
-
-  test("offers the same recording from the browser panel", async () => {
-    await recordOneStep();
-    await reopenEditor();
-    await editor.controller.openTarget(`${VITE_URL}/login`);
-    const { panel } = editor;
-    await panel.press("Expand recorder");
-    await panel.waitForText("Unsaved recordings");
-    await panel.click("Recover");
-    await panel.waitForTitle("Review and save");
-    await panel.waitForText("1 · Enter the administrator email.");
   });
 
   test("closing the browser keeps every saved step recoverable", async () => {
@@ -175,20 +168,20 @@ test.describe("recovering after losing the editor (ST-23.4, REC-05)", () => {
     await email.click();
     await email.fill(PRACTICE_ACCOUNT.email);
     await reopenEditor();
-    await page.goto(editor.url);
+    await openProject(page, editor);
 
-    await expect(page.getByRole("region", { name: "Recovered recordings" })).toHaveCount(0);
+    await expect(page.locator(".interrupted")).toHaveCount(0);
     expect(store.listRecordings(editor.workspaceId)).toEqual([]);
     expect(target.isClosed()).toBe(true);
+    expect(await offeredInBrowser()).not.toContain("Unsaved recordings");
   });
 
-  test("discard clears the temporary state", async ({ page }) => {
+  test("discard clears the temporary state", async () => {
     await recordOneStep();
     await reopenEditor();
-    await page.goto(editor.url);
-    const recovery = page.getByRole("region", { name: "Recovered recordings" });
-    await recovery.getByRole("button", { name: "Discard" }).click();
-    await expect(recovery).toHaveCount(0);
+    expect(await offeredInBrowser()).toContain("Unsaved recordings");
+    await editor.panel.click("Discard");
+    expect((await editor.panel.read()).text).not.toContain("Unsaved recordings");
     expect(store.listRecordings(editor.workspaceId)).toEqual([]);
   });
 

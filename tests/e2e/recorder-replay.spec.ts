@@ -1,18 +1,13 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { replay } from "@atomy/backend";
 import { chromium } from "playwright";
 import { startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { openProject } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
 ] as const;
-
-async function openTarget(page: Page, url: string): Promise<void> {
-  await page.getByLabel("Target URL").fill(url);
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-}
 
 for (const target of TARGETS) {
   test.describe(`${target.name} record and replay a login (ST-5.7, FW-02)`, () => {
@@ -22,37 +17,30 @@ for (const target of TARGETS) {
       await editor?.stop();
     });
 
-    test("records a login through the GUI and replays it from a fresh context", async ({ page }) => {
+    test("records a login in the opened browser and replays it from a fresh context", async ({ page }) => {
       editor = await startEditor({ prefillUrl: `${target.url}/login` });
 
-      // GUI-01: the editor publishes its own URL and opens from any directory.
-      await page.goto(editor.url);
-      await expect(page.getByText(editor.url)).toBeVisible();
-      await expect(page.getByText("Connected")).toBeVisible();
-
-      // FORM-01: one credential pair per builder session, entered masked.
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      const passwordField = page.getByLabel("Password", { exact: true });
-      await expect(passwordField).toHaveAttribute("type", "password");
-      await passwordField.fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
+      await openProject(page, editor);
+      await expect(page.locator("#connection-state")).toHaveCount(0);
 
       // GUI-02: the prefilled destination is opened only on request.
-      await expect(page.getByLabel("Target URL")).toHaveValue(`${target.url}/login`);
-      await openTarget(page, `${target.url}/login`);
+      expect(editor.controller.page).toBeNull();
+      await page.getByRole("button", { name: "Open browser", exact: true }).click();
+      await expect.poll(() => editor.controller.page?.url() ?? "").toBe(`${target.url}/login`);
 
-      // GUI-03: the target is a separate window; the editor holds every control.
       const targetPage = editor.controller.page!;
-      expect(new URL(targetPage.url()).origin).toBe(target.url);
+      await editor.panel.press("Record");
+      await expect(page.locator("#recording-mode")).toHaveText("Recording");
 
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect(page.getByText("Recording", { exact: true })).toBeVisible();
-
-      // FORM-02 / FORM-03: discover, confirm, fill. Filling never submits.
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      await page.getByRole("checkbox", { name: "Confirm Email" }).check();
-      await page.getByRole("checkbox", { name: "Confirm Password" }).check();
-      await page.getByRole("button", { name: "Fill selected fields" }).click();
+      editor.recorder.setCredentials({
+        username: PRACTICE_ACCOUNT.email,
+        password: PRACTICE_ACCOUNT.password,
+      });
+      const proposed = (await editor.recorder.discoverFields(targetPage)).flatMap(({ selector, proposed: credential }) =>
+        credential === null ? [] : [{ selector, credential }],
+      );
+      expect(proposed.map(({ credential }) => credential)).toEqual(["qa.username", "qa.password"]);
+      await editor.recorder.fillConfirmed(targetPage, proposed);
 
       // Wait on the observable effect of the fill before submitting.
       await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
@@ -67,10 +55,10 @@ for (const target of TARGETS) {
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
 
-      // GUI-06: live steps are visible in the editor while recording.
-      await expect(page.locator("#recorded-count")).not.toHaveText("0 steps");
+      expect(editor.recorder.pendingOperations).toBeGreaterThan(0);
       await stopRecording(editor, page, "Sign in with the practice account.");
-      await expect(page.getByText("Recording finished")).toBeVisible();
+      await editor.panel.waitForTitle("Review and save");
+      await expect(page.locator("#recording-mode")).toHaveText("Paused");
 
       const recorded = editor.recorder.steps().map((entry) => entry.step);
       expect(recorded.filter((step) => step.action === "fill")).toHaveLength(2);

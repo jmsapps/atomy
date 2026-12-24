@@ -2,6 +2,7 @@ import { bridgeFor } from "@atomy/backend";
 import { expect, test, type Page } from "@playwright/test";
 import WebSocket from "ws";
 import { editorOrigin, startEditor, type RunningEditor } from "../support/editor.js";
+import { openBrowserAt, openProject } from "../support/manager.js";
 import { occupyPort } from "../support/ports.js";
 import { VITE_URL } from "../support/practice.js";
 
@@ -32,8 +33,9 @@ test.describe("editor service security", () => {
     expect(editor.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]{43}$/);
 
     await page.goto(editor.url);
-    await expect(page.getByText(editor.url)).toBeVisible();
-    await expect(page.getByText("Connected")).toBeVisible();
+    await expect(page).toHaveURL(editor.url);
+    await expect(page.getByRole("button", { name: "Open Practice", exact: true })).toBeEnabled();
+    await expect(page.locator("#connection-state")).toHaveCount(0);
   });
 
   test("refuses a missing or wrong session token", async () => {
@@ -205,10 +207,8 @@ test.describe("editor service security", () => {
   });
 
   test("the application under test cannot command the editor or see its token", async ({ page }) => {
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await openProject(page, editor);
+    await openBrowserAt(page, editor, `${VITE_URL}/login`);
 
     const target = editor.controller.page;
     expect(target).not.toBeNull();

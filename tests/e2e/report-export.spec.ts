@@ -5,6 +5,19 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
+import {
+  editCase,
+  expandStep,
+  goBack,
+  insertStep,
+  openExchange,
+  openProject,
+  runCase,
+  saveCase,
+  startPreparedRecording,
+  stepAction,
+  stepRows,
+} from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { PRACTICE_SHEETS, seedPracticeCases, writeWorkbook } from "../support/workbooks.js";
 
@@ -15,11 +28,6 @@ const TARGETS = [
 let editor: RunningEditor;
 let root: string;
 let store: WorkspaceStore;
-
-async function openLibrary(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
-}
 
 function filesUnder(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
@@ -42,85 +50,75 @@ test.afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/**
- * Imports the practice workbook, then automates LOGIN-001 over its imported prose,
- * finishing on the signed-in dashboard with a reviewable screenshot checkpoint.
- * The draft is left unsaved so each test can shape the checkpoint first.
- */
 async function automateLoginCase(page: Page, targetUrl: string): Promise<void> {
-  await page.goto(editor.url);
-
-  await openLibrary(page);
   await seedPracticeCases(store, editor.workspaceId, await writeWorkbook(join(root, "book.xlsx"), PRACTICE_SHEETS));
-  await page.reload();
-  await openLibrary(page);
-  await expect(page.getByRole("cell", { name: "LOGIN-001", exact: true })).toBeVisible();
+  editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
+  await editor.controller.openTarget(`${targetUrl}/login`);
 
-  // Credentials and the target live on the case, not in the library.
-  await page.getByRole("button", { name: "Case", exact: true }).click();
-  await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-  await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-  await page.getByRole("button", { name: "Use these credentials" }).click();
-  await page.getByLabel("Target URL").fill(`${targetUrl}/login`);
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-  await openLibrary(page);
-  await page.getByRole("button", { name: "Open LOGIN-001" }).click();
+  await openProject(page, editor);
+  await editCase(page, "LOGIN-001");
+  await stepRows(page).first().click();
+  await stepAction(page, "Record over");
+  await startPreparedRecording(page, editor);
 
   const targetPage = editor.controller.page!;
-  const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-  await steps.first().click();
-  await page.getByRole("button", { name: "Record over this step" }).click();
-  await page.locator("#start-prepared-recording").click();
-  await expect(page.getByText("Recording", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Find form fields" }).click();
-  await page.getByRole("checkbox", { name: "Confirm Email" }).check();
-  await page.getByRole("checkbox", { name: "Confirm Password" }).check();
-  await page.getByRole("button", { name: "Fill selected fields" }).click();
-  await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
-    PRACTICE_ACCOUNT.email,
-  );
+  await editor.recorder.fillConfirmed(targetPage, [
+    { selector: "#email", credential: "qa.username" },
+    { selector: "#password", credential: "qa.password" },
+  ]);
   await targetPage.getByRole("button", { name: "Sign in" }).click();
   await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
-  await stopRecording(editor, page, "Record the customer journey.");
-  await page.getByRole("button", { name: "Accept the replacement" }).click();
+  await editor.panel.press("Stop");
+  await page.locator("#accept-replacement").click();
 
+  await stepRows(page).last().click();
+  await insertStep(page, "Add after");
   await page.getByRole("button", { name: "Add check" }).click();
-  await page.getByLabel("Target element").fill("Dashboard");
+  await page.getByLabel("Element", { exact: true }).fill("Dashboard");
+  await page.getByRole("button", { name: "Save Step" }).click();
+  await saveCase(page);
 }
 
-/** Adds the reviewable screenshot step over whatever the target currently shows. */
-async function captureCheckpoint(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Screenshot", exact: true }).click();
-  await expect(page.locator("#landmark-review")).toBeVisible();
+async function recordAfterLastStep(page: Page): Promise<void> {
+  await stepRows(page).last().click();
+  await insertStep(page, "Record after");
+  await startPreparedRecording(page, editor);
+}
+
+async function openFraming(page: Page): Promise<void> {
+  await stepRows(page).filter({ hasText: "Capture" }).click();
+  await page.locator("#landmark-review summary").click();
+  await expect(page.locator("#checkpoint-preview")).toBeVisible();
+}
+
+async function runLogin(page: Page): Promise<void> {
+  await goBack(page);
+  await runCase(page, "LOGIN-001");
+  await expect(page.locator("#run-outcome")).toContainText(/Passed|Failed|Incomplete/, { timeout: 90_000 });
+}
+
+async function exportCases(page: Page, tcids: readonly string[]): Promise<string> {
+  await openExchange(page, editor);
+  await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
+  for (const tcid of tcids) await page.getByRole("checkbox", { name: `Include ${tcid}` }).check();
+  await page.getByRole("button", { name: "Export the report folder" }).click();
+  await expect(page.locator("#export-result")).toBeVisible({ timeout: 60_000 });
+  return (await page.locator("#export-folder").textContent())!.trim();
 }
 
 for (const target of TARGETS) {
   test.describe(`${target.name} import, run and export (ST-11.4, AT-19)`, () => {
     test("exports a mixed selection that still works after it is moved (AT-18)", async ({ page }) => {
       await automateLoginCase(page, target.url);
-      await captureCheckpoint(page);
+      await recordAfterLastStep(page);
+      await editor.controller.page!.getByRole("heading", { name: "Dashboard" }).waitFor();
+      await editor.panel.press("Take Screenshot");
+      await stopRecording(editor, page, "Capture the dashboard.");
+      await openFraming(page);
+      await saveCase(page);
+      await runLogin(page);
 
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-
-      // --- run it; the other two stay manual-only -------------------------------
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText(/Passed|Failed|Incomplete/, {
-        timeout: 90_000,
-      });
-
-      // --- export every case ----------------------------------------------------
-      await page.getByRole("button", { name: "Reports", exact: true }).click();
-      await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
-      for (const tcid of ["0007", "0008", "LOGIN-001"]) {
-        await page.getByRole("checkbox", { name: `Include ${tcid}` }).check();
-      }
-      await page.getByRole("button", { name: "Export the report folder" }).click();
-      await expect(page.locator("#export-result")).toBeVisible({ timeout: 60_000 });
-
-      const folder = (await page.locator("#export-folder").textContent())!.trim();
+      const folder = await exportCases(page, ["0007", "0008", "LOGIN-001"]);
       expect(existsSync(folder)).toBe(true);
 
       // --- move it somewhere else, then read it with nothing running ------------
@@ -152,9 +150,9 @@ for (const target of TARGETS) {
         expect(existsSync(results)).toBe(true);
         const text = readFileSync(results, "utf8");
         for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) {
-          expect(link.startsWith("/")).toBe(false);
-          expect(/^[a-z]+:\/\//.test(link)).toBe(false);
-          expect(existsSync(join(moved, relative, link))).toBe(true);
+          expect(link!.startsWith("/")).toBe(false);
+          expect(/^[a-z]+:\/\//.test(link!)).toBe(false);
+          expect(existsSync(join(moved, relative, link!))).toBe(true);
         }
       }
 
@@ -173,31 +171,22 @@ for (const target of TARGETS) {
       const targetPage = editor.controller.page!;
 
       // Record the rest of the journey: the case narrows the list before it captures.
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
+      await recordAfterLastStep(page);
       await targetPage.getByRole("button", { name: "Customers" }).click();
       await targetPage.getByRole("button", { name: "View Ada Fairweather" }).waitFor();
       await targetPage.getByLabel("Search customers").fill("Ada");
       // The value commits when focus leaves the control.
       await targetPage.getByLabel("Search customers").press("Tab");
       await expect(targetPage.getByRole("button", { name: "View Bruno Castellan" })).toHaveCount(0);
-      await stopRecording(editor, page, "Record the customer journey.");
-      await page.getByRole("button", { name: "Insert recorded steps" }).click();
+      await editor.panel.press("Take Screenshot");
+      await stopRecording(editor, page, "Find a customer.");
 
-      // PROJ-02: the recording confirmed one numbered step, so the fill under
-      // review is an operation inside it.
-      const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      const journey = steps.filter({ hasText: "Record the customer journey." }).first();
-      await journey.click();
-      await journey.getByRole("button", { name: /^Expand step/ }).click();
-      await steps.filter({ hasText: "Search customers" }).first().click();
-      const confirm = page.getByRole("button", { name: "Keep this value as test data" });
-      if (await confirm.isVisible()) await confirm.click();
-
-      // The checkpoint is authored against the whole list, before the search applies.
       await targetPage.getByLabel("Search customers").fill("");
       await targetPage.getByRole("button", { name: "View Esme Lindqvist" }).waitFor();
-      await captureCheckpoint(page);
+      await expandStep(page, 3);
+      await openFraming(page);
+      await page.getByRole("button", { name: "Take it again" }).click();
+      await expect(page.getByRole("checkbox", { name: "Remove View Dmitri Vasquez" })).toBeVisible();
 
       // Keep four rows that the saved frame can be judged by. Only Ada survives the
       // search the case performs, so the run sees one of four.
@@ -226,13 +215,8 @@ for (const target of TARGETS) {
       }
       const gone = kept.slice(1);
 
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText(/Passed|Failed|Incomplete/, {
-        timeout: 90_000,
-      });
+      await saveCase(page);
+      await runLogin(page);
 
       // SHOT-04: the editor says how much of the saved framing survived.
       const results = page.getByRole("table", { name: "Run results" });
@@ -244,13 +228,8 @@ for (const target of TARGETS) {
       const shown = /Framing changed: [^|]*?\)/.exec(warning)![0];
       for (const name of gone) expect(shown).toContain(name);
 
-      await page.getByRole("button", { name: "Reports", exact: true }).click();
-      await page.getByRole("checkbox", { name: "Include LOGIN-001" }).check();
-      await page.getByRole("button", { name: "Export the report folder" }).click();
-      await expect(page.locator("#export-result")).toBeVisible({ timeout: 60_000 });
-
       const moved = join(root, "framing-report");
-      const folder = (await page.locator("#export-folder").textContent())!.trim();
+      const folder = await exportCases(page, ["LOGIN-001"]);
       cpSync(folder, moved, { recursive: true });
       rmSync(folder, { recursive: true, force: true });
 

@@ -2,9 +2,28 @@ import { expect, test, type Page } from "@playwright/test";
 import { BrowserService, RecorderSession, TargetController, bridgeFor } from "@atomy/backend";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import {
+  editCase,
+  goBack,
+  openBrowserAt,
+  openProject,
+  openTool,
+  seedCase,
+  visibleStep,
+} from "../support/manager.js";
 import { freePort } from "../support/ports.js";
 import { ALT_VITE_URL, VITE_URL, signIn } from "../support/practice.js";
+
+async function setProjectUrl(page: Page, url: string): Promise<void> {
+  await openTool(page, "Project details");
+  await page.getByLabel("Project URL").fill(url);
+  await page.getByRole("button", { name: "Save details" }).click();
+}
+
+function openBrowser(page: Page): Promise<void> {
+  return page.getByRole("button", { name: "Open browser", exact: true }).click();
+}
 
 test.describe("target lifecycle", () => {
   let editor: RunningEditor;
@@ -13,62 +32,58 @@ test.describe("target lifecycle", () => {
     await editor?.stop();
   });
 
-  test("keeps unsaved setup input when the destination is invalid (FW-08)", async ({ page }) => {
+  test("keeps the typed destination when it is invalid (FW-08)", async ({ page }) => {
     editor = await startEditor();
-    await page.goto(editor.url);
+    await openProject(page, editor);
 
-    const field = page.getByLabel("Target URL");
     for (const invalid of ["127.0.0.1:5174", "file:///etc/passwd", "javascript:alert(1)"]) {
-      await field.fill(invalid);
-      await page.getByRole("button", { name: "Open browser" }).click();
-
+      await setProjectUrl(page, invalid);
       const alert = page.getByRole("alert");
       await expect(alert).toBeVisible();
       await expect(alert).not.toHaveText("");
-      await expect(field).toHaveValue(invalid);
-      await expect(page.getByText("No target open", { exact: true })).toBeVisible();
+      await expect(page.getByLabel("Project URL")).toHaveValue(invalid);
+      expect(editor.store.listWorkspaces()[0]?.startUrl ?? null).toBeNull();
+      expect(editor.controller.page).toBeNull();
+      await goBack(page);
     }
   });
 
-  test("keeps unsaved setup input when the destination is unreachable (FW-08)", async ({ page }) => {
+  test("keeps the destination when it is unreachable (FW-08)", async ({ page }) => {
     editor = await startEditor();
-    await page.goto(editor.url);
+    await openProject(page, editor);
 
     const unreachable = "http://127.0.0.1:9/never-listening";
-    const field = page.getByLabel("Target URL");
-    await field.fill(unreachable);
-    await page.getByRole("button", { name: "Open browser" }).click();
-
-    await expect(page.getByRole("alert")).toContainText("Could not open");
-    await expect(field).toHaveValue(unreachable);
-    await expect(page.getByText("The target could not be opened", { exact: true })).toBeVisible();
-
-    // The draft survives, so a correction is one edit away.
-    await field.fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-  });
-
-  test("prefills --url without opening anything, then opens on request (FW-08)", async ({ page }) => {
-    editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
-    await page.goto(editor.url);
-
-    await expect(page.getByLabel("Target URL")).toHaveValue(`${VITE_URL}/login`);
-    // Prefilling is not opening: no window exists until QA asks for one.
-    await expect(page.getByText("No target open", { exact: true })).toBeVisible();
+    await setProjectUrl(page, unreachable);
+    await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+    await goBack(page);
+    await openBrowser(page);
+    await expect(page.locator("#editor-error")).toContainText(`Could not open ${unreachable}`);
     expect(editor.controller.page).toBeNull();
 
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-    expect(editor.controller.page).not.toBeNull();
+    await openTool(page, "Project details");
+    await expect(page.getByLabel("Project URL")).toHaveValue(unreachable);
+    await goBack(page);
+    await setProjectUrl(page, `${VITE_URL}/login`);
+    await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+    await goBack(page);
+    await openBrowser(page);
+    await expect.poll(() => editor.controller.page?.url()).toBe(`${VITE_URL}/login`);
+    await expect(page.locator("#editor-error")).toHaveCount(0);
+  });
+
+  test("starts with --url without opening anything, then opens on request (FW-08)", async ({ page }) => {
+    editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+    await openProject(page, editor);
+    expect(editor.controller.page).toBeNull();
+
+    await openBrowser(page);
+    await expect.poll(() => editor.controller.page?.url()).toBe(`${VITE_URL}/login`);
   });
 
   test("opens two separate windows and records nothing (FW-01)", async ({ page }) => {
     editor = await startEditor();
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await openProject(page, editor);
+    await openBrowserAt(page, editor, `${VITE_URL}/login`);
 
     const target = editor.controller.page;
     expect(target).not.toBeNull();
@@ -101,25 +116,18 @@ test.describe("target lifecycle", () => {
     // The application still behaves normally and nothing is captured.
     await target!.getByRole("button", { name: "Show recovery options" }).click();
     await expect(target!.getByLabel("Recovery email")).toBeVisible();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    expect(editor.recorder.steps().every((entry) => entry.sequences.length === 0)).toBe(true);
   });
 
   test("closes the target and relaunches a different destination", async ({ page }) => {
     editor = await startEditor();
-    await page.goto(editor.url);
+    await openProject(page, editor);
+    await openBrowserAt(page, editor, `${ALT_VITE_URL}/login`);
 
-    await page.getByLabel("Target URL").fill(`${ALT_VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-    await expect(page.getByText(`${ALT_VITE_URL}/login`)).toBeVisible();
+    await editor.controller.page!.close();
+    await expect.poll(() => editor.controller.page).toBeNull();
 
-    await page.getByRole("button", { name: "Close target" }).click();
-    await expect(page.getByText("No target open", { exact: true })).toBeVisible();
-    expect(editor.controller.page).toBeNull();
-
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await openBrowserAt(page, editor, `${VITE_URL}/login`);
     expect(new URL(editor.controller.page!.url()).origin).toBe(VITE_URL);
   });
 
@@ -317,14 +325,55 @@ test.describe("one recorder through navigation (ST-23.1)", () => {
     await missing.dispose();
 
     editor = await startEditor();
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
+    await openProject(page, editor);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+      await openBrowserAt(page, editor, `${VITE_URL}/login`);
       await editor.panel.waitForButton("Record", "strip");
       await expectOneStrip(editor.controller.page!);
+      await editor.controller.page!.close();
+      await expect.poll(() => editor.controller.page).toBeNull();
     }
+  });
+
+  test("a window closed while it is still opening is let go, and the next one opens", async () => {
+    const browsers = new BrowserService({ settings: { authoring: "headless", replay: "headless" } });
+    const controller = new TargetController({ browsers, recorder: new RecorderSession() });
+    const desk = controller.desk!;
+    const pageChanged = desk.pageChanged.bind(desk);
+    const openWindow = browsers.openWindow.bind(browsers);
+    let loaded = false;
+    browsers.openWindow = async () => {
+      const opened = await openWindow();
+      const target = opened.context.pages()[0] ?? (await opened.context.newPage());
+      const goto = target.goto.bind(target);
+      target.goto = async (url, options) => {
+        const response = await goto(url, options);
+        loaded = true;
+        return response;
+      };
+      return opened;
+    };
+    desk.pageChanged = async (target) => {
+      await pageChanged(target);
+      if (loaded) await target.close();
+    };
+    await controller.openTarget(`${VITE_URL}/login`);
+    expect(controller.page).toBeNull();
+    expect(controller.snapshot().state).toBe("closed");
+
+    browsers.openWindow = openWindow;
+    desk.pageChanged = pageChanged;
+    await controller.openTarget(`${VITE_URL}/login`);
+    expect(controller.snapshot().state).toBe("open");
+    expect(controller.page!.isClosed()).toBe(false);
+    await controller.dispose();
+  });
+
+  test("the manager says when the recording controls could not start", async ({ page }) => {
+    editor = await startEditor({ recorderExtension: "/nonexistent/recorder-extension" });
+    await openProject(page, editor);
+    await openBrowserAt(page, editor, `${VITE_URL}/login`);
+    await expect(page.getByText("Recording controls could not start.")).toBeVisible();
   });
 });
 
@@ -362,37 +411,39 @@ test.describe("a refused connection (ST-22.5)", () => {
       editor = await startEditor({ browsers });
       const port = await freePort();
       const url = `http://127.0.0.1:${port}/login`;
-      await page.goto(editor.url);
-      await page.getByLabel("Case title").fill("Unsaved draft");
-      await page.getByLabel("Target URL").fill(url);
-      await page.getByRole("button", { name: "Open browser" }).click();
+      seedCase(editor, { tcid: "DRAFT-001", name: "Kept draft", steps: [visibleStep("heading", "Sign in")] });
+      editor.store.setWorkspaceStartUrl(editor.workspaceId, url);
+      await openProject(page, editor);
+      await editCase(page, "DRAFT-001");
+      await page.locator("#step-instruction").fill("Unsaved draft");
+      await goBack(page);
+      await openBrowser(page);
 
-      const detail = page.locator("#target-detail");
-      await expect(detail).toContainText(`Could not open ${url}. The connection was refused.`, { timeout: 20_000 });
-      await expect(detail).toContainText("Check the address");
-      await expect(detail).toContainText("start the application");
-      await expect(detail).not.toContainText("net::");
+      const refusal = page.locator("#editor-error");
+      await expect(refusal).toContainText(`Could not open ${url}. The connection was refused.`, { timeout: 20_000 });
+      await expect(refusal).toContainText("Check the address");
+      await expect(refusal).toContainText("start the application");
+      await expect(refusal).not.toContainText("net::");
       expect(editor.controller.page).toBeNull();
       expect(editor.recorder.mode).toBe("idle");
-      await expect(page.getByRole("button", { name: "Record", exact: true })).toBeDisabled();
 
       stopServer = await serveLogin(port);
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible({ timeout: 20_000 });
-      await expect(detail).toHaveCount(0);
-      await expect(page.getByLabel("Target URL")).toHaveValue(url);
-      await expect(page.getByLabel("Case title")).toHaveValue("Unsaved draft");
+      await openBrowser(page);
+      await expect.poll(() => editor.controller.page?.url(), { timeout: 20_000 }).toBe(url);
+      await expect(refusal).toHaveCount(0);
       expect(editor.browsers.settings.channel).toBe(channel);
+      await editCase(page, "DRAFT-001");
+      await expect(page.locator("#step-instruction")).toHaveValue("Unsaved draft");
+      await expect(page.locator("#unsaved-state")).toBeVisible();
 
       const target = editor.controller.page!;
       expect(target.context().pages()).toHaveLength(1);
       expect(target.context().browser()!.contexts()).toHaveLength(1);
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
+      await editor.panel.press("Record");
+      expect(editor.recorder.mode).toBe("recording");
       const before = editor.recorder.steps().length;
       await target.getByRole("button", { name: "Continue" }).click();
       await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(before);
-      await page.getByRole("button", { name: "Finish", exact: true }).click();
     });
   }
 
@@ -401,49 +452,56 @@ test.describe("a refused connection (ST-22.5)", () => {
     test.skip(!installed.installations.some((entry) => entry.channel === "chrome" && entry.available), "Google Chrome is not installed");
     editor = await startEditor();
     const port = await freePort();
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`http://127.0.0.1:${port}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("The target could not be opened", { exact: true })).toBeVisible();
+    const url = `http://127.0.0.1:${port}/login`;
+    editor.store.setWorkspaceStartUrl(editor.workspaceId, url);
+    await openProject(page, editor);
+    await openBrowser(page);
+    await expect(page.locator("#editor-error")).toContainText(`Could not open ${url}`, { timeout: 20_000 });
 
-    const panel = page.getByRole("region", { name: "Browser" });
-    await panel.getByLabel("Browser", { exact: true }).selectOption("chrome");
-    await panel.getByLabel("Viewport width").fill("1024");
-    await panel.getByRole("button", { name: "Use this browser" }).click();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#browser-channel").selectOption("chrome");
+    await page.getByLabel("Viewport width").fill("1024");
+    await page.getByRole("button", { name: "Save settings" }).click();
     await expect.poll(() => editor.browsers.settings.channel).toBe("chrome");
+    await goBack(page);
     stopServer = await serveLogin(port);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await openBrowser(page);
+    await expect.poll(() => editor.controller.page?.url(), { timeout: 20_000 }).toBe(url);
     const chrome = editor.browsers.installations.find((entry) => entry.channel === "chrome");
     expect(editor.controller.page!.context().browser()!.version()).toBe(chrome!.build);
     expect(editor.controller.page!.viewportSize()?.width).toBe(1024);
   });
 
-  test("a refused reopen ends the recording and keeps what it captured", async ({ page }) => {
+  test("a refused reopen keeps every recorded step recoverable", async ({ page }) => {
     editor = await startEditor();
+    const { panel } = editor;
     const port = await freePort();
     const url = `http://127.0.0.1:${port}/login`;
     stopServer = await serveLogin(port);
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(url);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Record", exact: true }).click();
-    await expect.poll(() => editor.recorder.mode).toBe("recording");
-    const empty = editor.recorder.steps().length;
+    await openProject(page, editor);
+    await openBrowserAt(page, editor, url);
+    await panel.press("Record");
     await editor.controller.page!.getByRole("button", { name: "Continue" }).click();
-    await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(empty);
-    const captured = JSON.stringify(editor.recorder.steps());
+    await saveStep(editor, { instruction: "Continue to the next page." });
 
+    await openBrowser(page);
+    expect(editor.recorder.mode).toBe("recording");
+    expect(editor.recorder.boundaries).toHaveLength(1);
+
+    await editor.controller.page!.close();
+    await expect.poll(() => editor.controller.page).toBeNull();
     await stopServer();
     stopServer = undefined;
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.locator("#target-detail")).toContainText("The connection was refused.");
-    expect(editor.recorder.mode).toBe("stopped");
-    expect(JSON.stringify(editor.recorder.steps())).toBe(captured);
-    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeDisabled();
-    await expect(page.getByRole("alert")).toHaveText(`Could not open ${url}`);
-    await page.getByRole("button", { name: "Discard", exact: true }).click();
-    await expect(page.getByLabel("Recording kind")).toBeEnabled();
+    await openBrowser(page);
+    await expect(page.locator("#editor-error")).toContainText(`Could not open ${url}`, { timeout: 20_000 });
+    expect(editor.recorder.mode).toBe("idle");
+    expect(editor.store.listRecordings(editor.workspaceId)).toHaveLength(1);
+
+    stopServer = await serveLogin(port);
+    await openBrowser(page);
+    await expect.poll(() => editor.controller.page?.url()).toBe(url);
+    await panel.press("Expand recorder");
+    await panel.click("Recover");
+    await panel.waitForText("1 · Continue to the next page.");
   });
 });

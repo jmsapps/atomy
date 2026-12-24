@@ -7,6 +7,7 @@ import ExcelJS from "exceljs";
 import { exportRunFolder, selectRun, WorkspaceStore } from "@atomy/backend";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
+import { expectOutcome, openProject, runCase } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -117,7 +118,9 @@ function importedCase(uuid: string, pin: { uuid: string; revisionId: string }): 
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-agree-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store, reportsRoot: join(root, "reports"), prefillUrl: `${VITE_URL}/login` });
+  editor = await startEditor({ store, reportsRoot: join(root, "reports") });
+  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+  editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
 });
 
 test.afterEach(async () => {
@@ -159,17 +162,9 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
     }),
   );
 
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-  await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-  await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-  await page.getByRole("button", { name: "Use these credentials" }).click();
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: "Run", exact: true }).click();
-  await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 90_000 });
+  await openProject(page, editor);
+  await runCase(page, "LOGIN-001");
+  await expectOutcome(page, "Passed");
 
   // --- 1. the UI ------------------------------------------------------------
   const uiRows = await page
@@ -202,8 +197,6 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
   expect(stored.profile).not.toBeNull();
 
   // --- 3. the Markdown ------------------------------------------------------
-  // The export is driven through the same call the Reports panel makes, so this
-  // test stays about the renderers agreeing rather than about the panel.
   const exported = await exportRunFolder(
     selectRun(store, editor.workspaceId, stored.runId),
     {

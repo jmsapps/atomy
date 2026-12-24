@@ -9,7 +9,7 @@ import {
   type ProtectedStore,
 } from "@atomy/backend";
 import { resolve } from "node:path";
-import { expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { RecorderPanel } from "./recorder-panel.js";
 
 export interface RunningEditor {
@@ -40,6 +40,9 @@ export interface StartEditorOptions {
   readonly vault?: ProtectedStore;
   /** STORE-02: an image vault, for tests that exchange baselines. */
   readonly assets?: AssetVault;
+  readonly recorderExtension?: string;
+  readonly noProject?: boolean;
+  readonly reportsRoot?: string;
 }
 
 const GUI_ROOT = resolve(process.cwd(), "packages/gui/dist");
@@ -48,12 +51,17 @@ const GUI_ROOT = resolve(process.cwd(), "packages/gui/dist");
 export async function startEditor(options: StartEditorOptions = {}): Promise<RunningEditor> {
   const recorder = new RecorderSession();
   const store = options.store ?? new WorkspaceStore(":memory:");
-  const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Practice");
+  const workspace = options.noProject === true ? undefined : store.listWorkspaces()[0] ?? store.createWorkspace("Practice");
   const browsers =
     options.browsers ??
     new BrowserService({ settings: { authoring: "headless", replay: "headless" } });
   const secrets = options.secrets ?? new FakeProtectedStore();
-  const controller = new TargetController({ navigationTimeoutMs: 5000, recorder, browsers });
+  const controller = new TargetController({
+    navigationTimeoutMs: 5000,
+    recorder,
+    browsers,
+    ...(options.recorderExtension === undefined ? {} : { recorderExtension: options.recorderExtension }),
+  });
   const server = new EditorServer({
     guiRoot: GUI_ROOT,
     controller,
@@ -61,10 +69,11 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     store,
     browsers,
     secrets: options.vault ?? secrets,
-    workspaceId: workspace.id,
+    ...(workspace === undefined ? {} : { workspaceId: workspace.id }),
     runHeadless: true,
     ...(options.openManager === undefined ? {} : { openManager: options.openManager }),
     ...(options.assets === undefined ? {} : { assets: options.assets }),
+    ...(options.reportsRoot === undefined ? {} : { reportsRoot: options.reportsRoot }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.prefillUrl === undefined ? {} : { prefillUrl: options.prefillUrl }),
   });
@@ -77,7 +86,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     recorder,
     panel: new RecorderPanel(controller),
     store,
-    workspaceId: workspace.id,
+    workspaceId: workspace?.id ?? "",
     server,
     browsers,
     secrets,
@@ -116,12 +125,25 @@ export async function saveStep(editor: RunningEditor, answers: StepAnswers = {})
 
 export async function stopRecording(
   editor: RunningEditor,
-  page: Page,
+  _page: Page,
   instruction: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Finish", exact: true }).click();
-  await expect.poll(() => editor.panel.screen === "unfinished" || editor.recorder.mode === "stopped").toBe(true);
-  if (editor.panel.screen !== "unfinished") return;
-  await editor.panel.click("Save Step");
+  const { panel } = editor;
+  await panel.press("Stop");
+  if (panel.screen !== "unfinished") return;
+  await panel.click("Save Step");
   await reviewStep(editor, { instruction });
+}
+
+export async function publishCase(editor: RunningEditor, name: string, tcid: string, newGroup?: string): Promise<void> {
+  const { panel } = editor;
+  await panel.waitForTitle("Review and save");
+  await panel.fill("Case name", name);
+  await panel.fill("Case ID", tcid);
+  if (newGroup !== undefined) {
+    await panel.choose("Group", "New group");
+    await panel.fill("New group", newGroup);
+  }
+  await panel.click("Save");
+  await panel.waitForText(`${name} · v1 saved`, "toast");
 }

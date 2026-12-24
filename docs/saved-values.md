@@ -37,7 +37,7 @@ confirms each value once it is in the vault, and the timeline shows
 
 ## Manage them
 
-Open **Saved values** in the Atomy window and choose **Manage**.
+Open a project in the Atomy window, choose **Project ▸ Saved values**, then **Manage**.
 
 - On a Mac, **Show** and **Change** need authentication. macOS names `osascript` in its
   window, which is the built-in tool Atomy uses to ask. A shown value hides again

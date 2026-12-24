@@ -6,6 +6,16 @@ import { dirname, join } from "node:path";
 import ExcelJS from "exceljs";
 import type { BlockDefinition, CaseDefinition, Step } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
+import {
+  exportNewestBatch,
+  goBack,
+  neededValues,
+  openExchange,
+  openProject,
+  openTool,
+  saveNeededValue,
+  showCollection,
+} from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const TCIDS = Array.from({ length: 10 }, (_, index) => `LOGIN-${String(index + 1).padStart(3, "0")}`);
@@ -73,20 +83,10 @@ function filesUnder(folder: string): string[] {
   });
 }
 
-async function runReviewedSuite(page: Page, count: number): Promise<void> {
-  await page.getByRole("button", { name: "Run reviewed selection" }).click();
-  await expect(page.getByText(`${count} of ${count} rows recorded`)).toBeVisible({ timeout: 120_000 });
-}
-
-async function exportNewestBatch(page: Page, position: "first" | "last"): Promise<string> {
-  const batches = page.getByRole("list", { name: "Saved batches" }).getByRole("button");
-  const chosen = position === "first" ? batches.first() : batches.last();
-  if (await chosen.getAttribute("aria-expanded") !== "true") await chosen.click();
-  const status = page.getByRole("status").filter({ hasText: "Report folder:" }).locator("code");
-  const previous = await status.count() === 0 ? "" : await status.textContent();
-  await page.getByRole("button", { name: "Export this batch" }).click();
-  await expect(status).not.toHaveText(previous ?? "", { timeout: 60_000 });
-  return (await status.textContent())!.trim();
+async function expectRows(page: Page, count: number): Promise<void> {
+  await expect(page.getByRole("region", { name: "Batch result" })).toContainText(`Rows: ${count} Passed`, { timeout: 120_000 });
+  await expect(page.getByRole("table", { name: "Batch rows" }).locator("tbody tr")).toHaveCount(count);
+  await expect(page.getByRole("button", { name: "Export these results" })).toBeEnabled();
 }
 
 async function resultRows(folder: string): Promise<{ tcid: string; yaml: string; actual: string }[]> {
@@ -101,7 +101,7 @@ async function resultRows(folder: string): Promise<{ tcid: string; yaml: string;
 
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-batch-report-"));
-  editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+  editor = await startEditor({ reportsRoot: join(root, "reports") });
 });
 
 test.afterEach(async () => {
@@ -113,32 +113,33 @@ test("ten imported logins share two values, and the old batch re-exports as it r
   test.setTimeout(300_000);
   const { blockUuid } = seedImportedLogins();
 
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await openProject(page, editor);
   for (const tcid of TCIDS) await page.getByRole("checkbox", { name: `Select ${tcid}` }).check();
-  await page.getByLabel("Suite name").fill("Logins");
   await page.getByRole("button", { name: "Save as suite" }).click();
-  await page.getByRole("button", { name: "Review suite Logins" }).click();
+  await page.getByLabel("Suite name").fill("Logins");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await showCollection(page, "Suites");
+  await page.getByRole("button", { name: "Run Logins" }).click();
 
-  const needed = page.getByRole("region", { name: "Saved values this run needs" });
+  const needed = neededValues(page);
   await expect(needed.getByRole("group")).toHaveCount(2);
   for (const [field, value] of [["Email", PRACTICE_ACCOUNT.email], ["Password", PRACTICE_ACCOUNT.password]] as const) {
-    const fieldset = needed.getByRole("group", { name: field });
-    await expect(fieldset).toContainText(TCIDS.join(", "));
-    await fieldset.getByLabel("New local name").fill(`practice ${field}`);
-    await fieldset.getByLabel("New value").fill(value);
-    await fieldset.getByRole("button", { name: `Save for ${field}` }).click();
-    await expect(fieldset).toContainText("Confirmed.");
+    await expect(needed.getByRole("group", { name: field })).toContainText(TCIDS.join(", "));
+    await saveNeededValue(page, field, value, `practice ${field}`);
   }
+  await needed.getByRole("button", { name: "Continue run" }).click();
   await page.getByRole("button", { name: "Approve these destinations" }).click();
   await expect(page.getByRole("button", { name: "Approve these destinations" })).toHaveCount(0);
   await expect(needed).toHaveCount(0);
-  await runReviewedSuite(page, 10);
+  await page.getByRole("button", { name: "Run selected" }).click();
+  await expectRows(page, 10);
 
-  await page.getByRole("button", { name: "Edit suite Logins" }).click();
-  await page.getByRole("checkbox", { name: "Select LOGIN-010" }).uncheck();
-  await page.getByRole("button", { name: "Save suite changes" }).click();
-  await expect(page.getByText("Logins · 9 cases")).toBeVisible();
+  await openProject(page, editor);
+  await showCollection(page, "Suites");
+  await page.getByRole("button", { name: "Edit Logins" }).click();
+  await page.getByRole("checkbox", { name: "LOGIN-010" }).uncheck();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Suites" }).getByRole("listitem")).toContainText("9 cases");
   const current = editor.store.readActiveBlock(blockUuid)!;
   editor.store.saveBlock(blockUuid, {
     ...current,
@@ -146,7 +147,7 @@ test("ten imported logins share two values, and the old batch re-exports as it r
     steps: [...current.steps, { id: "later-check", kind: "assert", enabled: true, property: "visibility", operator: "visible", target: { role: "button", name: "Customers" } }],
   }, { expectedActiveRevisionId: current.revisionId });
 
-  const old = await exportNewestBatch(page, "first");
+  const old = await exportNewestBatch(page);
   const oldRows = await resultRows(old);
   expect(oldRows.map((row) => row.tcid)).toEqual(TCIDS);
   for (const row of oldRows) {
@@ -154,10 +155,15 @@ test("ten imported logins share two values, and the old batch re-exports as it r
     expect(row.yaml).not.toContain("later-check");
   }
 
-  await page.getByRole("button", { name: "Review suite Logins" }).click();
-  await runReviewedSuite(page, 9);
-  await expect(page.getByRole("list", { name: "Saved batches" }).getByRole("button")).toHaveCount(2);
-  const later = await exportNewestBatch(page, "first");
+  await openProject(page, editor);
+  await showCollection(page, "Suites");
+  await page.getByRole("button", { name: "Run Logins" }).click();
+  await expectRows(page, 9);
+  await openProject(page, editor);
+  await openTool(page, "Run history");
+  await expect(page.getByRole("list", { name: "Saved batches" }).getByRole("listitem")).toHaveCount(2);
+  await goBack(page);
+  const later = await exportNewestBatch(page);
   const laterRows = await resultRows(later);
   expect(laterRows.map((row) => row.tcid)).toEqual(TCIDS.slice(0, 9));
   for (const row of laterRows) expect(row.yaml).toContain("later-check");
@@ -182,8 +188,7 @@ test("ten imported logins share two values, and the old batch re-exports as it r
 
 test("Instructions.md downloads for a case that has never run (DOC-01, ST-19.3)", async ({ page }) => {
   seedImportedLogins();
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Reports", exact: true }).click();
+  await openExchange(page, editor);
   await page.getByRole("checkbox", { name: "Include LOGIN-001" }).check();
   const downloading = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download Instructions.md" }).click();
@@ -242,16 +247,17 @@ test("a moved report keeps pinned, following and legacy suite revisions as they 
     entries: [mixed, older, newer].map(({ uuid, revisionId }) => ({ caseUuid: uuid, revisionId })),
   });
 
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Review suite Legacy" }).click();
-  await runReviewedSuite(page, 3);
+  await openProject(page, editor);
+  await showCollection(page, "Suites");
+  await page.getByRole("button", { name: "Run Legacy" }).click();
+  await expectRows(page, 3);
+  await openProject(page, editor);
   const frozen = store.listBatches(workspaceId)[0]!.rows.map((row) => row.run!.steps.map((step) => step.instruction));
   expect(frozen.map((steps) => steps.length)).toEqual([3, 2, 2]);
   expect(new Set(frozen[0]).size).toBe(3);
   saveBlock(visible("shown", { role: "heading", name: "Changed later" }));
 
-  const exported = await exportNewestBatch(page, "first");
+  const exported = await exportNewestBatch(page);
   await editor.stop();
   const moved = join(root, "moved");
   cpSync(exported, moved, { recursive: true });

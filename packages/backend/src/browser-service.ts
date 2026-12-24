@@ -193,7 +193,7 @@ export class BrowserService {
     if (!(cause instanceof Error) || !cause.message.includes("Executable doesn't exist")) throw cause;
     throw new BrowserUnavailableError(
       `${browserLabel(plan.channel)} is not available on this machine.`,
-      "Run `npx playwright install chromium`, or choose an installed browser under Browser.",
+      "Run `npx playwright install chromium`, or choose an installed browser in Settings.",
     );
   }
 

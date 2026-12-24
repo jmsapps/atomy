@@ -151,6 +151,11 @@ export interface MissingBinding {
  * CRED-01: everything that has to be bound before a run, gathered once and
  * deduplicated by reference and destination. Ten uses of Login need one binding.
  */
+const LEGACY_FIELDS: Readonly<Record<string, string>> = {
+  "qa.username": "Username",
+  "qa.password": "Password",
+};
+
 export function missingBindings(
   uses: readonly { referenceId: string; destination: string; where: string }[],
   references: readonly CredentialReference[],
@@ -172,7 +177,7 @@ export function missingBindings(
         referenceId: use.referenceId,
         role: reference?.role ?? LEGACY_ALIASES[use.referenceId] ?? "other",
         site: use.destination,
-        field: reference?.field ?? use.referenceId,
+        field: reference?.field ?? LEGACY_FIELDS[use.referenceId] ?? use.referenceId,
         usedBy: [],
       },
       places: new Set([use.where]),

@@ -126,12 +126,6 @@ export function ReportsPanel(props: ReportsPanelProps): ReactNode {
             </table>
           </div>
         )}
-
-        <p className="muted">
-          New to the workbook journey? Follow{" "}
-          <code>docs/practice-workbook-guide.md</code> — it imports two tabs, automates one
-          case and opens the exported folder offline.
-        </p>
       </section>
     </>
   );

@@ -516,7 +516,10 @@ export class RecorderSession {
    * began on; one that joins an open draft opens it only the first time. A block holds
    * only what the analyst did, so it opens nothing.
    */
-  async start(page: Page, options: { seedStart?: boolean; standalone?: boolean } = {}): Promise<void> {
+  async start(
+    page: Page,
+    options: { seedStart?: boolean; standalone?: boolean; preparing?: boolean } = {},
+  ): Promise<void> {
     // Recording resumes from inspection or a pause; it begins afresh only after a
     // recording was finished.
     if (this.#mode === "stopped" || this.#mode === "idle") {
@@ -537,7 +540,8 @@ export class RecorderSession {
     this.#pauseReason = null;
     this.#gapFlagged = false;
     this.#correcting = false;
-    this.#executing = false;
+    this.#executing = options.preparing === true;
+    this.#insertionCancelled = false;
     this.#insertion = null;
     this.#causeAvailable = false;
     this.#navigatedAt = null;

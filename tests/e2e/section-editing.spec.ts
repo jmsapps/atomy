@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,152 +6,157 @@ import { join } from "node:path";
 import { WorkspaceStore } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
+import {
+  chooseFromMenu,
+  clickStep,
+  editCase,
+  openProject,
+  saveCase,
+  seedCase,
+  stepAction,
+  stepRows,
+  visibleStep,
+} from "../support/manager.js";
 
 let editor: RunningEditor;
 
-function steps(page: Page) {
-  return page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
+const THREE_STEPS = [clickStep("first", "First"), clickStep("second", "Second"), visibleStep("third", "Third")];
+
+function selectedId(page: Page): Promise<string | null> {
+  return page.locator("#selected-step-id").getAttribute("data-step-id");
 }
 
-async function addThreeSteps(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Add action" }).click();
-  await page.getByLabel("Target element").fill("First");
-  await page.getByRole("button", { name: "Add action" }).click();
-  await page.getByLabel("Target element").fill("Second");
-  await page.getByRole("button", { name: "Add check" }).click();
-  await page.getByLabel("Target element").fill("Third");
+function numberedSteps(page: Page): Locator {
+  return stepRows(page).filter({ has: page.locator(".number", { hasText: /^\d+$/ }) });
 }
 
-test.beforeEach(async ({ page }) => {
-  editor = await startEditor();
-  await page.goto(editor.url);
-});
+function storedStepIds(uuid: string): readonly (readonly string[])[] {
+  return editor.store.readActive(uuid)!.sections.map((section) => section.steps.map((step) => step.id));
+}
 
 test.afterEach(async () => {
   await editor?.stop();
 });
 
 test.describe("sections and step editing (ST-10.2)", () => {
+  let caseUuid: string;
+
+  test.beforeEach(async ({ page }) => {
+    editor = await startEditor();
+    caseUuid = seedCase(editor, { tcid: "EDIT-001", name: "Edit steps", steps: THREE_STEPS });
+    await openProject(page, editor);
+    await editCase(page, "EDIT-001");
+    await expect(stepRows(page)).toHaveCount(3);
+  });
+
   test("moves a step to another section without changing its identity", async ({ page }) => {
-    await addThreeSteps(page);
-    await page.getByRole("button", { name: "Add section" }).click();
-    await page.getByLabel("Section name for new-section").fill("Verify");
+    await stepRows(page).filter({ hasText: "First" }).click();
+    await stepAction(page, "Add section");
+    await page.getByLabel("Name of section 2").fill("Verify");
 
-    await steps(page).filter({ hasText: "First" }).click();
-    const movedId = await page.locator("#selected-step-id").textContent();
+    await stepRows(page).filter({ hasText: "First" }).click();
+    await stepAction(page, "Move to Verify");
 
-    await page.getByLabel("Move to section").selectOption({ label: "Verify" });
-
-    // Same id, new position: it is the last step now.
-    expect(await page.locator("#selected-step-id").textContent()).toBe(movedId);
-    await expect(steps(page).last()).toContainText("First");
-    await expect(steps(page)).toHaveCount(3);
+    expect(await selectedId(page)).toBe("first");
+    await expect(page.getByRole("group", { name: "Verify" }).getByRole("option")).toContainText("First");
+    await expect(stepRows(page).last()).toContainText("First");
+    await expect(stepRows(page)).toHaveCount(3);
+    await saveCase(page);
+    expect(storedStepIds(caseUuid)).toEqual([["second", "third"], ["first"]]);
   });
 
   test("undo and redo restore the draft exactly", async ({ page }) => {
-    await addThreeSteps(page);
-    const before = await steps(page).allInnerTexts();
+    const before = await stepRows(page).allInnerTexts();
 
-    await steps(page).filter({ hasText: "Second" }).click();
-    await page.getByRole("button", { name: "Delete step" }).click();
-    await expect(steps(page)).toHaveCount(2);
+    await stepRows(page).filter({ hasText: "Second" }).click();
+    await stepAction(page, "Delete step");
+    await expect(stepRows(page)).toHaveCount(2);
 
     await page.getByRole("button", { name: "Undo" }).click();
-    await expect(steps(page)).toHaveCount(3);
-    expect(await steps(page).allInnerTexts()).toEqual(before);
+    await expect(stepRows(page)).toHaveCount(3);
+    expect(await stepRows(page).allInnerTexts()).toEqual(before);
 
     await page.getByRole("button", { name: "Redo" }).click();
-    await expect(steps(page)).toHaveCount(2);
+    await expect(stepRows(page)).toHaveCount(2);
 
     await page.getByRole("button", { name: "Undo" }).click();
-    await expect(steps(page)).toHaveCount(3);
+    await expect(stepRows(page)).toHaveCount(3);
   });
 
   test("a duplicate gets a fresh id and the source keeps its own", async ({ page }) => {
-    await addThreeSteps(page);
-    await steps(page).filter({ hasText: "First" }).click();
-    const sourceId = await page.locator("#selected-step-id").textContent();
+    await stepRows(page).filter({ hasText: "First" }).click();
+    await stepAction(page, "Duplicate step");
+    await expect(stepRows(page)).toHaveCount(4);
+    expect(await selectedId(page)).not.toBe("first");
 
-    await page.getByRole("button", { name: "Duplicate step" }).click();
-    const copyId = await page.locator("#selected-step-id").textContent();
-
-    expect(copyId).not.toBe(sourceId);
-    await expect(steps(page)).toHaveCount(4);
-    await steps(page).first().click();
-    expect(await page.locator("#selected-step-id").textContent()).toBe(sourceId);
+    await stepRows(page).first().click();
+    expect(await selectedId(page)).toBe("first");
+    await saveCase(page);
+    const [ids] = storedStepIds(caseUuid);
+    expect(new Set(ids).size).toBe(4);
   });
 
-  test("renames, collapses and disables a section", async ({ page }) => {
-    await addThreeSteps(page);
-
-    await page.getByLabel("Section name for steps").fill("Setup");
-    await expect(page.getByLabel("Section name for steps")).toHaveValue("Setup");
+  test("renames, collapses and turns off a section", async ({ page }) => {
+    await stepRows(page).first().click();
+    await stepAction(page, "Add section");
+    await page.getByLabel("Name of section 1").fill("Setup");
+    await expect(page.getByLabel("Name of section 1")).toHaveValue("Setup");
 
     await page.getByRole("button", { name: "Collapse Setup" }).click();
-    await expect(page.getByText("3 steps hidden")).toBeVisible();
-    await expect(steps(page)).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Setup" })).toContainText("3 steps");
+    await expect(stepRows(page)).toHaveCount(0);
 
     await page.getByRole("button", { name: "Expand Setup" }).click();
-    await expect(steps(page)).toHaveCount(3);
+    await expect(stepRows(page)).toHaveCount(3);
 
-    await page.getByRole("button", { name: "Disable Setup" }).click();
-    await expect(steps(page).first()).toContainText("Disabled");
-    await page.getByRole("button", { name: "Enable Setup" }).click();
-    await expect(steps(page).first()).not.toContainText("Disabled");
-  });
-
-  test("warns before a deletion that would break a linked step", async ({ page }) => {
-    // A check, then a checkpoint linked to it (ASSERT-03).
-    await page.getByRole("button", { name: "Add check" }).click();
-    await page.getByLabel("Target element").fill("Dashboard");
-    const checkId = (await page.locator("#selected-step-id").textContent()) ?? "";
-    expect(checkId).not.toBe("");
-
-    await page.getByRole("button", { name: "Add screenshot" }).click();
-    await page.getByLabel("Linked to check").selectOption(checkId);
-    await expect(page.getByLabel("Linked to check")).toHaveValue(checkId);
-
-    // Deleting the check is held back, naming what would break.
-    await steps(page).first().click();
-    expect(await page.locator("#selected-step-id").textContent()).toBe(checkId);
-    await page.getByRole("button", { name: "Delete step" }).click();
-
-    const warning = page.locator("#broken-links");
-    await expect(warning).toBeVisible();
-    await expect(warning).toContainText("would break");
-    await expect(steps(page)).toHaveCount(2);
-
-    // Keeping the step cancels the deletion.
-    await page.getByRole("button", { name: "Keep the step" }).click();
-    await expect(warning).toHaveCount(0);
-    await expect(steps(page)).toHaveCount(2);
-
-    // Deleting anyway goes through.
-    await page.getByRole("button", { name: "Delete step" }).click();
-    await page.getByRole("button", { name: "Delete anyway" }).click();
-    await expect(steps(page)).toHaveCount(1);
+    const off = stepRows(page).first().getByText("Off", { exact: true });
+    await chooseFromMenu(page, "Section Setup", "Turn section off");
+    await expect(off).toBeVisible();
+    await chooseFromMenu(page, "Section Setup", "Turn section on");
+    await expect(off).toHaveCount(0);
   });
 
   test("keyboard navigation keeps focus on the selected row", async ({ page }) => {
-    await addThreeSteps(page);
-
-    await steps(page).nth(2).focus();
+    await stepRows(page).nth(2).focus();
     await page.keyboard.press("ArrowUp");
-    await expect(steps(page).nth(1)).toHaveAttribute("aria-selected", "true");
-    await expect(steps(page).nth(1)).toBeFocused();
+    await expect(stepRows(page).nth(1)).toHaveAttribute("aria-selected", "true");
+    await expect(stepRows(page).nth(1)).toBeFocused();
 
     await page.keyboard.press("ArrowUp");
-    await expect(steps(page).nth(0)).toBeFocused();
+    await expect(stepRows(page).nth(0)).toBeFocused();
     await page.keyboard.press("ArrowUp");
-    await expect(steps(page).nth(0)).toBeFocused();
+    await expect(stepRows(page).nth(0)).toBeFocused();
   });
 });
 
-// ---------------------------------------------------------------------------
-// ST-10.1: numbered steps, their operations, and editing each at its own level.
-// ---------------------------------------------------------------------------
+test("warns before a deletion that would break a linked step", async ({ page }) => {
+  editor = await startEditor();
+  seedCase(editor, {
+    tcid: "LINK-001",
+    name: "Linked evidence",
+    steps: [visibleStep("dashboard", "Dashboard"), { id: "shot", kind: "screenshot", caption: "the dashboard" }],
+  });
+  await openProject(page, editor);
+  await editCase(page, "LINK-001");
+  await stepRows(page).nth(1).click();
+  await page.getByLabel("Shows the result of").selectOption("dashboard");
+  await expect(page.getByLabel("Shows the result of")).toHaveValue("dashboard");
 
-/** A case as the manager reads it: a block reference, then a three-operation step. */
+  await stepRows(page).first().click();
+  await stepAction(page, "Delete step");
+  const warning = page.locator("#broken-links");
+  await expect(warning).toContainText("Step 2 shows the result of this step and will need a new link.");
+  await expect(stepRows(page)).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Keep step" }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(stepRows(page)).toHaveCount(2);
+
+  await stepAction(page, "Delete step");
+  await warning.getByRole("button", { name: "Delete step" }).click();
+  await expect(stepRows(page)).toHaveCount(1);
+});
+
 function accountTypesCase(uuid: string, blockUuid: string): CaseDefinition {
   return {
     schemaVersion: 1,
@@ -206,14 +211,15 @@ function accountTypesCase(uuid: string, blockUuid: string): CaseDefinition {
 test.describe("numbered steps and their operations (ST-10.1, PROJ-02)", () => {
   let root: string;
   let store: WorkspaceStore;
+  let blockUuid: string;
+  let caseUuid: string;
 
   test.beforeEach(async ({ page }) => {
-    await editor?.stop();
     root = mkdtempSync(join(tmpdir(), "atomy-steps-"));
     store = new WorkspaceStore(join(root, "workspace.sqlite"));
     editor = await startEditor({ store });
 
-    const blockUuid = store.createBlock(editor.workspaceId, "BLK-LOGIN", "Login");
+    blockUuid = store.createBlock(editor.workspaceId, "BLK-LOGIN", "Login");
     store.saveBlock(blockUuid, {
       schemaVersion: 1,
       kind: "block",
@@ -227,13 +233,11 @@ test.describe("numbered steps and their operations (ST-10.1, PROJ-02)", () => {
         { id: "submit", kind: "action", enabled: true, action: "click", target: { name: "Sign in" } },
       ],
     });
-    const caseUuid = store.createCase(editor.workspaceId, "ACC-001", "Check account types");
+    caseUuid = store.createCase(editor.workspaceId, "ACC-001", "Check account types");
     store.saveSnapshot(caseUuid, accountTypesCase(caseUuid, blockUuid));
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open ACC-001" }).click();
-    await page.getByRole("button", { name: "Case", exact: true }).click();
+    await openProject(page, editor);
+    await editCase(page, "ACC-001");
   });
 
   test.afterEach(() => {
@@ -242,110 +246,100 @@ test.describe("numbered steps and their operations (ST-10.1, PROJ-02)", () => {
   });
 
   test("reads as numbered steps and opens one to the operations it runs", async ({ page }) => {
-    // PROJ-02: two numbered steps, not four operations.
-    await expect(page.locator("#step-count")).toHaveText("2 steps");
-    await expect(steps(page)).toHaveCount(2);
-    await expect(steps(page).first()).toContainText("Sign in with an administrator account.");
+    await expect(stepRows(page)).toHaveCount(2);
+    await expect(stepRows(page).first()).toContainText("Sign in with an administrator account.");
 
-    const second = steps(page).nth(1);
+    const second = stepRows(page).nth(1);
     await expect(second).toContainText("Open account settings and read the available types.");
-    await expect(second).toContainText("3 operations");
     await expect(second).toHaveAttribute("aria-expanded", "false");
 
     await page.getByRole("button", { name: "Expand step 2" }).click();
-    await expect(steps(page)).toHaveCount(5);
-    await expect(steps(page).nth(2)).toContainText("2.1");
-    await expect(steps(page).nth(3)).toContainText("2.2");
-    await expect(steps(page).nth(4)).toContainText("2.3");
+    await expect(stepRows(page)).toHaveCount(5);
+    await expect(stepRows(page).nth(2)).toContainText("2.1");
+    await expect(stepRows(page).nth(3)).toContainText("2.2");
+    await expect(stepRows(page).nth(4)).toContainText("2.3");
 
     await page.getByRole("button", { name: "Collapse step 2" }).click();
-    await expect(steps(page)).toHaveCount(2);
-
-    // PROJ-02: editing never opens the target.
+    await expect(stepRows(page)).toHaveCount(2);
     expect(editor.controller.page).toBeNull();
   });
 
   test("keeps the wording, what runs and the evidence caption apart", async ({ page }) => {
-    await steps(page).nth(1).click();
+    const before = store.readActive(caseUuid)!.sections[0]!.steps;
+    await stepRows(page).nth(1).click();
+    await expect(page.locator("#selected-step-id")).toHaveText("Step 2");
+    expect(await selectedId(page)).toBe("step-types");
 
-    const properties = page.locator("#step-properties");
-    await expect(properties).toContainText("Step 2");
-    await expect(page.locator("#selected-instruction-id")).toHaveText("step-types");
-    await expect(page.getByLabel("Step instruction")).toHaveValue(
-      "Open account settings and read the available types.",
-    );
-    await expect(page.getByLabel("Step expected result")).toHaveValue(
-      "The only options are Administrator and Member.",
-    );
-    await expect(page.locator("#step-operations")).toContainText("2.3");
+    const instruction = page.getByRole("textbox", { name: "Instruction", exact: true });
+    await expect(instruction).toHaveValue("Open account settings and read the available types.");
+    await expect(page.getByLabel("Expected result")).toHaveValue("The only options are Administrator and Member.");
 
-    // PROJ-02: changing prose alone changes nothing about what runs.
-    await page.getByLabel("Step instruction").fill("Read the account types a new admin may pick.");
-    await expect(steps(page).nth(1)).toContainText("Read the account types a new admin may pick.");
-    await expect(page.locator("#step-operations")).toContainText("Account settings");
+    await instruction.fill("Read the account types a new admin may pick.");
+    await expect(stepRows(page).nth(1)).toContainText("Read the account types a new admin may pick.");
+    await saveCase(page);
+    expect(store.readActive(caseUuid)!.sections[0]!.steps).toEqual(before);
 
-    // The evidence caption belongs to the step, beside its wording.
-    await page.getByLabel("Evidence caption for types-shot").fill("The two account types");
-    await expect(page.getByLabel("Evidence caption for types-shot")).toHaveValue(
-      "The two account types",
-    );
+    await page.getByLabel("Evidence caption").fill("The two account types");
+    await expect(page.getByLabel("Evidence caption")).toHaveValue("The two account types");
 
-    // Selecting one operation edits what that operation actually checks.
-    await page.getByRole("button", { name: "Expand step 2" }).click();
-    await steps(page).nth(3).click();
-    await expect(page.locator("#selected-step-id")).toHaveText("types-visible");
-    await page.getByLabel("Target element").fill("Account type");
-    await expect(steps(page).nth(3)).toContainText("Account type");
-    // The step's own wording is untouched by the change to its check.
-    await expect(page.getByLabel("Step instruction")).toHaveValue(
-      "Read the account types a new admin may pick.",
-    );
+    await stepRows(page).nth(3).click();
+    expect(await selectedId(page)).toBe("types-visible");
+    await page.getByLabel("Element", { exact: true }).fill("Account type");
+    await expect(stepRows(page).nth(3)).toContainText("Account type");
+    await saveCase(page);
+
+    const saved = store.readActive(caseUuid)!.sections[0]!;
+    expect(saved.instructions![1]).toMatchObject({
+      text: "Read the account types a new admin may pick.",
+      expectedResult: "The only options are Administrator and Member.",
+    });
+    expect(saved.steps.find((step) => step.id === "types-visible")?.target?.name).toBe("Account type");
+    expect(saved.steps.find((step) => step.id === "types-shot")?.caption).toBe("The two account types");
   });
 
   test("moves, duplicates and deletes the whole step, renumbering as it goes", async ({ page }) => {
-    await steps(page).nth(1).click();
+    const operations = ["open-settings", "types-visible", "types-shot"];
+    await stepRows(page).nth(1).click();
+    await page.getByRole("button", { name: "Collapse step 2" }).click();
     await page.getByRole("button", { name: "Move up" }).click();
 
-    // PROJ-02: the move carried all three operations and renumbered immediately.
-    await expect(steps(page).first()).toContainText("Open account settings");
-    await expect(steps(page).first()).toContainText("3 operations");
-    await expect(steps(page).nth(1)).toContainText("Sign in with an administrator account.");
-    await expect(steps(page).first()).toBeFocused();
+    await expect(stepRows(page).first()).toContainText("Open account settings");
+    await expect(stepRows(page).nth(1)).toContainText("Sign in with an administrator account.");
+    await saveCase(page);
+    expect(storedStepIds(caseUuid)).toEqual([[...operations, "login-1"]]);
 
-    // Alt+↓ does the same from the keyboard, and focus follows the step.
+    await stepRows(page).first().focus();
     await page.keyboard.press("Alt+ArrowDown");
-    await expect(steps(page).nth(1)).toContainText("Open account settings");
-    await expect(steps(page).nth(1)).toBeFocused();
+    await expect(stepRows(page).nth(1)).toContainText("Open account settings");
+    await expect(stepRows(page).nth(1)).toBeFocused();
 
-    await page.getByRole("button", { name: "Duplicate step" }).click();
-    await expect(page.locator("#step-count")).toHaveText("3 steps");
-    await expect(steps(page).nth(2)).toContainText("3 operations");
-    const copyId = await page.locator("#selected-instruction-id").textContent();
-    expect(copyId).not.toBe("step-types");
+    await stepAction(page, "Duplicate step");
+    await expect(numberedSteps(page)).toHaveCount(3);
+    expect(operations).not.toContain(await selectedId(page));
+    await saveCase(page);
+    const [ids] = storedStepIds(caseUuid);
+    expect(ids!.slice(0, 4)).toEqual(["login-1", ...operations]);
+    expect(new Set(ids).size).toBe(7);
 
-    await page.getByRole("button", { name: "Delete step" }).click();
-    await expect(page.locator("#step-count")).toHaveText("2 steps");
-
+    await stepAction(page, "Delete step");
+    await expect(numberedSteps(page)).toHaveCount(2);
     await page.getByRole("button", { name: "Undo" }).click();
-    await expect(page.locator("#step-count")).toHaveText("3 steps");
+    await expect(numberedSteps(page)).toHaveCount(3);
     await page.getByRole("button", { name: "Redo" }).click();
-    await expect(page.locator("#step-count")).toHaveText("2 steps");
+    await expect(numberedSteps(page)).toHaveCount(2);
   });
 
   test("a block's own operations stay read-only inside the case", async ({ page }) => {
-    await steps(page).first().click();
-
-    // The case shows one reference, never the block's steps as editable rows.
-    await expect(steps(page)).toHaveCount(2);
-    await expect(page.locator("#step-operations")).toContainText("read-only");
+    const block = JSON.stringify(store.readActiveBlock(blockUuid));
+    await stepRows(page).first().click();
+    await expect(stepRows(page)).toHaveCount(2);
     await expect(page.locator("#block-reference")).toContainText("Login");
-    await expect(page.locator("#block-readonly")).toContainText("belong to the block");
+    await expect(page.getByLabel("Element", { exact: true })).toHaveCount(0);
 
-    const before = await steps(page).allInnerTexts();
-    await page.getByLabel("Step instruction").fill("Sign in as an administrator.");
-    // Only the step's own wording changed; the block is exactly as it was.
-    expect(store.readActiveBlock(store.listCases(editor.workspaceId, { kind: "block" })[0]!.uuid)?.steps)
-      .toHaveLength(2);
-    expect((await steps(page).allInnerTexts()).length).toBe(before.length);
+    await page.getByRole("textbox", { name: "Instruction", exact: true }).fill("Sign in as an administrator.");
+    await saveCase(page);
+    expect(JSON.stringify(store.readActiveBlock(blockUuid))).toBe(block);
+    await expect(stepRows(page)).toHaveCount(2);
+    expect(store.readActive(caseUuid)!.sections[0]!.instructions![0]!.text).toBe("Sign in as an administrator.");
   });
 });

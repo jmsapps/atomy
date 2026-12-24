@@ -1,6 +1,16 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { startEditor, type RunningEditor } from "../support/editor.js";
+import {
+  downloadCase,
+  editCase,
+  expectOutcome,
+  goBack,
+  openExchange,
+  reviewCaseExport,
+  runCase,
+  saveCase,
+} from "../support/manager.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 
@@ -118,20 +128,9 @@ for (const [sourceUrl, targetUrl] of [
         username: PRACTICE_ACCOUNT.email,
         password: PRACTICE_ACCOUNT.password,
       });
-
-      // --- export the case; the pin travels with it --------------------------
-      await page.goto(source.url);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Open CUST-001" }).click();
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Review case export" }).click();
-      const downloading = page.waitForEvent("download");
-      await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-      const zip = await (await downloading).path();
-
-      // --- an empty workspace takes the case and the block it needs ----------
-      await page.goto(target.url);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await openExchange(page, source);
+      const zip = await downloadCase(page, "CUST-001");
+      await openExchange(page, target);
       await page.getByLabel("Import case ZIP").setInputFiles(zip);
       await expect(page.locator("#package-blocks")).toContainText("BLK-LOGIN");
       await expect(page.locator("#package-blocks")).toContainText(
@@ -150,30 +149,24 @@ for (const [sourceUrl, targetUrl] of [
         id: "BLK-LOGIN",
         name: "Sign in",
       });
+      target.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
+      target.store.setWorkspaceStartUrl(target.workspaceId, `${targetUrl}/login`);
+      await goBack(page);
+      await runCase(page, "CUST-001");
+      const approval = page.getByRole("dialog", { name: "Run imported case CUST-001?" });
+      await expect(approval).toContainText(`It will run against ${targetUrl}`);
+      await approval.getByRole("button", { name: "Approve and run" }).click();
+      await expectOutcome(page, "Passed");
 
-      // --- replay it against the recipient's own application -----------------
-      await page.getByRole("button", { name: "Open CUST-001" }).click();
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-      page.once("dialog", (dialog) => void dialog.accept());
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 90_000 });
-
-      // --- return an edit ----------------------------------------------------
+      await goBack(page);
+      await editCase(page, "CUST-001");
+      await page.getByRole("button", { name: "Case details" }).click();
       await page.getByLabel("Case title").fill("Customer search (reviewed)");
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Review case export" }).click();
-      const returning = page.waitForEvent("download");
-      await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-      const returned = await (await returning).path();
+      await saveCase(page);
+      await openExchange(page, target);
+      const returned = await downloadCase(page, "CUST-001");
 
-      await page.goto(source.url);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await openExchange(page, source);
       await page.getByLabel("Import case ZIP").setInputFiles(returned);
       await expect(page.locator("#package-blocks")).toContainText("the version already here stays active");
       await page.getByRole("button", { name: "Confirm import" }).click();
@@ -202,17 +195,10 @@ test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", a
       revisionId: randomUUID(),
     });
 
-    await page.goto(source.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open CUST-001" }).click();
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Review case export" }).click();
-    const downloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-    const zip = await (await downloading).path();
+    await openExchange(page, source);
+    const zip = await downloadCase(page, "CUST-001");
 
-    await page.goto(target.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, target);
     await page.getByLabel("Import case ZIP").setInputFiles(zip);
     await expect(page.getByRole("button", { name: "Confirm import" })).toBeDisabled();
     const clash = page.getByRole("article", { name: "block BLK-LOGIN" });
@@ -247,11 +233,8 @@ test("refuses to export a case whose pinned block is gone (PKG-02)", async ({ pa
       customerCase(caseUuid, { uuid: randomUUID(), revisionId: randomUUID() }),
     );
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open CUST-002" }).click();
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Review case export" }).click();
+    await openExchange(page, editor);
+    await reviewCaseExport(page, "CUST-002");
     await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
 
     await expect(page.getByText(/not available to export/)).toBeVisible();

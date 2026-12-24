@@ -5,7 +5,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedPracticeLibrary } from "../../fixtures/m7/seed-practice-library.mjs";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { publishCase, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import {
+  editCase,
+  expectOutcome,
+  goBack,
+  openBrowserAt,
+  openProject,
+  openTool,
+  runCase as runFromRow,
+  stepRows,
+} from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 /** Synthetic canaries. Nothing here is a real account. */
@@ -24,10 +34,8 @@ test.afterEach(async () => {
 });
 
 async function openTarget(page: Page, path = "/login"): Promise<Page> {
-  await page.goto(editor.url);
-  await page.getByLabel("Target URL").fill(`${VITE_URL}${path}`);
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+  await openProject(page, editor);
+  await openBrowserAt(page, editor, `${VITE_URL}${path}`);
   return editor.controller.page!;
 }
 
@@ -59,7 +67,7 @@ async function saveAndFill(page: Page, target: Page, label: string, name: string
 }
 
 async function manage(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Saved values", exact: true }).click();
+  await openTool(page, "Saved values");
   await page.getByRole("button", { name: `Manage ${name}` }).click();
 }
 
@@ -397,7 +405,7 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
     const secrets = new FakeProtectedStore({ authenticate: () => accepted });
     editor = await startEditor({ secrets });
     const id = await storeValue("Admin password", CANARY.password, "Password");
-    await page.goto(editor.url);
+    await openProject(page, editor);
 
     await manage(page, "Admin password");
     await expect(page.getByRole("heading", { name: "Saved values are locked" })).toBeVisible();
@@ -437,7 +445,7 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
       { localName: "Admin email", handle: "value-other" },
     );
     await editor.secrets.write("value-other", "other-project");
-    await page.goto(editor.url);
+    await openProject(page, editor);
 
     await manage(page, "Admin email");
     await page.getByRole("button", { name: "Rename or remove it without seeing the value" }).click();
@@ -477,7 +485,7 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
     editor = await startEditor({ secrets });
     await storeValue("Admin email", CANARY.email, "Email");
     secrets.lock();
-    await page.goto(editor.url);
+    await openProject(page, editor);
     await manage(page, "Admin email");
     await expect(page.getByText("Your keychain is locked")).toBeVisible();
     await expect(page.getByRole("button", { name: "Authenticate", exact: true })).toBeDisabled();
@@ -517,10 +525,8 @@ test.describe("runs that use saved values (ST-24.2, CRED-01)", () => {
   }
 
   async function runSignIn(page: Page): Promise<void> {
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open ACC-001" }).click();
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await openProject(page, editor, "Customer Portal");
+    await runFromRow(page, "ACC-001");
   }
 
   const lastRun = () => {
@@ -544,7 +550,8 @@ test.describe("runs that use saved values (ST-24.2, CRED-01)", () => {
 
     const { runId } = lastRun()!;
     editor.secrets.lock();
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expectOutcome(page, "Passed");
+    await page.getByRole("button", { name: "Run again" }).click();
     await expect(page.getByRole("alert").first()).toContainText("Saved values are locked. Unlock them");
     await expect(page.getByRole("button", { name: "Unlock" })).toBeInViewport();
     await expect(page.getByRole("heading", { name: "Saved values this run needs" })).toHaveCount(0);
@@ -615,7 +622,8 @@ test.describe("no bound value escapes (ST-6.2, CRED-02)", () => {
   test("keeps the canary out of the draft, the saved case and a failure", async ({ page }) => {
     editor = await startEditor();
     const target = await openTarget(page);
-    await editor.recorder.start(target);
+    await editor.panel.press("Record");
+    await editor.panel.waitForButton("Stop", "strip");
 
     await askForSavedValue(target, "Password", "Create saved value");
     await saveInPanel("Admin password", CANARY.password);
@@ -623,12 +631,6 @@ test.describe("no bound value escapes (ST-6.2, CRED-02)", () => {
       .poll(() => target.getByLabel("Password", { exact: true }).inputValue())
       .toBe(CANARY.password);
 
-    await editor.recorder.finish(target);
-    await page.getByRole("button", { name: "Insert recorded steps" }).click();
-
-    // The draft the analyst is looking at carries the reference, not the value.
-    const draft = await page.evaluate(() => document.body.innerText);
-    expect(draft).not.toContain(CANARY.password);
 
     // Nothing the recorder holds, or the editor broadcast, carries it either.
     const held = JSON.stringify(editor.recorder.snapshot());
@@ -638,7 +640,26 @@ test.describe("no bound value escapes (ST-6.2, CRED-02)", () => {
     const capture = await editor.recorder.captureCheckpoint(target, { caption: "the form" });
     expect(JSON.stringify(capture)).not.toContain(CANARY.password);
 
-    await editor.recorder.cancel(target);
+    await stopRecording(editor, page, "Fill the saved password.");
+    await publishCase(editor, "Saved password only", "CANARY-001");
+    const [saved] = editor.store.listCases(editor.workspaceId);
+    const stored = JSON.stringify(editor.store.readActive(saved!.uuid));
+    expect(stored).toContain("{credential: cred_");
+    expect(stored).not.toContain(CANARY.password);
+
+    await editCase(page, "CANARY-001");
+    await expect(stepRows(page).filter({ hasText: "Fill the saved password." })).toHaveCount(1);
+    const shown = await page.locator("#case-editor").evaluate((node) =>
+      [node.textContent, ...[...node.querySelectorAll("input, textarea")].map((field) => (field as HTMLInputElement).value)].join(" "),
+    );
+    expect(shown).not.toContain(CANARY.password);
+    await expect(page.locator("#case-editor")).toContainText("Saved password only");
+
+    await goBack(page);
+    await runFromRow(page, "CANARY-001");
+    await expect.poll(() => editor.store.listRuns(saved!.uuid).length, { timeout: 20_000 }).toBe(1);
+    expect(JSON.stringify(editor.store.listRuns(saved!.uuid))).not.toContain(CANARY.password);
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain(CANARY.password);
   });
 
   test("a page cannot bind a value or authorize a fill by itself", async ({ page }) => {

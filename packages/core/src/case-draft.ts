@@ -1,4 +1,5 @@
-import { validateAssertion, type AssertProperty } from "./assertions.js";
+import { optionLabels, validateAssertion, type AssertProperty } from "./assertions.js";
+import type { BlockDefinition } from "./blocks.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 import { newUuid, uniqueId } from "./ids.js";
 import { credentialReferenceId } from "./credentials.js";
@@ -147,6 +148,7 @@ export interface CaseDraft {
   /** BLK-04: the table revision and rows this case runs against. */
   readonly dataset?: DatasetBinding;
   readonly sections: readonly Section[];
+  readonly newBlocks?: readonly BlockDefinition[];
   readonly selectedStepId: string | null;
   readonly dirty: boolean;
 }
@@ -311,7 +313,7 @@ function refreshInstructionBasis(draft: CaseDraft, stepId: string): CaseDraft {
             ? instruction
             : {
                 ...instruction,
-                textBasis: generatedInstructionText(
+                textBasis: instructionBasis(
                   instruction.operationIds.flatMap((id) => {
                     const step = byId.get(id);
                     return step === undefined ? [] : [step];
@@ -416,7 +418,7 @@ export function groupIntoInstruction(
     operationIds: members.map((step) => step.id),
     ...(details.text === undefined
       ? {}
-      : { text: details.text, textBasis: generatedInstructionText(members) }),
+      : { text: details.text, textBasis: instructionBasis(members) }),
     ...(details.expectedResult === undefined ? {} : { expectedResult: details.expectedResult }),
   };
 
@@ -562,7 +564,7 @@ export function updateInstruction(
             ...change,
             ...(change.text === undefined
               ? {}
-              : { textBasis: generatedInstructionText(operations) }),
+              : { textBasis: instructionBasis(operations) }),
           };
         }),
       };
@@ -892,6 +894,8 @@ export function generatedInstruction(step: Step): string {
           return `Check that ${describeTarget(step.target)} is disabled.`;
         case "checked":
           return `Check that ${describeTarget(step.target)} is ticked.`;
+        case "containsExactly":
+          return describeOptions(step);
         default:
           return `Check ${describeTarget(step.target)}.`;
       }
@@ -905,10 +909,36 @@ export function generatedInstruction(step: Step): string {
 }
 
 /** EDIT-03: an override no longer matching the step it was written for. */
+export function wordingBasis(step: Step): string {
+  return step.kind === "screenshot" ? "Capture evidence." : generatedInstruction(step);
+}
+
+function instructionBasis(operations: readonly Step[]): string {
+  return operations.map(wordingBasis).join(" ");
+}
+
+function isOptionCheck(step: Step): boolean {
+  return step.kind === "assert" && step.operator === "containsExactly";
+}
+
+function earlierWording(step: Step): string {
+  return isOptionCheck(step) ? `Check ${describeTarget(step.target)}.` : generatedInstruction(step);
+}
+
+function describeOptions(step: Step): string {
+  const options = optionLabels(step.expected);
+  const where = describeTarget(step.target);
+  if (options.length === 0) return `Check the options in ${where}.`;
+  const listed = options.length === 1 ? options[0] : `${options.slice(0, -1).join(", ")} and ${options.at(-1)}`;
+  return `Check that the only available ${options.length === 1 ? "option" : "options"} in ${where} ${
+    options.length === 1 ? "is" : "are"
+  } ${listed}${step.requireOrder === true ? ", in that order" : ""}.`;
+}
+
 export function isOverrideStale(step: Step): boolean {
   if (step.description === undefined || step.description === "") return false;
   if (step.descriptionBasis === undefined) return false;
-  return step.descriptionBasis !== generatedInstruction(step);
+  return ![wordingBasis(step), generatedInstruction(step), earlierWording(step)].includes(step.descriptionBasis);
 }
 
 export function instructionFor(step: Step): string {
@@ -931,7 +961,35 @@ export function isInstructionStale(
 ): boolean {
   if ((instruction.text ?? "") === "") return false;
   if (instruction.textBasis === undefined) return false;
-  return instruction.textBasis !== generatedInstructionText(operations);
+  return ![
+    instructionBasis(operations),
+    generatedInstructionText(operations),
+    operations.map((operation) => (isOptionCheck(operation) ? earlierWording(operation) : instructionFor(operation))).join(" "),
+  ].includes(instruction.textBasis);
+}
+
+export function setWording(
+  draft: CaseDraft,
+  instructionId: string,
+  operationId: string | null,
+  text: string,
+): CaseDraft {
+  const numbered = findNumberedStep(draft, instructionId);
+  if (numbered === undefined) return draft;
+  const [only, ...others] = numbered.operations;
+  const operation =
+    others.length === 0 ? only : numbered.operations.find((entry) => entry.id === operationId);
+  const worded =
+    others.length > 0 && operation !== undefined
+      ? draft
+      : updateInstruction(draft, instructionId, { text });
+  if (operation === undefined || operation.kind === "block") return worded;
+  return updateStep(worded, operation.id, {
+    description: text,
+    ...(operation.kind === "manual"
+      ? {}
+      : { descriptionBasis: text === "" ? "" : wordingBasis(operation) }),
+  });
 }
 
 export interface FieldError {

@@ -27,6 +27,15 @@ describe("command parsing", () => {
     expect(parsed?.body).toEqual({ type: "open-target", url: "http://x.test" });
   });
 
+  it("accepts a new group order made of group ids only", () => {
+    expect(parseCommand({ id: "5", body: { type: "reorder-groups", groupIds: ["b", "a"] } })?.body).toEqual({
+      type: "reorder-groups",
+      groupIds: ["b", "a"],
+    });
+    expect(parseCommand({ id: "5", body: { type: "reorder-groups", groupIds: ["b", 1] } })).toBeNull();
+    expect(parseCommand({ id: "5", body: { type: "reorder-groups" } })).toBeNull();
+  });
+
   it.each([
     [null],
     ["open-target"],

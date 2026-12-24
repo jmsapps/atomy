@@ -4,7 +4,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openProject, openTool, runCase } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
@@ -59,13 +60,8 @@ async function checkHeading(): Promise<void> {
 }
 
 async function publish(name: string, id: string): Promise<void> {
-  const { panel } = editor;
-  await panel.press("Stop");
-  await panel.waitForTitle("Review and save");
-  await panel.fill("Case name", name);
-  await panel.fill("Case ID", id);
-  await panel.click("Save");
-  await panel.waitForText(`${name} · v1 saved`, "toast");
+  await editor.panel.press("Stop");
+  await publishCase(editor, name, id);
 }
 
 async function recordLoginCase(): Promise<void> {
@@ -99,11 +95,9 @@ async function removeSaved(field: string): Promise<void> {
   await saved.remove(project, saved.entries(project).find((entry) => entry.field === field)!.valueId);
 }
 
-async function openCase(page: Page, id: string): Promise<void> {
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: `Open ${id}` }).click();
-  await page.getByRole("button", { name: "Run", exact: true }).click();
+async function openAndRun(page: Page, id: string): Promise<void> {
+  await openProject(page, editor);
+  await runCase(page, id);
 }
 
 const runsOf = (id: string) =>
@@ -121,7 +115,7 @@ test("a block holds only the recorded actions, and its case still opens the page
   expect(block.inputs).toEqual([]);
   expect(JSON.stringify(block)).not.toContain(PRACTICE_ACCOUNT.password);
 
-  await openCase(page, "AUTH-001");
+  await openAndRun(page, "AUTH-001");
   await expectSignedIn("AUTH-001");
 });
 
@@ -130,7 +124,7 @@ test("a case that fills from the vault without a block saves and runs", async ({
   await signInFromVault();
   await saveStep(editor, { instruction: "Sign in." });
   await publish("Sign in directly", "AUTH-002");
-  await openCase(page, "AUTH-002");
+  await openAndRun(page, "AUTH-002");
   await expectSignedIn("AUTH-002");
 });
 
@@ -201,7 +195,7 @@ test("inserting a block asks for a removed value, and saving it repairs every te
   const after = store.project(editor.workspaceId).listCredentials().find((entry) => entry.field === "Password")!;
   expect(after.referenceId).toBe(before.referenceId);
 
-  await openCase(page, "AUTH-001");
+  await openAndRun(page, "AUTH-001");
   await expectSignedIn("AUTH-001");
 });
 
@@ -209,7 +203,7 @@ test("running a test asks for a removed value by its field name", async ({ page 
   await recordLoginCase();
   await removeSaved("Password");
 
-  await openCase(page, "AUTH-001");
+  await openAndRun(page, "AUTH-001");
   const needed = page.getByRole("region", { name: "Saved values this run needs" });
   await expect(needed.getByRole("group", { name: "Password" })).toBeVisible();
   await expect(needed).not.toContainText("cred_");
@@ -229,10 +223,11 @@ test("on Windows, values are saved, survive a restart, run, and can be changed b
 
   await editor.stop();
   editor = await startEditor({ store, vault: vault() });
-  await openCase(page, "AUTH-001");
+  await openAndRun(page, "AUTH-001");
   await expectSignedIn("AUTH-001");
 
-  await page.getByRole("button", { name: "Saved values", exact: true }).click();
+  await openProject(page, editor);
+  await openTool(page, "Saved values");
   await page.getByRole("button", { name: "Manage Password" }).click();
   await expect(page.getByText("can’t show it on this computer")).toBeVisible();
   await expect(page.getByRole("button", { name: "Show" })).toHaveCount(0);
@@ -241,6 +236,6 @@ test("on Windows, values are saved, survive a restart, run, and can be changed b
   await page.getByRole("button", { name: "Save new value" }).click();
   await expect(page.getByText("Saved. The next run uses the new value.")).toBeVisible();
 
-  await openCase(page, "AUTH-001");
+  await openAndRun(page, "AUTH-001");
   await expect.poll(() => runsOf("AUTH-001")[0]?.outcome, { timeout: 30_000 }).toBe("failed");
 });

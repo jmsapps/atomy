@@ -163,12 +163,9 @@ test.describe("offering the check at the dropdown (ST-7.2, REC-02)", () => {
     await editor?.stop();
   });
 
-  test("prefills the observed labels for confirmation", async ({ page }) => {
+  test("prefills the observed labels for confirmation", async () => {
     editor = await startEditor();
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await editor.controller.openTarget(`${VITE_URL}/login`);
 
     const target = editor.controller.page!;
     await target.getByLabel("Email", { exact: true }).fill(PRACTICE_ACCOUNT.email);

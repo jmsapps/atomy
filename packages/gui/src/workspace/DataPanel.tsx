@@ -26,7 +26,7 @@ export function DataPanel(props: DataPanelProps): ReactNode {
   return (
     <section className="panel" aria-labelledby="data-heading">
       <div className="panel-head">
-        <h2 id="data-heading">Data</h2>
+        <h2 id="data-heading">Tables</h2>
         <span className="muted" id="dataset-count">
           {props.datasets.length === 1 ? "1 table" : `${props.datasets.length} tables`}
         </span>
@@ -47,9 +47,9 @@ export function DataPanel(props: DataPanelProps): ReactNode {
 
       {props.binding !== undefined && (
         <p className="muted" id="bound-dataset">
-          {`This case runs ${props.binding.id ?? props.binding.uuid} — ${props.binding.rows.length} ${
+          {`This case runs ${props.binding.rows.length} ${
             props.binding.rows.length === 1 ? "row" : "rows"
-          }, pinned to revision ${props.binding.revisionId}`}
+          } of ${props.binding.name ?? props.binding.id ?? "a table"}.`}
         </p>
       )}
 
@@ -90,14 +90,15 @@ export function DataPanel(props: DataPanelProps): ReactNode {
         <section aria-labelledby="dataset-detail-heading" id="dataset-detail">
           <h3 id="dataset-detail-heading">{selected.name}</h3>
           <p className="muted">
-            Each selected row runs on its own, with its own evidence. A sensitive column holds a
-            session credential alias, never a value.
+            {props.canBind
+              ? "Tick the rows this case should run with. Each row is its own result."
+              : "To run a case with these rows, open the case and choose Use a dataset in Case details."}
           </p>
 
           <table className="grid" aria-label="Rows">
             <thead>
               <tr>
-                <th scope="col">Run</th>
+                {props.canBind && <th scope="col">Run</th>}
                 <th scope="col">Row</th>
                 {selected.columns.map((column) => (
                   <th scope="col" key={column.name}>
@@ -109,20 +110,22 @@ export function DataPanel(props: DataPanelProps): ReactNode {
             <tbody>
               {selected.rows.map((row) => (
                 <tr key={row.id}>
-                  <td>
-                    <input
-                      type="checkbox"
-                      aria-label={`Run row ${row.id}`}
-                      checked={rows.includes(row.id)}
-                      onChange={(event) =>
-                        setRows(
-                          event.target.checked
-                            ? [...rows, row.id]
-                            : rows.filter((entry) => entry !== row.id),
-                        )
-                      }
-                    />
-                  </td>
+                  {props.canBind && (
+                    <td>
+                      <input
+                        type="checkbox"
+                        aria-label={`Run row ${row.id}`}
+                        checked={rows.includes(row.id)}
+                        onChange={(event) =>
+                          setRows(
+                            event.target.checked
+                              ? [...rows, row.id]
+                              : rows.filter((entry) => entry !== row.id),
+                          )
+                        }
+                      />
+                    </td>
+                  )}
                   <td>{row.id}</td>
                   {selected.columns.map((column) => (
                     <td key={column.name}>{row.values[column.name] ?? ""}</td>
@@ -132,25 +135,27 @@ export function DataPanel(props: DataPanelProps): ReactNode {
             </tbody>
           </table>
 
-          <div className="actions">
-            <button
-              id="bind-dataset"
-              type="button"
-              disabled={!props.canBind || rows.length === 0}
-              onClick={() => props.onBind(selected, rows)}
-            >
-              Run this case over the selected rows
-            </button>
-            <button
-              id="unbind-dataset"
-              type="button"
-              className="secondary"
-              disabled={props.binding === undefined}
-              onClick={() => props.onUnbind()}
-            >
-              Stop using a table
-            </button>
-          </div>
+          {props.canBind && (
+            <div className="actions">
+              <button
+                id="bind-dataset"
+                type="button"
+                disabled={rows.length === 0}
+                onClick={() => props.onBind(selected, rows)}
+              >
+                Run this case over the selected rows
+              </button>
+              <button
+                id="unbind-dataset"
+                type="button"
+                className="secondary"
+                disabled={props.binding === undefined}
+                onClick={() => props.onUnbind()}
+              >
+                Stop using a table
+              </button>
+            </div>
+          )}
         </section>
       )}
     </section>

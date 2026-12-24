@@ -68,11 +68,10 @@ for (const target of TARGETS) {
       expect(record.outcome).toBe("failed");
       expect(record.steps.find((step) => step.stepId === "precondition")?.status).toBe("failed");
 
-      // Everything downstream is unexecuted, with the reason naming the failure.
       for (const stepId of ["sign-in", "heading"]) {
         const step = record.steps.find((entry) => entry.stepId === stepId);
         expect(step?.status).toBe("unexecuted");
-        expect(step?.reason).toContain("precondition failed");
+        expect(step?.reason).toBe("An earlier step failed, so this one did not run.");
       }
     });
 

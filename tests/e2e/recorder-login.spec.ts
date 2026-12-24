@@ -5,24 +5,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceStore } from "@atomy/backend";
 import type { BlockDefinition } from "@atomy/core";
-import { startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
 ] as const;
 
-async function openTarget(page: Page, url: string): Promise<void> {
-  await page.getByLabel("Target URL").fill(url);
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-}
+const LOGIN_FIELDS = [
+  { selector: "#email", credential: "qa.username" },
+  { selector: "#password", credential: "qa.password" },
+] as const;
 
-async function setCredentials(page: Page): Promise<void> {
-  await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-  await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-  await page.getByRole("button", { name: "Use these credentials" }).click();
-  await expect(page.getByText("Set for this session")).toBeVisible();
+async function recordAt(editor: RunningEditor, url: string): Promise<Page> {
+  editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
+  await editor.controller.openTarget(url);
+  await editor.panel.press("Record");
+  expect(editor.recorder.mode).toBe("recording");
+  return editor.controller.page!;
 }
 
 for (const target of TARGETS) {
@@ -33,30 +33,17 @@ for (const target of TARGETS) {
       await editor?.stop();
     });
 
-    test("fills exactly the confirmed fields and never submits (FORM-03)", async ({ page }) => {
+    test("fills exactly the confirmed fields and never submits (FORM-03)", async () => {
       editor = await startEditor();
-      await page.goto(editor.url);
-      await setCredentials(page);
-      await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
-
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      const fields = page.getByRole("table", { name: /Controls grouped/ });
-      await expect(fields).toBeVisible();
+      const targetPage = await recordAt(editor, `${target.url}/login`);
 
       // FORM-02: a password control is always bound to the session password, and the
       // sole email field in a login form is proposed as the session username.
-      const rowFor = (label: string) =>
-        page.getByRole("row").filter({ has: page.getByRole("checkbox", { name: `Confirm ${label}` }) });
-      await expect(rowFor("Email")).toContainText("qa.username");
-      await expect(rowFor("Password")).toContainText("qa.password");
+      const candidates = await editor.recorder.discoverFields(targetPage);
+      expect(candidates.find((candidate) => candidate.label === "Email")?.proposed).toBe("qa.username");
+      expect(candidates.find((candidate) => candidate.label === "Password")?.proposed).toBe("qa.password");
 
-      await page.getByRole("checkbox", { name: "Confirm Email" }).check();
-      await page.getByRole("checkbox", { name: "Confirm Password" }).check();
-      await page.getByRole("button", { name: "Fill selected fields" }).click();
-
-      const targetPage = editor.controller.page!;
+      await editor.recorder.fillConfirmed(targetPage, LOGIN_FIELDS);
       await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
         PRACTICE_ACCOUNT.email,
       );
@@ -78,59 +65,46 @@ for (const target of TARGETS) {
       expect(serialized).toContain("qa.password");
     });
 
-    test("refuses to fill after the origin changes", async ({ page }) => {
+    test("refuses to fill after the origin changes", async () => {
       editor = await startEditor();
-      await page.goto(editor.url);
-      await setCredentials(page);
-      await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      await page.getByRole("checkbox", { name: "Confirm Email" }).check();
+      const targetPage = await recordAt(editor, `${target.url}/login`);
+      await targetPage.goto(`${ALT_VITE_URL}/login`);
 
-      const other = ALT_VITE_URL;
-      await editor.controller.page!.goto(`${other}/login`);
-
-      await page.getByRole("button", { name: "Fill selected fields" }).click();
-      await expect(page.getByRole("alert")).toContainText("outside the approved origins");
-
-      const otherPage = editor.controller.page!;
-      await expect(otherPage.getByLabel("Email", { exact: true })).toHaveValue("");
+      await expect(editor.recorder.fillConfirmed(targetPage, LOGIN_FIELDS)).rejects.toThrow(
+        "outside the approved origins",
+      );
+      await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue("");
     });
 
-    test("clearing credentials blocks any further fill (FORM-05)", async ({ page }) => {
+    test("clearing credentials blocks any further fill (FORM-05)", async () => {
       editor = await startEditor();
-      await page.goto(editor.url);
-      await setCredentials(page);
-      await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      await page.getByRole("checkbox", { name: "Confirm Email" }).check();
+      const targetPage = await recordAt(editor, `${target.url}/login`);
+      editor.recorder.clearCredentials();
+      expect(editor.recorder.hasCredentials).toBe(false);
 
-      await page.getByRole("button", { name: "Clear credentials" }).click();
-      await expect(page.getByText("Not set")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Fill selected fields" })).toBeDisabled();
-
-      await expect(editor.controller.page!.getByLabel("Email", { exact: true })).toHaveValue("");
+      await expect(editor.recorder.fillConfirmed(targetPage, LOGIN_FIELDS)).rejects.toThrow(
+        "No session credentials are set.",
+      );
+      await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue("");
     });
 
-    test("never offers a hidden, disabled or read-only control (FORM-02)", async ({ page }) => {
+    test("never offers a hidden, disabled or read-only control (FORM-02)", async () => {
       editor = await startEditor();
-      await page.goto(editor.url);
-      await openTarget(page, `${target.url}/login`);
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
-      await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
-      await page.getByRole("button", { name: "Find form fields" }).click();
+      const targetPage = await recordAt(editor, `${target.url}/login`);
+      await targetPage.getByRole("button", { name: "Show recovery options" }).click();
+      await targetPage.getByLabel("Recovery reference").waitFor();
 
-      const rowFor = (label: string) =>
-        page.getByRole("row").filter({ has: page.getByRole("checkbox", { name: `Confirm ${label}` }) });
-
-      await expect(rowFor("#form-token")).toContainText("hidden");
-      await expect(page.getByRole("checkbox", { name: "Confirm #form-token" })).toBeDisabled();
-      await expect(rowFor("Recovery reference")).toContainText("read-only");
-      await expect(page.getByRole("checkbox", { name: "Confirm Recovery reference" })).toBeDisabled();
+      const candidates = await editor.recorder.discoverFields(targetPage);
+      expect(candidates.find((candidate) => candidate.selector === "#form-token")).toMatchObject({
+        hidden: true,
+        editable: false,
+        proposed: null,
+      });
+      expect(candidates.find((candidate) => candidate.label === "Recovery reference")).toMatchObject({
+        readOnly: true,
+        editable: false,
+        proposed: null,
+      });
     });
   });
 
@@ -141,14 +115,14 @@ for (const target of TARGETS) {
       await editor?.stop();
     });
 
-    test("inspecting a control highlights it without activating it (FW-03)", async ({ page }) => {
-      editor = await startEditor();
-      await page.goto(editor.url);
-      await openTarget(page, `${target.url}/login`);
+    async function startPicking(): Promise<void> {
+      await editor.panel.press("Expand recorder");
+      await editor.panel.click("Pick element");
+    }
 
-      const targetPage = editor.controller.page!;
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
+    test("inspecting a control highlights it without activating it (FW-03)", async () => {
+      editor = await startEditor();
+      const targetPage = await recordAt(editor, `${target.url}/login`);
 
       // Sign in on the target, so inspection runs against a signed-in page.
       await targetPage.getByLabel("Email", { exact: true }).fill(PRACTICE_ACCOUNT.email);
@@ -159,33 +133,30 @@ for (const target of TARGETS) {
       await expect.poll(() => editor.recorder.steps().length).toBeGreaterThan(2);
       const before = editor.recorder.steps().length;
 
-      // Inspect mode: hovering highlights, and the click is consumed.
-      await page.getByRole("button", { name: "Inspect" }).click();
+      await startPicking();
       await targetPage.getByRole("button", { name: "Account menu" }).hover();
       await expect(targetPage.locator("[data-atomy-highlight]")).toBeVisible();
       await targetPage.getByRole("button", { name: "Account menu" }).click();
+      await editor.panel.waitForScreen("check");
 
       // The menu did not open and no step was created.
       await expect(targetPage.getByRole("menu")).toHaveCount(0);
       expect(editor.recorder.steps()).toHaveLength(before);
+      await editor.panel.click("Cancel");
+      expect(editor.recorder.steps()).toHaveLength(before);
 
-      // Back in record mode the same control behaves normally, exactly once.
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
       await targetPage.getByRole("button", { name: "Account menu" }).click();
       await expect(targetPage.getByRole("menu")).toBeVisible();
       await expect.poll(() => editor.recorder.steps().length).toBe(before + 1);
     });
 
-    test("leaves the page usable and its banners intact after inspection", async ({ page }) => {
+    test("leaves the page usable and its banners intact after inspection", async () => {
       editor = await startEditor();
-      await page.goto(editor.url);
-      await openTarget(page, `${target.url}/login`);
-      const targetPage = editor.controller.page!;
+      const targetPage = await recordAt(editor, `${target.url}/login`);
 
       const bannerBefore = await targetPage.locator("#practice-banner").boundingBox();
 
-      await page.getByRole("button", { name: "Inspect" }).click();
+      await startPicking();
       await targetPage.getByRole("button", { name: "Sign in" }).hover();
       await expect(targetPage.locator("[data-atomy-highlight]")).toBeVisible();
 
@@ -197,8 +168,7 @@ for (const target of TARGETS) {
       expect(bannerAfter!.y).toBeCloseTo(bannerBefore!.y, 0);
       expect(bannerAfter!.height).toBeCloseTo(bannerBefore!.height, 0);
 
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await expect.poll(() => editor.recorder.mode).toBe("recording");
+      expect(editor.recorder.mode).toBe("recording");
       await targetPage.getByRole("button", { name: "Show recovery options" }).click();
       await expect(targetPage.getByLabel("Recovery email")).toBeVisible();
     });
@@ -218,10 +188,7 @@ function loginBlockDefinition(uuid: string, url: string): Omit<BlockDefinition, 
     id: "BLK-LOGIN",
     name: "Login",
     description: "Sign in with the practice account.",
-    inputs: [
-      { name: "qa-username", type: "credential", required: true },
-      { name: "qa-password", type: "credential", required: true },
-    ],
+    inputs: [],
     steps: [
       { id: "open", kind: "action", enabled: true, action: "goto", value: `${url}/login` },
       {
@@ -230,7 +197,7 @@ function loginBlockDefinition(uuid: string, url: string): Omit<BlockDefinition, 
         enabled: true,
         action: "fill",
         target: { label: "Email" },
-        value: "{input: qa-username}",
+        value: "{credential: qa.username}",
       },
       {
         id: "secret",
@@ -238,7 +205,7 @@ function loginBlockDefinition(uuid: string, url: string): Omit<BlockDefinition, 
         enabled: true,
         action: "fill",
         target: { label: "Password" },
-        value: "{input: qa-password}",
+        value: "{credential: qa.password}",
       },
       {
         id: "submit",
@@ -271,7 +238,7 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
    * The story's starting point: this site sends a signed-in visitor away from the
    * sign-in page, and the analyst is already signed in when recording begins.
    */
-  async function alreadySignedIn(page: Page): Promise<Page> {
+  async function alreadySignedIn(): Promise<Page> {
     editor = await startEditor({ store });
     const uuid = store.createBlock(editor.workspaceId, "BLK-LOGIN", "Login");
     store.saveBlock(uuid, {
@@ -279,9 +246,8 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
       revisionId: randomUUID(),
     });
 
-    await page.goto(editor.url);
-    await setCredentials(page);
-    await openTarget(page, `${VITE_URL}/fixtures`);
+    editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
+    await editor.controller.openTarget(`${VITE_URL}/fixtures`);
     const target = editor.controller.page!;
     await target.getByLabel("Send signed-in visitors off the sign-in page").check();
 
@@ -291,15 +257,30 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     await target.getByRole("button", { name: "Sign in" }).click();
     await target.getByRole("heading", { name: "Dashboard" }).waitFor();
 
-    await page.getByRole("button", { name: "Record", exact: true }).click();
-    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    await editor.panel.press("Record");
+    expect(editor.recorder.mode).toBe("recording");
     return target;
   }
 
-  async function insertLogin(page: Page): Promise<void> {
-    await page.getByRole("button", { name: "Blocks", exact: true }).click();
-    await page.getByRole("button", { name: "Open BLK-LOGIN" }).click();
-    await page.getByRole("button", { name: "Insert this block" }).click();
+  async function insertLogin(): Promise<void> {
+    const { panel } = editor;
+    await panel.press("Expand recorder");
+    await panel.click("Insert");
+    await panel.waitForScreen("insert");
+    const { controls } = await panel.read();
+    await panel.check(controls.find((control) => control.name.startsWith("Login"))!.name);
+    await panel.click("Insert");
+  }
+
+  async function resumeAfterFixing(): Promise<void> {
+    await editor.panel.click("Resume");
+    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    expect(editor.recorder.insertion).toBeNull();
+  }
+
+  function savedSteps() {
+    const [saved] = store.listCases(editor.workspaceId, {});
+    return store.readActive(saved!.uuid)!.sections.flatMap((section) => section.steps);
   }
 
   /** Operations actually captured, leaving out the suggested opening navigation. */
@@ -313,21 +294,16 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     await target.getByRole("heading", { name: "Sign in" }).waitFor();
   }
 
-  test("names the action and the page, keeps the recording and waits for a resume", async ({
-    page,
-  }) => {
-    const target = await alreadySignedIn(page);
-    await insertLogin(page);
+  test("names the action and the page, keeps the recording and waits for a resume", async () => {
+    const target = await alreadySignedIn();
+    await insertLogin();
 
     // MVP-26: Email is not on the page the redirect landed on, so the operation
     // runs out its own timeout before the insertion gives up.
     await expect.poll(() => editor.recorder.mode, { timeout: 30_000 }).toBe("paused");
     await editor.panel.waitForTitle("Login stopped");
     await editor.panel.waitForText("Couldn’t find Email on /dashboard.");
-    const stopped = page.locator("#insertion-summary");
-    await expect(stopped).toContainText("Login stopped at action 2");
-    await expect(stopped).toContainText("Email");
-    await expect(page.locator("#insertion-reason")).toContainText("/dashboard");
+    await editor.panel.waitForText("Action 2");
 
     // Nothing partial: no reference, no navigation, nothing pending at all.
     expect(captured()).toEqual([]);
@@ -342,18 +318,16 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     expect(editor.recorder.snapshot().gapFlagged).toBe(false);
 
     // --- resuming is explicit, and the retry succeeds ------------------------
-    await page.getByRole("button", { name: "Resume", exact: true }).click();
-    await expect.poll(() => editor.recorder.mode).toBe("recording");
-    await expect(page.locator("#insertion-summary")).toHaveCount(0);
+    await resumeAfterFixing();
 
-    await insertLogin(page);
+    await insertLogin();
     await expect.poll(() => editor.recorder.pendingOperations).toBe(1);
     await target.getByRole("heading", { name: "Dashboard" }).waitFor();
     const recorded = editor.recorder.steps();
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.step.kind).toBe("block");
 
-    await page.locator("#save-step").click();
+    await editor.panel.press("Save Step");
     await editor.panel.waitForTitle("Save Step 1");
     expect(await editor.panel.value("Instruction")).toBe("Sign in with the practice account.");
     await editor.panel.click("Save Step");
@@ -362,44 +336,35 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     await target.getByRole("button", { name: "Account menu" }).click();
     await target.getByRole("menuitem", { name: "Profile" }).click();
     await target.getByRole("heading", { name: "Profile" }).waitFor();
-    await stopRecording(editor, page, "Open my profile.");
-    await page.getByRole("button", { name: "Insert recorded steps" }).click();
-
-    await page.locator("#publish-title").fill("View profile");
-    await page.locator("#publish-tcid").fill("ACC-002");
-    await page.locator("#publish-new-group").fill("Accounts");
-    await page.locator("#publish-recording").click();
-    await expect.poll(() => store.listCases(editor.workspaceId, {}).length).toBe(1);
+    await saveStep(editor, { instruction: "Open my profile." });
+    await editor.panel.press("Stop");
+    await publishCase(editor, "View profile", "ACC-002", "Accounts");
+    expect(store.listCases(editor.workspaceId, {})).toHaveLength(1);
+    expect(store.listGroups(editor.workspaceId).map((group) => group.name)).toEqual(["Accounts"]);
 
     // MVP-26: exactly one use of Login, and the failed attempt left nothing.
-    const saved = store.listCases(editor.workspaceId, {})[0]!;
-    const steps = store.readActive(saved.uuid)!.sections.flatMap((section) => section.steps);
+    const steps = savedSteps();
     expect(steps.filter((step) => step.kind === "block")).toHaveLength(1);
     expect(steps.filter((step) => step.action === "goto")).toHaveLength(0);
     expect(steps.some((step) => step.kind === "manual")).toBe(false);
   });
 
-  test("continuing without retrying saves a case that carries no trace of it", async ({ page }) => {
-    const target = await alreadySignedIn(page);
-    await insertLogin(page);
+  test("continuing without retrying saves a case that carries no trace of it", async () => {
+    const target = await alreadySignedIn();
+    await insertLogin();
     await expect.poll(() => editor.recorder.mode, { timeout: 30_000 }).toBe("paused");
 
     // The analyst puts the page right and carries on rather than inserting again.
     await signOutByHand(target);
-    await page.getByRole("button", { name: "Resume", exact: true }).click();
-    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    await resumeAfterFixing();
 
     await target.getByRole("button", { name: "Show recovery options" }).click();
-    await stopRecording(editor, page, "Open the recovery options.");
-    await page.getByRole("button", { name: "Insert recorded steps" }).click();
+    await saveStep(editor, { instruction: "Open the recovery options." });
+    await editor.panel.press("Stop");
+    await publishCase(editor, "Recover an account", "ACC-003");
+    expect(store.listCases(editor.workspaceId, {})).toHaveLength(1);
 
-    await page.locator("#publish-title").fill("Recover an account");
-    await page.locator("#publish-tcid").fill("ACC-003");
-    await page.locator("#publish-recording").click();
-    await expect.poll(() => store.listCases(editor.workspaceId, {}).length).toBe(1);
-
-    const saved = store.listCases(editor.workspaceId, {})[0]!;
-    const steps = store.readActive(saved.uuid)!.sections.flatMap((section) => section.steps);
+    const steps = savedSteps();
     // NAV-01: the failed insertion left no reference and no navigation of its own.
     // The one opening navigation is where recording began, not where the block went.
     expect(steps.filter((step) => step.kind === "block")).toHaveLength(0);

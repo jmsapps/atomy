@@ -10,7 +10,7 @@ const token = new URL(location.href).searchParams.get("token");
 
 function Unauthorized(): ReactNode {
   return (
-    <main className="editor-body">
+    <main className="container">
       <h1>Atomy</h1>
       <p className="error" role="alert">
         This page needs the session token printed when the editor started. Reopen the editor using

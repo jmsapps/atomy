@@ -138,12 +138,14 @@ export class TargetController {
       });
       await this.#page.goto(url, { timeout: this.#navigationTimeoutMs, waitUntil: "domcontentloaded" });
       await this.desk?.pageChanged(page);
+      if (page.isClosed()) return await this.#windowClosed();
       this.#publish("open", unavailable);
     } catch (cause) {
       await this.desk?.leave();
       await this.#closeWindow();
-      this.#publish("failed", `Could not open ${url}. ${openingProblem(cause)}`);
-      throw new AtomyError("environment", `Could not open ${url}`, "open-target");
+      const problem = `Could not open ${url}. ${openingProblem(cause)}`;
+      this.#publish("failed", problem);
+      throw new AtomyError("environment", problem, "open-target");
     }
   }
 

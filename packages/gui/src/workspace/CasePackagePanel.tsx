@@ -1,3 +1,4 @@
+import type { LibraryCaseRow } from "@atomy/core";
 import { useRef, useState } from "react";
 import { ImportReview, type Decisions, type ImportView } from "./ImportReview.js";
 
@@ -9,12 +10,12 @@ interface WorkbookProblem {
   reason: string;
 }
 
-export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
+export function CasePackagePanel({ token, cases, onImported }: {
   token: string;
-  caseUuid: string | null;
-  dirty: boolean;
+  cases: readonly LibraryCaseRow[];
   onImported(): void;
 }) {
+  const [caseUuid, setCaseUuid] = useState("");
   const [review, setReview] = useState<ImportView | null>(null);
   const [decisions, setDecisions] = useState<Decisions>({});
   const latest = useRef(0);
@@ -80,16 +81,27 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
   return <section className="panel" aria-labelledby="case-package-title">
     <h2 id="case-package-title">Case packages</h2>
     <p>Packages contain the saved case and credential references. Run results stay in Reports.</p>
-    <button type="button" disabled={busy || caseUuid === null} onClick={() => {
-      if (caseUuid === null) return;
+    <div className="inline-field">
+      <label>
+        Case to export
+        <select value={caseUuid} onChange={(event) => {
+          setCaseUuid(event.target.value);
+          setExportReview(null);
+        }}>
+          <option value="">Choose a case…</option>
+          {cases.filter((row) => row.activeNumber !== null).map((row) => <option key={row.uuid} value={row.uuid}>{row.tcid} · {row.name}</option>)}
+        </select>
+      </label>
+    <button type="button" className="secondary" disabled={busy || caseUuid === ""} onClick={() => {
       void perform(async () => {
         const response = await checked(await fetch(url("export", { case: caseUuid })));
         const data = await response.json() as { source: string; revisionId: string };
         setExportReview({ ...data, uuid: caseUuid });
       });
     }}>Review case export</button>
+    </div>
     {exportReview && <div>
-      {dirty && <p>Unsaved edits are excluded. Save the case first to include them.</p>}
+      {cases.find((row) => row.uuid === exportReview.uuid)?.hasDraft === true && <p>Unsaved edits are excluded. Save the case first to include them.</p>}
       <p>Review the saved YAML for private values before downloading. Edit and save the case to remove any private text.</p>
       <pre style={{ overflow: "auto", maxHeight: "24rem" }}>{exportReview.source}</pre>
       <button type="button" disabled={busy} onClick={() => void perform(async () => {
@@ -104,9 +116,9 @@ export function CasePackagePanel({ token, caseUuid, dirty, onImported }: {
         window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
         setExportReview(null);
       })}>Download reviewed ZIP</button>
-      <button type="button" onClick={() => setExportReview(null)}>Cancel export</button>
+      <button type="button" className="ghost" onClick={() => setExportReview(null)}>Cancel export</button>
     </div>}
-    <button type="button" disabled={busy} onClick={() => void perform(async () => {
+    <button type="button" className="secondary" disabled={busy} onClick={() => void perform(async () => {
       const response = await checked(await fetch(url("workbook-export")));
       const objectUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");

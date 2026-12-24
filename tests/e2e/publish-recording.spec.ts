@@ -5,6 +5,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveStep, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import {
+  caseRow,
+  editCase,
+  insertStep,
+  openProject,
+  saveCase,
+  seedCase,
+  showCollection,
+  startPreparedRecording,
+  stepRows,
+  visibleStep,
+} from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -149,36 +161,59 @@ test.describe("reviewing and publishing in the browser (ST-23.4, REC-03, MVP-02)
     editor = await startEditor({ store, openManager: (url) => opened.push(url) });
     await editor.controller.openTarget(`${VITE_URL}/login`);
     const { panel } = editor;
-    const saveCase = async (name: string): Promise<void> => {
+    const recordCase = async (name: string, block?: { readonly name: string }): Promise<void> => {
       await panel.press("Record");
       await panel.waitForButton("Stop", "strip");
       await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
-      await saveStep(editor, { instruction: "Show the recovery options." });
+      await saveStep(editor, {
+        instruction: "Show the recovery options.",
+        ...(block === undefined ? {} : { block }),
+      });
       await panel.press("Stop");
       await panel.fill("Case name", name);
       await panel.click("Save");
       await panel.waitForText(`${name} · v1 saved`, "toast");
       await panel.click("View in Cases", "toast");
     };
-
-    await saveCase("First case");
-    await expect.poll(() => opened.length).toBe(1);
-
-    await page.goto(opened[0]!);
-    const title = page.getByLabel("Case title");
-    await expect(title).toHaveValue("First case");
-    await saveCase("Second case");
-    await panel.waitForText("Switch to your Atomy tab to see it", "toast");
-    await expect(title).toHaveValue("Second case");
-
-    await title.fill("Edited here");
-    await saveCase("Third case");
+    const tcidOf = (name: string) => cases().find((row) => row.name === name)!.tcid;
+    const expectShown = async (name: string): Promise<void> => {
+      const row = caseRow(page, tcidOf(name));
+      await expect(row).toHaveClass(/revealed/);
+      await expect(row).toContainText(name);
+      await expect(row).toBeInViewport();
+    };
+    const wording = page.locator("#step-instruction");
     const offer = page.locator("#offered-case");
-    await expect(offer).toContainText("Third case was saved.");
+
+    await recordCase("First case", { name: "Recovery" });
+    await expect.poll(() => opened.length).toBe(1);
+    await page.goto(opened[0]!);
+    await expectShown("First case");
+
+    await recordCase("Second case");
+    await panel.waitForText("Switch to your Atomy tab to see it", "toast");
+    await expectShown("Second case");
+
+    await editCase(page, tcidOf("Second case"));
+    await wording.fill("Edited here");
+    await recordCase("Third case");
+    await expectShown("Third case");
+    await expect(offer).toHaveCount(0);
+    await editCase(page, tcidOf("Second case"));
+    await expect(page.locator("#unsaved-state")).toBeVisible();
+    await expect(wording).toHaveValue("Edited here");
+    await page.getByRole("button", { name: "Back to cases" }).click();
+
+    await showCollection(page, "Blocks");
+    await page.getByRole("button", { name: "Edit Recovery", exact: true }).click();
+    await stepRows(page).first().click();
+    await wording.fill("Edited in the block");
+    await recordCase("Fourth case");
+    await expect(offer).toContainText("Fourth case was saved.");
     await expect(offer).toBeInViewport();
-    await expect(title).toHaveValue("Edited here");
-    await offer.getByRole("button", { name: "Discard changes and open" }).click();
-    await expect(title).toHaveValue("Third case");
+    await expect(wording).toHaveValue("Edited in the block");
+    await offer.getByRole("button", { name: "Show the case" }).click();
+    await expectShown("Fourth case");
     await expect(offer).toHaveCount(0);
     expect(opened).toHaveLength(1);
   });
@@ -274,34 +309,36 @@ test.describe("reviewing and publishing in the browser (ST-23.4, REC-03, MVP-02)
   });
 });
 
-test.describe("recording into a draft that is already open (REC-04)", () => {
+test.describe("recording into a case that is already open (REC-04)", () => {
   test("hands the steps back to the editor instead of publishing", async ({ page }) => {
     editor = await startEditor({ store });
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Record", exact: true }).click();
-    await expect.poll(() => editor.recorder.mode).toBe("recording");
+    const uuid = seedCase(editor, {
+      tcid: "M3-001",
+      name: "Recover an account",
+      steps: [
+        { id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` },
+        visibleStep("heading", "Sign in"),
+      ],
+    });
+    await openProject(page, editor);
+    await editCase(page, "M3-001");
+    await stepRows(page).last().click();
+    await insertStep(page, "Record after");
+    await startPreparedRecording(page, editor);
     await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
     await stopRecording(editor, page, "Show the recovery options.");
 
-    await expect.poll(() => editor.recorder.mode).toBe("stopped");
-    await page.getByRole("button", { name: "Insert recorded steps" }).click();
-    const drafted = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-    await expect(drafted).toHaveCount(1);
-    await expect(drafted).toContainText("Show the recovery options.");
-    expect(cases()).toEqual([]);
+    await expect(stepRows(page)).toHaveCount(3);
+    await expect(stepRows(page).last()).toContainText("Show the recovery options.");
+    await expect(page.locator("#unsaved-state")).toBeVisible();
+    expect(editor.panel.screen).not.toBe("review");
+    expect(store.readActive(uuid)!.sections[0]!.steps).toHaveLength(2);
 
-    store.createCase(editor.workspaceId, "M3-001", "Taken");
-    const review = page.getByRole("region", { name: "Review and save" });
-    await page.locator("#publish-title").fill("Recover an account");
-    await page.locator("#publish-tcid").fill("M3-001");
-    await page.locator("#publish-recording").click();
-    await expect(page.locator("#publish-error")).toContainText("M3-001");
-    await expect(review).not.toContainText("Ready");
-    await page.locator("#publish-tcid").fill("M3-002");
-    await page.locator("#publish-recording").click();
-    await expect.poll(() => cases().length).toBe(2);
+    await saveCase(page);
+    expect(cases().map((row) => row.tcid)).toEqual(["M3-001"]);
+    expect(store.history(uuid)).toHaveLength(2);
+    const saved = store.readActive(uuid)!.sections[0]!;
+    expect(saved.steps.at(-1)).toMatchObject({ action: "click", target: { name: "Show recovery options" } });
+    expect(resolveInstructions(saved).at(-1)?.text).toBe("Show the recovery options.");
   });
 });

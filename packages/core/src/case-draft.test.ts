@@ -1,7 +1,7 @@
 import { combineRevisions, type Combination } from "./combine.js";
 import type { DatasetDefinition } from "./datasets.js";
 import type { CaseDefinition } from "./definition.js";
-import type { Step } from "./case-draft.js";
+import type { NewStep, Step } from "./case-draft.js";
 import { describe, expect, it } from "vitest";
 import {
   addSection,
@@ -33,6 +33,8 @@ import {
   groupIntoInstruction,
   instructionText,
   isInstructionStale,
+  isOverrideStale,
+  setWording,
   moveInstruction,
   moveInstructionToSection,
   numberedSteps,
@@ -925,6 +927,92 @@ describe("numbered steps (PROJ-02, PROJ-04)", () => {
     expect(
       validateDefinition(draftToDefinition(moved, identity) as never),
     ).toEqual([]);
+  });
+});
+
+describe("wording follows what a step does (ST-25.3)", () => {
+  const optionCheck: NewStep = {
+    kind: "assert",
+    target: { label: "Account type" },
+    property: "options",
+    operator: "containsExactly",
+    expected: "Current\nSavings",
+  };
+
+  function groupedChecks(): { draft: CaseDraft; instructionId: string; first: string; second: string } {
+    const first = insertStep(createDraft("Accounts"), "steps", optionCheck);
+    const second = insertStep(first.draft, "steps", {
+      kind: "assert",
+      target: { role: "heading", name: "Accounts" },
+      property: "visibility",
+      operator: "visible",
+    });
+    const grouped = groupIntoInstruction(second.draft, "steps", [first.stepId, second.stepId], {
+      text: "Review the account types.",
+    });
+    return {
+      draft: grouped.draft,
+      instructionId: grouped.instructionId!,
+      first: first.stepId,
+      second: second.stepId,
+    };
+  }
+
+  it("lists the options a check expects", () => {
+    const step = (changes: Partial<Step>): Step => ({ id: "check", enabled: true, ...optionCheck, ...changes }) as Step;
+
+    expect(generatedInstruction(step({}))).toMatch(/^Check that the only available options in .*Account type.* are Current and Savings\.$/);
+    expect(generatedInstruction(step({ requireOrder: true }))).toContain("Current and Savings, in that order.");
+    expect(generatedInstruction(step({ expected: "Current" }))).toMatch(/option in .* is Current\.$/);
+    expect(generatedInstruction(step({ expected: "" }))).toMatch(/^Check the options in /);
+  });
+
+  it("flags one operation's wording only once its expected options change", () => {
+    const { draft, instructionId, first, second } = groupedChecks();
+    const worded = setWording(draft, instructionId, first, "Only two account types are offered.");
+
+    expect(findStep(worded, first)?.description).toBe("Only two account types are offered.");
+    expect(findStep(worded, second)?.description).toBeUndefined();
+    expect(findNumberedStep(worded, instructionId)?.instruction.text).toBe("Review the account types.");
+    expect(isOverrideStale(findStep(worded, first)!)).toBe(false);
+
+    const changed = updateStep(worded, first, { expected: "Current\nSavings\nPremium" });
+    expect(isOverrideStale(findStep(changed, first)!)).toBe(true);
+    expect(isOverrideStale(findStep(setWording(changed, instructionId, first, "Three types are offered."), first)!)).toBe(false);
+  });
+
+  it("changes the whole step when it holds one operation or none is chosen", () => {
+    const { draft, instructionId } = groupedChecks();
+    expect(findNumberedStep(setWording(draft, instructionId, null, "Check the types."), instructionId)?.instruction.text).toBe("Check the types.");
+
+    const single = insertStep(createDraft("Accounts"), "steps", optionCheck);
+    const step = numberedSteps(single.draft)[0]!;
+    const worded = setWording(single.draft, step.instruction.id, null, "Two types.");
+    expect(numberedSteps(worded)[0]?.instruction.text).toBe("Two types.");
+    expect(findStep(worded, single.stepId)?.description).toBe("Two types.");
+  });
+
+  it("accepts wording written before option checks listed their options", () => {
+    const step = {
+      id: "check",
+      enabled: true,
+      ...optionCheck,
+      description: "Only two account types are offered.",
+    } as Step;
+    const earlier = generatedInstruction({ ...step, operator: "other" } as unknown as Step);
+
+    expect(isOverrideStale({ ...step, descriptionBasis: earlier } as Step)).toBe(false);
+    expect(isOverrideStale({ ...step, descriptionBasis: "Check something else." } as Step)).toBe(true);
+  });
+
+  it("does not flag a screenshot when only its caption changes", () => {
+    const shot = insertStep(createDraft("Accounts"), "steps", { kind: "screenshot", caption: "Accounts" });
+    const step = numberedSteps(shot.draft)[0]!;
+    const captioned = updateStep(setWording(shot.draft, step.instruction.id, null, "Keep evidence."), shot.stepId, { caption: "Account list" });
+
+    expect(isOverrideStale(findStep(captioned, shot.stepId)!)).toBe(false);
+    const { instruction, operations } = numberedSteps(captioned)[0]!;
+    expect(isInstructionStale(instruction, operations)).toBe(false);
   });
 });
 

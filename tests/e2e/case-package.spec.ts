@@ -1,5 +1,15 @@
 import { expect, test } from "@playwright/test";
 import { startEditor } from "../support/editor.js";
+import {
+  downloadCase,
+  editCase,
+  expectOutcome,
+  goBack,
+  openExchange,
+  reviewCaseExport,
+  runCase,
+  saveCase,
+} from "../support/manager.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -41,16 +51,9 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       source.store.saveSnapshot(uuid, login(uuid));
       const original = source.store.readActive(uuid)!;
       source.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-      await page.goto(source.url);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Review case export" }).click();
-      const downloading = page.waitForEvent("download");
-      await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-      const zip = await (await downloading).path();
-      await page.goto(target.url);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await openExchange(page, source);
+      const zip = await downloadCase(page, "LOGIN-001");
+      await openExchange(page, target);
       await page.getByLabel("Import case ZIP").setInputFiles(zip);
       await page.getByRole("button", { name: "Cancel import", exact: true }).last().click();
       expect(target.store.listCases(target.workspaceId)).toHaveLength(0);
@@ -58,37 +61,32 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await page.getByRole("button", { name: "Confirm import" }).click();
       await expect(page.getByText("Case package imported: LOGIN-001 added.")).toBeVisible();
       expect(target.store.readActive(uuid)).toEqual(original);
-      await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-      await page.getByLabel("Username / Email").fill("reviewer@example.test");
-      await page.getByLabel("Password", { exact: true }).fill("reviewer-practice-password");
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-      page.once("dialog", async (dialog) => {
-        expect(dialog.message()).toContain(targetUrl);
-        expect(dialog.message()).toContain("qa.password");
-        await dialog.accept();
-      });
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 45_000 });
+      target.recorder.setCredentials({ username: "reviewer@example.test", password: "reviewer-practice-password" });
+      target.store.setWorkspaceStartUrl(target.workspaceId, `${targetUrl}/login`);
+      await goBack(page);
+      await runCase(page, "LOGIN-001");
+      const approval = page.getByRole("dialog", { name: "Run imported case LOGIN-001?" });
+      await expect(approval).toContainText(`It will run against ${targetUrl}`);
+      await expect(approval.getByRole("listitem")).toHaveText(["Email", "Password"]);
+      expect(target.store.latestRun(uuid)).toBeNull();
+      await approval.getByRole("button", { name: "Approve and run" }).click();
+      await expectOutcome(page, "Passed");
 
       const run = target.store.latestRun(uuid)!;
       expect(target.store.readRun(run.runId)?.steps.find((step) => step.stepId === "evidence")?.evidencePath)
         .toBeTruthy();
 
+      await goBack(page);
+      await editCase(page, "LOGIN-001");
+      await page.getByRole("button", { name: "Case details" }).click();
       await page.getByLabel("Case title").fill("Returned edit");
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Review case export" }).click();
-      const returning = page.waitForEvent("download");
-      await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-      const returned = await (await returning).path();
+      await saveCase(page);
+      await openExchange(page, target);
+      const returned = await downloadCase(page, "LOGIN-001");
       for (const name of ["Alice v2", "Alice v3", "Alice v4"]) {
         source.store.saveSnapshot(uuid, { ...original, name });
       }
-      await page.goto(source.url);
-      await page.getByRole("button", { name: "Library", exact: true }).click();
+      await openExchange(page, source);
       await page.getByLabel("Import case ZIP").setInputFiles(returned);
       const changed = page.getByRole("table", { name: "Changed fields" }).getByRole("row", { name: /LOGIN-001: name/ });
       await expect(changed).toContainText("Returned edit");
@@ -128,11 +126,8 @@ test("exports the restored active revision after archive and unarchive (AT-17)",
     const v5 = store.restoreRevision(uuid, v2.revisionId);
     store.setArchived(uuid, true);
     store.setArchived(uuid, false);
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Review case export" }).click();
+    await openExchange(page, editor);
+    await reviewCaseExport(page, "LOGIN-001");
     await expect(page.locator("pre").filter({ hasText: v5.revisionId })).toContainText("Original expected behavior");
     expect(v5.number).toBe(5);
     expect(store.readRevision(v4.revisionId)?.name).toBe("Fourth");
@@ -146,8 +141,7 @@ test("an unrelated case ID collision can only be kept or copied (AT-13)", async 
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Local login");
     editor.store.saveSnapshot(uuid, { ...login(uuid), name: "Local login" });
     const incoming = login(randomUUID());
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, editor);
     await page.getByLabel("Import case ZIP").setInputFiles({
       name: "case.zip", mimeType: "application/zip", buffer: await writeCasePackage(incoming),
     });
@@ -205,8 +199,7 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
     save(store, order, [check("dashboard", "Dashboard"), check("banner", "Banner")]);
     save(bob, order, [check("dashboard", "Dashboard"), check("help", "Help")]);
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, editor);
     await page.getByLabel("Import case ZIP").setInputFiles({
       name: "sample.zip", mimeType: "application/zip", buffer: await pack(bob, bobWorkspace),
     });
@@ -260,8 +253,7 @@ test("offers no selective combination without the shared version (ST-16.2)", asy
   try {
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Login");
     editor.store.saveSnapshot(uuid, login(uuid));
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, editor);
     await page.getByLabel("Import case ZIP").setInputFiles({
       name: "case.zip", mimeType: "application/zip",
       buffer: await writeCasePackage({ ...login(uuid), name: "Other login" }),
@@ -320,19 +312,16 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
       { localName: "My admin email", handle: "local-email" });
 
     const graph = graphFor(source.store.libraryRoots(source.workspaceId), source.store.graphSources());
-    await page.goto(target.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, target);
     await page.getByLabel("Import case ZIP").setInputFiles({
       name: "ten.zip", mimeType: "application/zip",
       buffer: await writeGraphPackage(graph, { readAsset: () => null }),
     });
     await page.getByRole("button", { name: "Confirm import" }).click();
-    await page.getByRole("button", { name: "Open LOGIN-01" }).click();
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-    page.on("dialog", (dialog) => void dialog.accept());
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    target.store.setWorkspaceStartUrl(target.workspaceId, `${VITE_URL}/login`);
+    await goBack(page);
+    await runCase(page, "LOGIN-01");
+    await page.getByRole("button", { name: "Approve and run" }).click();
     const panel = page.getByRole("region", { name: "Saved values this run needs" });
     await expect(panel.getByRole("group")).toHaveCount(2);
     const everyUse = uuids.map((_, index) => `LOGIN-${String(index + 1).padStart(2, "0")}`).join(", ");
@@ -350,18 +339,18 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
     await secret.getByLabel("New value").fill(PRACTICE_ACCOUNT.password);
     await secret.getByRole("button", { name: "Save for Password" }).click();
     await panel.getByRole("button", { name: "Continue run" }).click();
-    await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 45_000 });
+    await expectOutcome(page, "Passed");
     const first = target.store.latestRun(uuids[0]!)!;
     for (const stepId of ["dashboard", "evidence"]) {
       expect(target.store.readRun(first.runId)!.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
     }
 
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await page.getByRole("button", { name: "Run again" }).click();
     await expect.poll(() => target.store.latestRun(uuids[0]!)!.runId).not.toBe(first.runId);
-    await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 45_000 });
+    await expectOutcome(page, "Passed");
     await expect(panel).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, target);
     const download = async (button: string): Promise<Buffer> => {
       const waiting = page.waitForEvent("download");
       await page.getByRole("button", { name: button }).click();
@@ -369,7 +358,7 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
     };
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load((await download("Export project workbook")) as unknown as ArrayBuffer);
-    await page.getByRole("button", { name: "Review case export" }).click();
+    await reviewCaseExport(page, "LOGIN-01");
     const archive = await JSZip.loadAsync(await download("Download reviewed ZIP"));
     const exported = [
       JSON.stringify(workbook.worksheets.map((sheet) => sheet.getSheetValues())),

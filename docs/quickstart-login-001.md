@@ -35,9 +35,9 @@ account is `qa@example.test` with password `practice-password`.
 
 ## 1. Open a project and the browser
 
-In **Library**, enter `Login practice` in **New project** and click **Create project**.
-Select **Case** in the workspace navigation. In **Target URL**, enter
-`http://127.0.0.1:5174/login` and click **Open browser**.
+Choose **New project**, enter `Login practice` and click **Create project**. Open the
+**Project** menu, choose **Project details**, enter `http://127.0.0.1:5174/login` in
+**Project URL** and save. Go back and click **Open browser**.
 
 A separate browser opens on the login page. You can explore before recording.
 If already signed in, use **Account menu → Sign out** first. Leave case creation
@@ -117,8 +117,8 @@ Atomy's local vault independently of whether you save or discard the case.
 
 ## 5. Run the saved case
 
-Choose **View in Cases** on the confirmation and switch to the Atomy tab, or
-open the case from **Library** in the Atomy window. Click **Run**. Atomy runs
+Choose **View in Cases** on the confirmation and switch to the Atomy window, where
+the new case is highlighted. Click **Run** on its row. Atomy runs
 its saved definition in a fresh browser context using the credential references.
 Inspect the result and screenshot. The heading check should pass.
 
@@ -128,22 +128,22 @@ screenshot alone produce an incomplete result.
 
 ## 6. Make it fail, then fix it
 
-Expand the saved instruction in the case editor and select the Dashboard check.
-In **Properties**, keep **Property** as `text` and **Check** as `equals`. Change
-**Expected value** to `Dashboards`, then save the case and run it again.
+Go back to **Cases**, open the row's details and choose **Edit**. Expand the saved
+step and select the Dashboard check. In **Properties**, change **Expected value** to
+`Dashboards` and choose **Save**. Go back and run it again.
 
 The check should fail with expected `Dashboards` and observed `Dashboard`.
-The later screenshot is left unexecuted. Use **Go to failing step** in the result
-to select the operation. Change its expected value back to `Dashboard`, save and
-run again. It should pass.
+The later screenshot is left unexecuted. Choose **Edit failing step** in the result
+to go straight to the check. Change its expected value back to `Dashboard`, save, go
+back to the result and choose **Run again**. It should pass.
 
 Changing the instruction's human-readable expected result alone does not change
 the executable check. Edit the check's **Expected value** for this exercise.
 
 ## 7. Inspect history and repeat
 
-Open **Library** and find **Run history**. Open the failed run and the later passing
-run. Each retains the revision it actually executed. Earlier results remain
+In **Cases**, open the row's details and choose **Run history**. Open the failed run
+and the later passing run. Each retains the revision it actually executed. Earlier results remain
 historical when you edit the case.
 
 To repeat the recording, sign out in the target browser and start a new Case

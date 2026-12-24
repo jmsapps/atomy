@@ -121,7 +121,7 @@ function run(over: Partial<StoredRun> = {}): StoredRun {
         stepId: "shot",
         instruction: "Capture the dashboard.",
         status: "unexecuted",
-        reason: "heading failed, so later steps did not run",
+        reason: "An earlier step failed, so this one did not run.",
         durationMs: 0,
       },
     ],
@@ -224,7 +224,7 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
     expect(document).toContain("case/verify/heading");
     expect(document).toContain("failed (assertion)");
     expect(document).toContain("| Dashboards | Dashboard |");
-    expect(document).toContain("heading failed, so later steps did not run");
+    expect(document).toContain("An earlier step failed, so this one did not run.");
   });
 
   it("links evidence relatively and explains a missing image", () => {

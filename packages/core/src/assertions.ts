@@ -26,6 +26,39 @@ export const OPERATORS_BY_PROPERTY: Record<AssertProperty, readonly string[]> = 
   options: ["containsExactly"],
 };
 
+export const PROPERTY_LABELS: Readonly<Record<AssertProperty, string>> = {
+  visibility: "Visibility",
+  text: "Text",
+  value: "Value",
+  state: "State",
+  count: "Number on page",
+  url: "Page address",
+  geometry: "Position",
+  options: "Available options",
+};
+
+export const OPERATOR_LABELS: Readonly<Record<string, string>> = {
+  visible: "Visible",
+  hidden: "Hidden",
+  attached: "On the page",
+  detached: "Not on the page",
+  equals: "Equals",
+  contains: "Contains",
+  matches: "Matches pattern",
+  empty: "Is empty",
+  nonempty: "Has a value",
+  enabled: "Enabled",
+  disabled: "Disabled",
+  checked: "Ticked",
+  unchecked: "Not ticked",
+  greaterThan: "More than",
+  lessThan: "Fewer than",
+  inViewport: "In view",
+  above: "Above",
+  below: "Below",
+  containsExactly: "Contains exactly",
+};
+
 /** Operators that need an expected value supplied. */
 const NEEDS_EXPECTED = new Set([
   "equals",

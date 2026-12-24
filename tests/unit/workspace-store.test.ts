@@ -1046,6 +1046,74 @@ describe("one project's view of the library (ST-4.1)", () => {
   });
 });
 
+describe("project summaries and case names (ST-25.1, ST-25.2)", () => {
+  it("counts live content and lists the most recently opened project first", () => {
+    const other = store.createWorkspace("Customer Portal").id;
+    store.createCase(workspace, "ACC-001", "One");
+    const archived = store.createCase(workspace, "ACC-002", "Two");
+    store.setArchived(archived, true);
+    store.describeWorkspace(workspace, "Everyday account checks.");
+    store.markWorkspaceOpened(workspace, "2026-12-01T10:00:00.000Z");
+
+    expect(store.summarizeWorkspaces().map((project) => project.name)).toEqual(["Practice", "Customer Portal"]);
+    expect(store.summarizeWorkspaces()[0]).toMatchObject({
+      description: "Everyday account checks.",
+      openedAt: "2026-12-01T10:00:00.000Z",
+      cases: 1,
+      blocks: 0,
+      suites: 0,
+    });
+
+    store.markWorkspaceOpened(other, "2026-12-02T10:00:00.000Z");
+    expect(store.summarizeWorkspaces()[0]).toMatchObject({ id: other, cases: 0, description: "" });
+  });
+
+  it("reads a store written before projects had a description or an opened date", () => {
+    const legacy = join(root, "legacy.sqlite");
+    const db = new DatabaseSync(legacy);
+    db.exec(`
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+      INSERT INTO workspaces VALUES ('ws', 'Legacy', '2026-01-01');
+    `);
+    db.close();
+
+    const upgraded = new WorkspaceStore(legacy);
+    try {
+      expect(upgraded.summarizeWorkspaces()).toEqual([
+        { id: "ws", name: "Legacy", description: "", startUrl: null, openedAt: null, cases: 0, blocks: 0, suites: 0 },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it("renames a saved case as a new revision and keeps the earlier one", () => {
+    const uuid = store.createCase(workspace, "ACC-001", "Old name");
+    store.saveSnapshot(uuid, definitionFor(uuid, "ACC-001", "Old name"), { expectedActiveRevisionId: null });
+
+    store.renameCase(uuid, "New name");
+
+    expect(store.readActive(uuid)?.name).toBe("New name");
+    expect(store.listCases(workspace)[0]?.name).toBe("New name");
+    expect(store.history(uuid)).toHaveLength(2);
+    expect(store.history(uuid).find((revision) => revision.active)?.note).toBe("Renamed from Old name");
+  });
+
+  it("refuses to rename over unsaved edits, and renames a case never saved", () => {
+    const uuid = store.createCase(workspace, "ACC-001", "Old name");
+    const saved = store.saveSnapshot(uuid, definitionFor(uuid, "ACC-001", "Old name"), { expectedActiveRevisionId: null });
+    store.saveDraft(uuid, "{}", saved.revisionId);
+    expect(() => store.renameCase(uuid, "New name")).toThrow("unsaved edits");
+    expect(store.readActive(uuid)?.name).toBe("Old name");
+    expect(store.readDraft(uuid)?.payload).toBe("{}");
+
+    const unsaved = store.createCase(workspace, "ACC-002", "First name");
+    store.renameCase(unsaved, "Better name");
+    expect(store.listCases(workspace).find((row) => row.uuid === unsaved)?.name).toBe("Better name");
+    expect(store.history(unsaved)).toEqual([]);
+  });
+});
+
 describe("flat ordered groups inside a project (ST-4.2)", () => {
   it("saves and edits ordered suite identities without changing a legacy pin", () => {
     const first = store.createCase(workspace, "A", "First");
@@ -1623,6 +1691,58 @@ describe("publishing a reviewed shared block (ST-12.3, MVP-28)", () => {
 
     expect(() => store.publishBlock(workspace, candidate, review.token)).toThrow("Review the block again");
     expect(store.readActiveBlock(blockUuid)?.revisionId).toBe(revisionId);
+  });
+});
+
+describe("blocks created while editing a case (ST-25.3, MVP-27)", () => {
+  const block = (id: string, steps: BlockDefinition["steps"]): BlockDefinition => ({
+    schemaVersion: 1,
+    kind: "block",
+    uuid: newUuid(),
+    id,
+    name: id,
+    revisionId: newUuid(),
+    inputs: [],
+    steps,
+  });
+  const click = (name: string) => ({ id: name, kind: "action" as const, enabled: true, action: "click" as const, target: { name } });
+  const use = (target: BlockDefinition) => ({
+    id: `${target.id}-1`,
+    kind: "block" as const,
+    enabled: true,
+    occurrenceId: `${target.id}-1`,
+    blockRef: { uuid: target.uuid, revisionId: target.revisionId, id: target.id, name: target.name, follow: "latest" as const },
+    bindings: {},
+  });
+  const caseUsing = (steps: BlockDefinition["steps"]): CaseDefinition => ({
+    ...definitionFor(newUuid(), "ACC-001"),
+    sections: [{ id: "main", name: "Main", steps }],
+  });
+
+  it("publishes only the blocks the case still uses, including one inside another", () => {
+    const inner = block("inner", [click("Open")]);
+    const outer = block("outer", [use(inner), click("Next")]);
+    const undone = block("undone", [click("Gone")]);
+
+    store.publishNewBlocks(workspace, caseUsing([use(outer)]), [inner, outer, undone]);
+
+    expect(store.listCases(workspace, { kind: "block" }).map((row) => row.name).sort()).toEqual(["inner", "outer"]);
+    expect(store.readActiveBlock(outer.uuid)?.revisionId).toBe(outer.revisionId);
+    expect(store.blockResolver()(use(inner).blockRef)?.steps).toHaveLength(1);
+  });
+
+  it("publishes once when the case is saved again, and avoids an ID already taken", () => {
+    store.createCase(workspace, "login", "A case called login");
+    const login = block("login", [click("Sign in")]);
+    const definition = caseUsing([use(login)]);
+
+    store.publishNewBlocks(workspace, definition, [login]);
+    store.publishNewBlocks(workspace, definition, [login]);
+
+    const rows = store.listCases(workspace, { kind: "block" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.tcid).not.toBe("login");
+    expect(store.history(login.uuid)).toHaveLength(1);
   });
 });
 

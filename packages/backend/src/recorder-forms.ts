@@ -1,5 +1,7 @@
 import {
   OPERATORS_BY_PROPERTY,
+  OPERATOR_LABELS,
+  PROPERTY_LABELS,
   credentialReferenceId,
   isPageProperty,
   needsExpected,
@@ -23,39 +25,6 @@ import {
   type ValueSource,
 } from "@atomy/core";
 import type { RecordedOperation } from "./recorder-session.js";
-
-const PROPERTY_LABELS: Readonly<Record<AssertProperty, string>> = {
-  visibility: "Visibility",
-  text: "Text",
-  value: "Value",
-  state: "State",
-  count: "Number on page",
-  url: "Page address",
-  geometry: "Position",
-  options: "Available options",
-};
-
-const OPERATOR_LABELS: Readonly<Record<string, string>> = {
-  visible: "Visible",
-  hidden: "Hidden",
-  attached: "On the page",
-  detached: "Not on the page",
-  equals: "Equals",
-  contains: "Contains",
-  matches: "Matches pattern",
-  empty: "Is empty",
-  nonempty: "Has a value",
-  enabled: "Enabled",
-  disabled: "Disabled",
-  checked: "Ticked",
-  unchecked: "Not ticked",
-  greaterThan: "More than",
-  lessThan: "Fewer than",
-  inViewport: "In view",
-  above: "Above",
-  below: "Below",
-  containsExactly: "Contains exactly",
-};
 
 export interface CheckForm {
   readonly event: RecorderEvent;

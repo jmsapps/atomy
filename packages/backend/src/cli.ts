@@ -100,7 +100,7 @@ function parseArgs(argv: readonly string[]): Options {
         [
           "Usage: atomy [serve|validate|plan|run|render] [options]  (atomy help)",
           "",
-          "  --url <address>      prefill the target field",
+          "  --url <address>      where Open browser starts when a project has no URL",
           "  --workspace <file>   open this library instead of ~/.atomy/workspace.sqlite",
           "  --reports <folder>   write report folders here instead of ~/.atomy/reports",
           "  --vault <folder>     keep encrypted saved values here instead of ~/.atomy/vault",
@@ -165,7 +165,6 @@ async function main(): Promise<void> {
     console.error(`atomy: ${cause instanceof Error ? cause.message : String(cause)}`);
     process.exit(2);
   }
-  const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Default workspace");
   const recorder = new RecorderSession();
   const browsers = new BrowserService({
     settings: options.headless === true ? { authoring: "headless", replay: "headless" } : {},
@@ -178,7 +177,6 @@ async function main(): Promise<void> {
     store,
     browsers,
     assets: new AssetVault(`${options.workspace}.files`),
-    workspaceId: workspace.id,
     port: options.port,
     openManager,
     secrets: openLocalVault({
@@ -193,7 +191,7 @@ async function main(): Promise<void> {
   const address = await server.start();
   console.log(`Atomy is running. Open the editor at:\n\n  ${address.url}\n`);
   if (options.url !== undefined) {
-    console.log(`The target field is prefilled with ${options.url}. Choose "Open target" to open it.\n`);
+    console.log(`Open browser starts at ${options.url} in a project without its own URL.\n`);
   }
 
   let stopping = false;

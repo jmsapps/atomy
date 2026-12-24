@@ -3,6 +3,13 @@ import { freezePlan, newUuid, type CaseDefinition } from "@atomy/core";
 import { runCase } from "@atomy/backend";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { appendStep, loginCase } from "../support/cases.js";
+import {
+  editCaseDetails,
+  expectOutcome,
+  goBack,
+  openProject,
+  runCase as runFromRow,
+} from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 const CREDENTIALS = {
@@ -60,19 +67,12 @@ test.describe("running saved cases at the configured origins (ST-5.2, NAV-01, RU
       expectedActiveRevisionId: null,
     });
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open NAV-002" }).click();
-    await page.getByRole("button", { name: "Case", exact: true }).click();
-
-    await expect(page.getByText("No target open", { exact: true })).toBeVisible();
-    const run = page.getByRole("button", { name: "Run", exact: true });
-    await expect(run).toBeEnabled();
-
-    await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-    await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-    await page.getByRole("button", { name: "Use these credentials" }).click();
-    await run.click();
+    editor.recorder.setCredentials(CREDENTIALS);
+    await openProject(page, editor);
+    expect(editor.controller.page).toBeNull();
+    await expect(page.getByRole("button", { name: "Run NAV-002", exact: true })).toBeEnabled();
+    await runFromRow(page, "NAV-002");
+    await expectOutcome(page, "Passed");
 
     await expect
       .poll(() => editor!.store.findRuns(editor!.workspaceId, { caseUuid: uuid }).length, {
@@ -116,16 +116,17 @@ test.describe("running saved cases at the configured origins (ST-5.2, NAV-01, RU
       { expectedActiveRevisionId: null },
     );
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open NAV-003" }).click();
-    await page.getByRole("button", { name: "Case", exact: true }).click();
-    await page.getByRole("button", { name: "Run", exact: true }).click();
-
+    await openProject(page, editor);
+    await runFromRow(page, "NAV-003");
     await expect(page.getByRole("alert").first()).toContainText("Needs destination");
-    // The case is still open and editable; nothing was launched.
-    await expect(page.getByLabel("Case title")).toHaveValue("No start");
     expect(editor.controller.page).toBeNull();
+
+    await goBack(page);
+    await editCaseDetails(page, "NAV-003");
+    await expect(page.locator("#case-title")).toHaveValue("No start");
+    await expect(page.locator("#case-title")).toBeEditable();
+    await goBack(page);
+    await expect(page.getByRole("button", { name: /^Needs destination: NAV-003/ })).toBeVisible();
   });
 });
 
@@ -177,7 +178,7 @@ test.describe("leaving the approved origins (ST-5.2, NAV-01, MVP-06)", () => {
 test.describe("reviewing an imported case before its first use (ST-5.2, NAV-01)", () => {
   test("requires review per project and keeps the approval inside it", async ({ page }) => {
     editor = await startEditor();
-    const other = editor.store.createWorkspace("Second project").id;
+    editor.store.createWorkspace("Second project");
 
     const uuid = editor.store.createCase(editor.workspaceId, "IMP-001", "Imported sign in");
     editor.store.importCase(
@@ -186,7 +187,7 @@ test.describe("reviewing an imported case before its first use (ST-5.2, NAV-01)"
       { uuid, revisionId: null },
     );
 
-    await page.goto(editor.url);
+    await openProject(page, editor);
     const origin = editor.url.split("/?")[0]!;
     const review = async (): Promise<Record<string, unknown>> => {
       const params = new URLSearchParams({ token: editor!.token, case: uuid });
@@ -215,14 +216,15 @@ test.describe("reviewing an imported case before its first use (ST-5.2, NAV-01)"
 
     // PROJ-01 / NAV-01: the approval was given inside one project. Another project
     // cannot even see the case it was given for, let alone inherit its approval.
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByLabel("Current project").selectOption(other);
-    await expect(page.getByLabel("Current project")).toHaveValue(other);
-    await expect(page.getByRole("button", { name: "Open IMP-001" })).toHaveCount(0);
+    await goBack(page);
+    await page.getByRole("button", { name: "Open Second project" }).click();
+    await expect(page.getByRole("heading", { name: "Second project", level: 1 })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Run IMP-001" })).toHaveCount(0);
     expect((await review())["error"]).toBe("Case unavailable.");
 
-    await page.getByLabel("Current project").selectOption(editor.workspaceId);
-    await expect(page.getByLabel("Current project")).toHaveValue(editor.workspaceId);
+    await goBack(page);
+    await page.getByRole("button", { name: "Open Practice" }).click();
+    await expect(page.getByRole("button", { name: "Run IMP-001" })).toBeVisible();
     await expect.poll(async () => (await review())["required"]).toBe(false);
   });
 
@@ -235,15 +237,14 @@ test.describe("reviewing an imported case before its first use (ST-5.2, NAV-01)"
       { uuid, revisionId: null },
     );
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByRole("button", { name: "Open IMP-002" }).click();
-    await page.getByRole("button", { name: "Case", exact: true }).click();
+    await openProject(page, editor);
+    await runFromRow(page, "IMP-002");
+    const review = page.getByRole("dialog", { name: "Run imported case IMP-002?" });
+    await expect(review).toContainText(`It will run against ${VITE_URL}.`);
+    await review.getByRole("button", { name: "Cancel" }).click();
+    await expect(review).toHaveCount(0);
 
-    // Dismiss the review prompt rather than approving it.
-    page.on("dialog", (dialog) => void dialog.dismiss());
-    await page.getByRole("button", { name: "Run", exact: true }).click();
-
-    await expect.poll(() => editor!.store.findRuns(editor!.workspaceId, { caseUuid: uuid }).length).toBe(0);
+    expect(editor.store.findRuns(editor.workspaceId, { caseUuid: uuid })).toHaveLength(0);
+    expect(editor.controller.page).toBeNull();
   });
 });

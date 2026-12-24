@@ -5,8 +5,12 @@
    "title": "Launch empty and keep two projects apart",
    "checks": [
     {
+     "file": "first-project.spec.ts",
+     "title": "a new library leads from New project to the project's own page in the browser"
+    },
+    {
      "file": "case-library.spec.ts",
-     "title": "opens offline, creates a project and switches between them"
+     "title": "keeps two projects with the same case IDs apart through Back and reopen"
     },
     {
      "file": "case-library.spec.ts",

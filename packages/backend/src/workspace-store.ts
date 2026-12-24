@@ -31,6 +31,7 @@ import {
   sameSite,
   startingOrigin,
   parseTargetUrl,
+  usedNewBlocks,
 } from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -56,6 +57,14 @@ interface SqliteModule {
 }
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as SqliteModule;
+
+export interface WorkspaceSummary extends WorkspaceRow {
+  readonly description: string;
+  readonly openedAt: string | null;
+  readonly cases: number;
+  readonly blocks: number;
+  readonly suites: number;
+}
 
 export interface WorkspaceRow {
   readonly id: string;
@@ -229,6 +238,7 @@ export interface PublishOptions {
   readonly parents?: readonly string[];
   /** PROJ-04: the snapshot a restore copied its content from. */
   readonly restoredFrom?: string;
+  readonly revisionId?: string;
 }
 
 export class StaleWriteError extends Error {
@@ -271,7 +281,10 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS workspaces (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  start_url  TEXT,
+  description TEXT NOT NULL DEFAULT '',
+  opened_at  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS cases (
@@ -497,6 +510,12 @@ export class WorkspaceStore {
     if (!workspaceColumns.includes("start_url")) {
       this.#db.exec("ALTER TABLE workspaces ADD COLUMN start_url TEXT");
     }
+    if (!workspaceColumns.includes("description")) {
+      this.#db.exec("ALTER TABLE workspaces ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+    }
+    if (!workspaceColumns.includes("opened_at")) {
+      this.#db.exec("ALTER TABLE workspaces ADD COLUMN opened_at TEXT");
+    }
 
     if (!this.#bindsPerSite()) {
       this.#db.exec("ALTER TABLE credential_bindings RENAME TO credential_bindings_v1");
@@ -681,6 +700,39 @@ export class WorkspaceStore {
 
   renameWorkspace(id: string, name: string): void {
     this.#prepare("UPDATE workspaces SET name = ? WHERE id = ?").run(name, id);
+  }
+
+  describeWorkspace(id: string, description: string): void {
+    this.#prepare("UPDATE workspaces SET description = ? WHERE id = ?").run(description, id);
+  }
+
+  markWorkspaceOpened(id: string, at: string): void {
+    this.#prepare("UPDATE workspaces SET opened_at = ? WHERE id = ?").run(at, id);
+  }
+
+  summarizeWorkspaces(): readonly WorkspaceSummary[] {
+    const count = (kind: string): string =>
+      `(SELECT COUNT(*) FROM cases c WHERE c.workspace_id = w.id AND c.kind = '${kind}' AND c.archived = 0)`;
+    return this.#prepare(
+      `SELECT w.id, w.name, w.description, w.start_url, w.opened_at,
+              ${count("case")} AS cases, ${count("block")} AS blocks, ${count("suite")} AS suites
+         FROM workspaces w
+     ORDER BY w.opened_at IS NULL, w.opened_at DESC, w.created_at DESC, w.rowid DESC`,
+    )
+      .all()
+      .map((raw) => {
+        const row = raw as SqlRow;
+        return {
+          id: text(row, "id"),
+          name: text(row, "name"),
+          description: text(row, "description"),
+          startUrl: optional(row, "start_url"),
+          openedAt: optional(row, "opened_at"),
+          cases: Number(row["cases"]),
+          blocks: Number(row["blocks"]),
+          suites: Number(row["suites"]),
+        };
+      });
   }
 
   setWorkspaceStartUrl(id: string, startUrl: string | null): void {
@@ -894,6 +946,7 @@ export class WorkspaceStore {
     tcid: string,
     name: string,
     kind: "case" | "block" | "dataset" | "suite",
+    uuid: string = newUuid(),
   ): string {
     return this.#transaction(() => {
       const existing = this.#prepare(
@@ -901,7 +954,6 @@ export class WorkspaceStore {
       ).get(workspaceId, tcid);
       if (existing !== undefined) throw new DuplicateTcidError(tcid);
 
-      const uuid = newUuid();
       this.#prepare(
         "INSERT INTO cases (uuid, workspace_id, kind, tcid, name, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
       ).run(uuid, workspaceId, kind, tcid, name);
@@ -1176,6 +1228,22 @@ export class WorkspaceStore {
     );
   }
 
+  renameCase(uuid: string, name: string): void {
+    const definition = this.readActive(uuid);
+    if (definition === null) {
+      this.setMetadata(uuid, { name });
+      return;
+    }
+    if (this.readDraft(uuid) !== null) {
+      throw new Error("This case has unsaved edits. Open it, then rename it with those edits or discard them.");
+    }
+    this.saveSnapshot(
+      uuid,
+      { ...definition, name, revisionId: newUuid() },
+      { expectedActiveRevisionId: definition.revisionId, note: `Renamed from ${definition.name}` },
+    );
+  }
+
   setSourceSnapshot(uuid: string, snapshot: string | null): void {
     this.#prepare("UPDATE cases SET source_snapshot = ? WHERE uuid = ?").run(snapshot, uuid);
   }
@@ -1229,6 +1297,22 @@ export class WorkspaceStore {
       throw new Error(`the block is not valid: ${errors[0]?.reason ?? "unknown"}`);
     }
     return this.#publish(blockUuid, block, options);
+  }
+
+  publishNewBlocks(
+    workspaceId: string,
+    definition: CaseDefinition,
+    blocks: readonly BlockDefinition[],
+  ): void {
+    this.#transaction(() => {
+      const steps = definition.sections.flatMap((section) => section.steps);
+      for (const block of usedNewBlocks(steps, blocks)) {
+        if (this.getCase(block.uuid) !== null) continue;
+        const id = this.#freeTcid(workspaceId, block.id);
+        this.#create(workspaceId, id, block.name, "block", block.uuid);
+        this.saveBlock(block.uuid, { ...block, id }, { revisionId: block.revisionId });
+      }
+    });
   }
 
   /** BLK-04: editing a table publishes a new revision; no frozen run moves with it. */
@@ -1480,7 +1564,7 @@ export class WorkspaceStore {
       const number = Number(highest["highest"]) + 1;
 
       // Each saved snapshot gets a fresh revision UUID (DATA-02).
-      const revisionId = newUuid();
+      const revisionId = options.revisionId ?? newUuid();
       const portable = definition.kind === "case" && actual !== null && this.#isLegacyRevision(actual)
         ? this.#withPortableReferences(caseUuid, definition)
         : definition;

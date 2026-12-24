@@ -1,41 +1,66 @@
-import { expect, test } from "@playwright/test";
-import { startEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { expect, test, type Page } from "@playwright/test";
+import { startEditor, type RunningEditor } from "../support/editor.js";
+import {
+  clickStep,
+  editCase,
+  expectOutcome,
+  insertStep,
+  openProject,
+  runCase,
+  seedCase,
+  startPreparedRecording,
+  stepRows,
+} from "../support/manager.js";
+import { VITE_URL } from "../support/practice.js";
 
-type Editor = Awaited<ReturnType<typeof startEditor>>;
-
-let editor: Editor | undefined;
+let editor: RunningEditor | undefined;
 
 test.afterEach(async () => {
   await editor?.stop();
   editor = undefined;
 });
 
+async function pressButton(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name, exact: true }).focus();
+  await page.keyboard.press("Enter");
+}
+
+async function pressMenuItem(page: Page, menu: string, item: string): Promise<void> {
+  await pressButton(page, menu);
+  const wanted = page.getByRole("menuitem", { name: item, exact: true });
+  const items = await page.getByRole("menuitem").count();
+  for (let moved = 0; moved < items && !(await wanted.evaluate((node) => node === document.activeElement)); moved += 1) {
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(wanted).toBeFocused();
+  await page.keyboard.press("Enter");
+}
+
 test("authors, reorders and saves a case with the keyboard alone (OPS-02)", async ({ page }) => {
   editor = await startEditor();
-  const uuid = editor.store.createCase(editor.workspaceId, "KEY-001", "Keyboard only");
+  const uuid = seedCase(editor, { tcid: "KEY-001", name: "Keyboard only" });
   await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open KEY-001" }).click();
+  await pressButton(page, "Open Practice");
 
-  const url = page.getByLabel("Target URL");
-  await url.focus();
+  await pressMenuItem(page, "Project", "Project details");
+  await page.getByLabel("Project URL").focus();
   await page.keyboard.type(`${VITE_URL}/login`);
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "Open browser" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+  await pressButton(page, "Save details");
+  await expect.poll(() => editor!.store.listWorkspaces()[0]?.startUrl).toBe(`${VITE_URL}/login`);
+  await pressButton(page, "Back to cases");
+  await pressButton(page, "Open browser");
+  await expect.poll(() => editor!.controller.page?.url()).toBe(`${VITE_URL}/login`);
 
-  // Two steps, both added and filled in without the mouse.
-  for (const value of ["Email", "Password"]) {
-    const add = page.getByRole("button", { name: "Add action" });
-    await add.focus();
-    await page.keyboard.press("Enter");
-    const target = page.getByLabel("Target element");
-    await target.focus();
-    await page.keyboard.type(value);
+  await pressButton(page, "Details for KEY-001");
+  await pressButton(page, "Edit KEY-001");
+  for (const [item, element] of [["Add step", "Email"], ["Add after", "Password"]] as const) {
+    await pressMenuItem(page, "Insert step", item);
+    await pressButton(page, "Add action");
+    await page.getByLabel("Element", { exact: true }).focus();
+    await page.keyboard.type(element);
+    await pressButton(page, "Save Step");
   }
-  const rows = page.locator("[data-step-id]");
+  const rows = stepRows(page);
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("Email");
   await expect(rows.nth(1)).toContainText("Password");
@@ -47,69 +72,93 @@ test("authors, reorders and saves a case with the keyboard alone (OPS-02)", asyn
   await expect(rows.nth(1)).toContainText("Email");
   // The moved step keeps focus, so a second press moves it again.
   await expect(rows.nth(0)).toBeFocused();
-
   await page.keyboard.press("ArrowDown");
-  await expect(page.locator("[data-step-id]").nth(1)).toBeFocused();
+  await expect(rows.nth(1)).toBeFocused();
 
-  const save = page.getByRole("button", { name: "Save", exact: true });
-  await save.focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByText("Unsaved changes")).toBeHidden();
-  expect(editor.store.readActive(uuid)?.sections[0]?.steps.map((step) => step.target?.name))
-    .toEqual(["Password", "Email"]);
+  await pressButton(page, "Save");
+  await expect(page.locator("#unsaved-state")).toHaveCount(0);
+  expect(editor.store.readActive(uuid)?.sections[0]?.steps.map((step) => step.target?.name)).toEqual([
+    "Password",
+    "Email",
+  ]);
 });
 
 test("a save that cannot succeed says why and focuses the field to fix (OPS-02)", async ({ page }) => {
   editor = await startEditor();
-  editor.store.createCase(editor.workspaceId, "KEY-002", "Needs a target");
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open KEY-002" }).click();
+  const uuid = seedCase(editor, { tcid: "KEY-002", name: "Needs a target", steps: [clickStep("open", "Email")] });
+  await openProject(page, editor);
+  await editCase(page, "KEY-002");
+  await stepRows(page).first().click();
+  const field = page.getByLabel("Element", { exact: true });
+  await field.fill("");
 
-  await page.getByRole("button", { name: "Add action" }).click();
-  await page.getByLabel("Target element").fill("");
-
-  const save = page.getByRole("button", { name: "Save", exact: true });
-  await save.focus();
-  await page.keyboard.press("Enter");
-
-  const field = page.getByLabel("Target element");
+  await pressButton(page, "Save");
   await expect(field).toHaveAttribute("aria-invalid", "true");
   await expect(field).toBeFocused();
-  await expect(page.getByRole("alert").first()).toBeVisible();
-  await expect(page.getByText("Unsaved changes")).toBeVisible();
+  await expect(page.locator("#step-target-error")).toHaveText("Choose the element this step acts on.");
+  await expect(page.locator("#issue-bar")).toBeVisible();
+  await expect(page.locator("#unsaved-state")).toBeVisible();
+  expect(editor.store.history(uuid)).toHaveLength(1);
 
-  // The error names the field, so it can be read as well as focused.
   await page.keyboard.type("Email");
   await expect(field).toHaveAttribute("aria-invalid", "false");
 });
 
-test("cancelling a recording keeps the draft that was being edited (OPS-02)", async ({ page }) => {
-  editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
-  editor.store.createCase(editor.workspaceId, "KEY-003", "Keeps its draft");
-  editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open KEY-003" }).click();
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
+test("discarding a browser recording keeps the draft that was being edited (OPS-02)", async ({ page }) => {
+  editor = await startEditor();
+  seedCase(editor, { tcid: "KEY-003", name: "Keeps its draft" });
+  await openProject(page, editor);
+  await editCase(page, "KEY-003");
   await page.getByLabel("Case title").fill("Work in progress");
+  await insertStep(page, "Add step");
   await page.getByRole("button", { name: "Add action" }).click();
-  await page.getByLabel("Target element").fill("Email");
+  await page.getByLabel("Element", { exact: true }).fill("Email");
+  await page.getByRole("button", { name: "Save Step" }).click();
 
-  await page.getByRole("button", { name: "Record", exact: true }).click();
-  await expect(page.getByText("Recording", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Cancel recording" }).click();
+  await editor.controller.openTarget(`${VITE_URL}/login`);
+  const { panel } = editor;
+  await panel.press("Record");
+  await expect.poll(() => editor!.recorder.mode).toBe("recording");
+  await panel.press("Stop");
+  await panel.waitForTitle("Nothing recorded");
+  await panel.click("Discard");
+  expect(editor.recorder.mode).toBe("idle");
 
-  await expect(page.getByText("Not recording")).toBeVisible();
+  await expect(stepRows(page)).toHaveCount(1);
+  await expect(stepRows(page).first()).toContainText("Email");
+  await expect(page.locator("#unsaved-state")).toBeVisible();
+  await page.getByRole("button", { name: "Case details" }).click();
   await expect(page.getByLabel("Case title")).toHaveValue("Work in progress");
-  await expect(page.locator("[data-step-id]")).toHaveCount(1);
-  await expect(page.locator("[data-step-id]").first()).toContainText("Email");
+});
+
+test("cancelling a recording started from the editor leaves the case as it was (OPS-02)", async ({ page }) => {
+  editor = await startEditor();
+  const uuid = seedCase(editor, {
+    tcid: "KEY-006",
+    name: "Recording cancelled",
+    steps: [{ id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` }],
+  });
+  const before = JSON.stringify(editor.store.readActive(uuid));
+  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openProject(page, editor);
+  await editCase(page, "KEY-006");
+  await stepRows(page).first().click();
+  await insertStep(page, "Record after");
+  await startPreparedRecording(page, editor);
+  await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
+  await expect.poll(() => editor!.recorder.pendingOperations).toBe(1);
+
+  await page.getByRole("button", { name: "Cancel recording" }).click();
+  await expect.poll(() => editor!.recorder.mode).toBe("idle");
+  await expect(page.locator("#recording-here")).toHaveCount(0);
+  await expect(stepRows(page)).toHaveCount(1);
+  await expect(page.locator("#unsaved-state")).toHaveCount(0);
+  expect(JSON.stringify(editor.store.readActive(uuid))).toBe(before);
 });
 
 test("cancelling a run keeps the results that already completed (OPS-02)", async ({ page }) => {
-  editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+  editor = await startEditor();
+  editor.store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
   const uuid = editor.store.createCase(editor.workspaceId, "KEY-004", "Cancels mid-run");
   // Long enough to still be running when the reviewer decides to stop it.
   const checks = Array.from({ length: 800 }, (_, index) => ({
@@ -140,19 +189,15 @@ test("cancelling a run keeps the results that already completed (OPS-02)", async
     ],
   });
 
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open KEY-004" }).click();
-  await page.getByRole("button", { name: "Open browser" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await openProject(page, editor);
+  await runCase(page, "KEY-004");
   const rows = page.getByRole("table", { name: "Run results" }).locator("tbody tr");
   await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(2);
   await page.getByRole("button", { name: "Cancel run" }).click();
 
-  // The run stops where it was, and what it had already proved is kept.
-  await expect(page.locator("#cancel-run")).toBeDisabled({ timeout: 60_000 });
+  await expectOutcome(page, "Cancelled");
+  await expect(page.locator("#cancel-run")).toHaveCount(0);
+  expect(await rows.filter({ hasText: "Passed" }).count()).toBeGreaterThan(1);
   const runs = editor.store.findRuns(editor.workspaceId);
   expect(runs).toHaveLength(1);
   const stored = editor.store.readRun(runs[0]!.runId)!;
@@ -205,18 +250,13 @@ test("walks to every issue and repairs a broken evidence link by keyboard (ST-11
     { expectedActiveRevisionId: null },
   );
 
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open KEY-005" }).click();
+  await openProject(page, editor);
+  await editCase(page, "KEY-005");
 
-  // The broken link is counted where the analyst is working, before any save attempt.
-  await expect(page.locator("#issue-count")).toHaveText("1 issue to fix");
-
-  // A second problem: the check loses the element it acts on.
-  const rows = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-  await rows.nth(1).click();
+  await expect(page.locator("#issue-count")).toContainText("1 thing to fix before saving");
+  await stepRows(page).nth(1).click();
   await page.locator("#step-target").fill("");
-  await expect(page.locator("#issue-count")).toHaveText("2 issues to fix");
+  await expect(page.locator("#issue-count")).toContainText("2 things to fix before saving");
 
   const next = page.locator("#next-issue");
   await expect(next).toHaveText("Go to first issue");
@@ -247,7 +287,7 @@ test("walks to every issue and repairs a broken evidence link by keyboard (ST-11
   const save = page.getByRole("button", { name: "Save", exact: true });
   await save.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Unsaved changes")).toBeHidden();
+  await expect(page.locator("#unsaved-state")).toHaveCount(0);
   expect(editor.store.readActive(uuid)!.sections[0]!.steps.find((step) => step.id === "shot")?.after)
     .toBe("heading");
 });

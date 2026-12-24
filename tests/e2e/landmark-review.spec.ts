@@ -3,8 +3,9 @@ import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { editCase, openProject, saveCase, stepRows } from "../support/manager.js";
+import { VITE_URL, signIn } from "../support/practice.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -14,9 +15,20 @@ let editor: RunningEditor;
 let root: string;
 let store: WorkspaceStore;
 
-async function openLibrary(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+async function openFraming(page: Page): Promise<void> {
+  await openProject(page, editor);
+  await editCase(page, "SHOT-001");
+  await stepRows(page).filter({ hasText: "Capture" }).click();
+  await page.locator("#landmark-review summary").click();
+  await expect(page.getByRole("table", { name: "Detected landmarks" })).toBeVisible();
+}
+
+function savedCheckpointId(): string | undefined {
+  const [row] = store.listCases(editor.workspaceId);
+  return store
+    .readActive(row!.uuid)!
+    .sections.flatMap((section) => section.steps)
+    .find((step) => step.checkpoint !== undefined)?.checkpoint?.id;
 }
 
 test.beforeEach(async () => {
@@ -35,28 +47,17 @@ test.afterEach(async () => {
 for (const target of TARGETS) {
   test.describe(`${target.name} reviewing landmarks (ST-9.3)`, () => {
     async function capturedOnDashboard(page: Page): Promise<void> {
-      await page.goto(editor.url);
-      await openLibrary(page);
-      await page.getByLabel("Case ID").fill("SHOT-001");
-      await page.getByLabel("Title").fill("Dashboard evidence");
-      await page.getByRole("button", { name: "Create case" }).click();
-      await page.getByRole("button", { name: "Open SHOT-001" }).click();
-
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
+      await editor.controller.openTarget(`${target.url}/login`);
       const targetPage = editor.controller.page!;
-      await targetPage.getByLabel("Email", { exact: true }).fill(PRACTICE_ACCOUNT.email);
-      await targetPage.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await targetPage.getByRole("button", { name: "Sign in" }).click();
+      await signIn(targetPage, target.url);
       await targetPage.getByRole("heading", { name: "Recent activity" }).waitFor();
 
-      await page.getByRole("button", { name: "Screenshot", exact: true }).click();
-      await expect(page.locator("#landmark-review")).toBeVisible();
+      await editor.panel.press("Record");
+      await editor.panel.press("Take Screenshot");
+      await saveStep(editor, { instruction: "Show the dashboard." });
+      await editor.panel.press("Stop");
+      await publishCase(editor, "Dashboard evidence", "SHOT-001");
+      await openFraming(page);
     }
 
     test("lists unique landmarks with a preview and lets QA require or remove them", async ({
@@ -96,17 +97,11 @@ for (const target of TARGETS) {
       await page.getByRole("checkbox", { name: "Require Recent activity" }).check();
       await page.getByRole("checkbox", { name: "Remove Overview" }).check();
 
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+      await saveCase(page);
 
       await editor.stop();
       editor = await startEditor({ store });
-      await page.goto(editor.url);
-      await openLibrary(page);
-      await page.getByRole("button", { name: "Open SHOT-001" }).click();
-
-      const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      await steps.filter({ hasText: "Capture" }).click();
+      await openFraming(page);
 
       await expect(page.getByRole("checkbox", { name: "Require Recent activity" })).toBeChecked();
       await expect(page.getByRole("checkbox", { name: "Remove Overview" })).toBeChecked();
@@ -116,33 +111,25 @@ for (const target of TARGETS) {
       await capturedOnDashboard(page);
       await page.getByRole("checkbox", { name: "Require Recent activity" }).check();
 
-      const caseUuid = (() => {
-        const rows = store.listCases(editor.workspaceId);
-        return rows[0]?.uuid ?? "";
-      })();
-      expect(caseUuid).not.toBe("");
-
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      const before = JSON.parse(JSON.stringify(store.readActive(caseUuid))) as {
-        sections: { steps: { checkpoint?: { id: string } }[] }[];
-      };
-      const originalId = before.sections
-        .flatMap((section) => section.steps)
-        .find((step) => step.checkpoint !== undefined)?.checkpoint?.id;
+      await saveCase(page);
+      const originalId = savedCheckpointId();
       expect(originalId).toBeDefined();
 
-      await page.getByRole("button", { name: "Recapture" }).click();
-      await expect(page.locator("#landmark-count")).toBeVisible();
+      const preview = page.locator("#checkpoint-preview");
+      const served = async () => (await page.request.get(new URL((await preview.getAttribute("src"))!, editor.url).toString())).body();
+      const shownBefore = await preview.screenshot();
+      const servedBefore = await served();
+      const targetPage = editor.controller.page!;
+      await targetPage.getByRole("button", { name: "Account menu" }).click();
+      await targetPage.getByRole("menu").waitFor();
+      await page.getByRole("button", { name: "Take it again" }).click();
+      await expect(page.locator("#unsaved-state")).toBeVisible();
       await expect(page.getByRole("checkbox", { name: "Require Recent activity" })).toBeChecked();
+      expect((await served()).equals(servedBefore)).toBe(false);
+      await expect.poll(async () => (await preview.screenshot()).equals(shownBefore)).toBe(false);
 
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      const after = JSON.parse(JSON.stringify(store.readActive(caseUuid))) as {
-        sections: { steps: { checkpoint?: { id: string } }[] }[];
-      };
-      const sameId = after.sections
-        .flatMap((section) => section.steps)
-        .find((step) => step.checkpoint !== undefined)?.checkpoint?.id;
-      expect(sameId).toBe(originalId);
+      await saveCase(page);
+      expect(savedCheckpointId()).toBe(originalId);
     });
 
     test("a failed recapture leaves the previous preview and metadata intact", async ({ page }) => {
@@ -150,12 +137,14 @@ for (const target of TARGETS) {
       await page.getByRole("checkbox", { name: "Require Recent activity" }).check();
       const countBefore = await page.locator("#landmark-count").textContent();
 
-      // Close the target so the recapture cannot run.
-      await page.getByRole("button", { name: "Close target" }).click();
-      await expect(page.getByText("No target open", { exact: true })).toBeVisible();
+      editor.recorder.setArtifactsRoot("/dev/null/not-a-directory");
+      const retake = page.getByRole("button", { name: "Take it again" });
+      await retake.click();
+      await expect(page.locator("#editor-error")).toBeVisible();
 
-      await page.getByRole("button", { name: "Recapture" }).click();
-      await expect(page.getByRole("alert").first()).toContainText("No target is open");
+      await editor.controller.page!.close();
+      await expect(retake).toBeDisabled();
+      await expect(retake).toHaveAttribute("title", "Open the browser at this page first.");
 
       // The earlier capture survives untouched.
       await expect(page.locator("#landmark-count")).toHaveText(countBefore ?? "");

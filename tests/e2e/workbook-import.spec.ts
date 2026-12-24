@@ -5,6 +5,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor } from "../support/editor.js";
+import {
+  caseRow,
+  expectOutcome,
+  goBack,
+  openExchange,
+  runCase,
+} from "../support/manager.js";
 import { SPEC_YAML, workbookBytes } from "../support/executable-workbook.js";
 import { VITE_URL } from "../support/practice.js";
 
@@ -22,11 +29,6 @@ async function upload(page: Page, bytes: Buffer): Promise<void> {
   await page.getByLabel("Workbook (.xlsx)").setInputFiles(file);
 }
 
-async function openLibrary(page: Page, url: string): Promise<void> {
-  await page.goto(url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-}
-
 async function download(page: Page): Promise<string> {
   const waiting = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export project workbook" }).click();
@@ -36,14 +38,15 @@ async function download(page: Page): Promise<string> {
 test("imports the specification's YAML-only row after review (XLSX-02, ST-17.3)", async ({ page }) => {
   const editor = await startEditor();
   try {
-    await openLibrary(page, editor.url);
+    await openExchange(page, editor);
     await upload(page, await workbookBytes([{ name: "Login", rows: [[SPEC_YAML]] }]));
     await expect(page.getByText("Sheet Login, row 2. Goes into Login.")).toBeVisible();
     expect(editor.store.listCases(editor.workspaceId)).toEqual([]);
 
     await page.getByRole("button", { name: "Confirm import" }).click();
     await expect(page.getByText("Case package imported: 0007 added.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Open 0007" })).toBeVisible();
+    await goBack(page);
+    await expect(caseRow(page, "0007")).toBeVisible();
   } finally {
     await editor.stop();
   }
@@ -52,7 +55,7 @@ test("imports the specification's YAML-only row after review (XLSX-02, ST-17.3)"
 test("reports every bad row and writes nothing (ST-17.3)", async ({ page }) => {
   const editor = await startEditor();
   try {
-    await openLibrary(page, editor.url);
+    await openExchange(page, editor);
     await upload(page, await workbookBytes([{
       name: "Login",
       headers: ["TCID", "Description", "YAML"],
@@ -96,10 +99,10 @@ test("exchanges two groups between stores, reruns and refuses a rollback (ST-17.
     const login = create("LOGIN-001", "Login");
     create("CUST-001", "Customers");
 
-    await openLibrary(page, source.url);
+    await openExchange(page, source);
     const original = await download(page);
 
-    await openLibrary(page, target.url);
+    await openExchange(page, target);
     await page.getByLabel("Workbook (.xlsx)").setInputFiles({
       name: "cases.xlsx", mimeType: "application/octet-stream", buffer: readFileSync(original),
     });
@@ -108,15 +111,15 @@ test("exchanges two groups between stores, reruns and refuses a rollback (ST-17.
     expect(target.store.listGroups(target.workspaceId).map((group) => group.name)).toEqual(["Login", "Customers"]);
     expect(target.store.readActive(login)).toEqual(source.store.readActive(login));
 
-    await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-    await page.getByRole("button", { name: "Open browser" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-    page.once("dialog", (dialog) => void dialog.accept());
-    await page.getByRole("button", { name: "Run", exact: true }).click();
-    await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 45_000 });
+    await goBack(page);
+    await runCase(page, "LOGIN-001");
+    const approval = page.getByRole("dialog", { name: "Run imported case LOGIN-001?" });
+    await expect(approval).toContainText(`It will run against ${VITE_URL}.`);
+    await approval.getByRole("button", { name: "Approve and run" }).click();
+    await expectOutcome(page, "Passed");
 
     target.store.saveSnapshot(login, { ...target.store.readActive(login)!, name: "Newer here" });
-    await openLibrary(page, target.url);
+    await openExchange(page, target);
     await page.getByLabel("Workbook (.xlsx)").setInputFiles({
       name: "cases.xlsx", mimeType: "application/octet-stream", buffer: readFileSync(original),
     });

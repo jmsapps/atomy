@@ -5,6 +5,7 @@ import { join } from "node:path";
 import JSZip from "jszip";
 import { expect, test } from "@playwright/test";
 import { startEditor } from "../support/editor.js";
+import { openExchange } from "../support/manager.js";
 import { VITE_URL } from "../support/practice.js";
 import { writeCasePackage } from "../../packages/backend/src/case-package.js";
 import { writeGraphPackage, graphFor } from "../../packages/backend/src/graph-package.js";
@@ -51,8 +52,7 @@ test("an older package shows what reading it needed before anything is committed
     const definition = simple(randomUUID());
     const zip = await zipAt("case-v1.zip", await writeCasePackage(definition));
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, editor);
     await page.getByLabel("Import case ZIP").setInputFiles(zip);
 
     const summary = page.getByRole("list", { name: "Versions and migration" });
@@ -82,8 +82,7 @@ test("a current package needs no migration and says so (OPS-03)", async ({ page 
     const graph = graphFor([{ kind: "case", revisionId: definition.revisionId }], sourcesFor(definition));
     const zip = await zipAt("case-v2.zip", await writeGraphPackage(graph, { readAsset: () => null }));
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, editor);
     await page.getByLabel("Import case ZIP").setInputFiles(zip);
 
     const summary = page.getByRole("list", { name: "Versions and migration" });
@@ -127,8 +126,7 @@ test("a package that escapes staging or names an unknown version is refused (AT-
     ahead.formatVersion = 99;
     future.file("manifest.json", JSON.stringify(ahead), { createFolders: false });
 
-    await page.goto(editor.url);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await openExchange(page, editor);
 
     for (const [name, bytes, because] of [
       ["escape.zip", await escaping.generateAsync({ type: "nodebuffer" }), /escape|Unexpected|ZIP path/i],

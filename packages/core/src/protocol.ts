@@ -38,8 +38,8 @@ export interface SetRecordingKindCommand {
   readonly kind: RecordingKind;
 }
 
-export interface OpenStartPageCommand {
-  readonly type: "open-start-page";
+export interface OpenBrowserCommand {
+  readonly type: "open-browser";
 }
 
 export interface RefreshBrowsersCommand {
@@ -168,16 +168,6 @@ export interface ListBlocksCommand {
   readonly tag?: string;
 }
 
-/** BLK-01: turn the selected steps of the open draft into one named block. */
-export interface ExtractBlockCommand {
-  readonly type: "extract-block";
-  readonly blockId: string;
-  readonly name: string;
-  readonly stepIds: readonly string[];
-  /** The draft as it stands, so unsaved edits are not lost by the swap. */
-  readonly definition: unknown;
-}
-
 /** MVP-32: let a diagnostic replay continue from the breakpoint it stopped at. */
 export interface ResumeRunCommand {
   readonly type: "resume-run";
@@ -209,6 +199,7 @@ export interface DetachBlockCommand {
   readonly type: "detach-block";
   readonly occurrenceId: string;
   readonly definition: unknown;
+  readonly newBlocks?: readonly unknown[];
 }
 
 /** BLK-03: put a different block in this occurrence's place. */
@@ -240,6 +231,7 @@ export interface ExpandOccurrenceCommand {
   readonly type: "expand-occurrence";
   readonly occurrenceId: string;
   readonly definition: unknown;
+  readonly newBlocks?: readonly unknown[];
 }
 
 /** BLK-04: move only the chosen cases onto the block's newer revision. */
@@ -282,6 +274,7 @@ export interface SaveCaseCommand {
   readonly type: "save-case";
   readonly caseUuid: string;
   readonly definition: unknown;
+  readonly newBlocks?: readonly unknown[];
   readonly expectedActiveRevisionId: string | null;
   readonly note?: string;
 }
@@ -349,7 +342,7 @@ export interface CollectionPreviewEvent {
   readonly token: string;
   readonly caseCount: number;
   readonly rowCount: number;
-  readonly members: readonly { caseUuid: string; tcid: string; groupName: string; rows: number; hasDraft: boolean; blockers: readonly string[] }[];
+  readonly members: readonly { caseUuid: string; tcid: string; name: string; groupName: string; rows: number; hasDraft: boolean; blockers: readonly string[] }[];
   readonly problems: readonly string[];
   readonly missing: readonly MissingBinding[];
   readonly approvals: readonly { origin: string; tcids: readonly string[] }[];
@@ -384,9 +377,11 @@ export interface FillFieldsCommand {
 }
 
 export type CommandBody =
+  | RenameCaseCommand
+  | DescribeProjectCommand
   | OpenTargetCommand
   | CloseTargetCommand
-  | OpenStartPageCommand
+  | OpenBrowserCommand
   | SetRecordingKindCommand
   | RefreshBrowsersCommand
   | SelectBrowserCommand
@@ -414,7 +409,6 @@ export type CommandBody =
   | ApplyFieldEditsCommand
   | LibraryCommand
   | ListBlocksCommand
-  | ExtractBlockCommand
   | DetachBlockCommand
   | SwapBlockCommand
   | ExpandOccurrenceCommand
@@ -447,6 +441,7 @@ export type CommandBody =
   | CreateGroupCommand
   | RenameGroupCommand
   | MoveCaseCommand
+  | ReorderGroupsCommand
   | RemoveGroupCommand;
 
 export interface Command {
@@ -691,12 +686,32 @@ export interface LibraryCaseRow {
   readonly hasDraft: boolean;
   readonly lastRun: RunSummaryMessage | null;
   readonly destination?: { readonly proposed: string | null };
+  readonly groupId: string | null;
+  readonly issue?: { readonly stepId: string; readonly message: string };
 }
 
 export interface LibraryGroupRow {
   readonly id: string;
   readonly name: string;
   readonly cases: number;
+}
+
+export interface RevisionsEvent {
+  readonly type: "revisions";
+  readonly caseUuid: string;
+  readonly history: readonly RevisionSummary[];
+}
+
+export interface RenameCaseCommand {
+  readonly type: "rename-case";
+  readonly caseUuid: string;
+  readonly name: string;
+}
+
+export interface DescribeProjectCommand {
+  readonly type: "describe-project";
+  readonly projectId: string;
+  readonly description: string;
 }
 
 export interface LibraryEvent {
@@ -712,6 +727,11 @@ export interface ProjectRow {
   readonly name: string;
   readonly current: boolean;
   readonly startUrl: string | null;
+  readonly description: string;
+  readonly openedAt: string | null;
+  readonly cases: number;
+  readonly blocks: number;
+  readonly suites: number;
 }
 
 /** REC-05: a checkpointed recording this project can recover or discard. */
@@ -883,6 +903,11 @@ export interface MoveCaseCommand {
   readonly groupId: string | null;
 }
 
+export interface ReorderGroupsCommand {
+  readonly type: "reorder-groups";
+  readonly groupIds: readonly string[];
+}
+
 export interface RemoveGroupCommand {
   readonly type: "remove-group";
   readonly groupId: string;
@@ -1016,7 +1041,7 @@ export interface BlockUsageEvent {
 /** BLK-01 to BLK-03: the draft after a block operation reshaped it. */
 export interface BlockExtractedEvent {
   readonly type: "block-extracted";
-  readonly reason: "extracted" | "detached" | "swapped";
+  readonly reason: "detached" | "swapped";
   readonly blockUuid: string;
   readonly blockId: string;
   readonly occurrenceId: string;
@@ -1046,6 +1071,7 @@ export interface CaseOpenedEvent {
 }
 
 export type ServerEvent =
+  | RevisionsEvent
   | Acknowledgement
   | StatusEvent
   | HelloEvent
@@ -1091,7 +1117,7 @@ const SIMPLE_TYPES = new Set([
   "list-projects",
   "list-collections",
   "close-target",
-  "open-start-page",
+  "open-browser",
   "refresh-browsers",
   "list-credentials",
   "lock-credential",
@@ -1123,6 +1149,12 @@ export function parseCommand(raw: unknown): Command | null {
   const record = body as Record<string, unknown>;
   const type = record["type"];
   if (typeof type !== "string") return null;
+
+  const drafted = record["newBlocks"];
+  if (drafted !== undefined && !(Array.isArray(drafted) && drafted.every((block) => typeof block === "object" && block !== null))) {
+    return null;
+  }
+  const newBlocks = drafted === undefined ? {} : { newBlocks: drafted as readonly unknown[] };
 
   if (SIMPLE_TYPES.has(type)) {
     return { id, body: { type } as RecorderCommand };
@@ -1291,6 +1323,16 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type: "switch-project", projectId: record["projectId"] } };
   }
 
+  if (type === "rename-case") {
+    if (typeof record["caseUuid"] !== "string" || typeof record["name"] !== "string") return null;
+    return { id, body: { type, caseUuid: record["caseUuid"], name: record["name"] } };
+  }
+
+  if (type === "describe-project") {
+    if (typeof record["projectId"] !== "string" || typeof record["description"] !== "string") return null;
+    return { id, body: { type, projectId: record["projectId"], description: record["description"] } };
+  }
+
   if (type === "rename-project") {
     if (typeof record["projectId"] !== "string" || typeof record["name"] !== "string") return null;
     return {
@@ -1309,6 +1351,12 @@ export function parseCommand(raw: unknown): Command | null {
     if (typeof record["caseUuid"] !== "string") return null;
     if (group !== null && typeof group !== "string") return null;
     return { id, body: { type: "move-case", caseUuid: record["caseUuid"], groupId: group } };
+  }
+
+  if (type === "reorder-groups") {
+    const groupIds = record["groupIds"];
+    if (!Array.isArray(groupIds) || !groupIds.every((entry) => typeof entry === "string")) return null;
+    return { id, body: { type, groupIds } };
   }
 
   if (type === "remove-group") {
@@ -1414,25 +1462,6 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type: "block-usage", blockUuid: record["blockUuid"] } };
   }
 
-  if (type === "extract-block") {
-    const stepIds = record["stepIds"];
-    if (typeof record["blockId"] !== "string" || record["blockId"] === "") return null;
-    if (typeof record["name"] !== "string" || record["name"] === "") return null;
-    if (!Array.isArray(stepIds) || stepIds.length === 0) return null;
-    if (!stepIds.every((entry) => typeof entry === "string")) return null;
-    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
-    return {
-      id,
-      body: {
-        type: "extract-block",
-        blockId: record["blockId"],
-        name: record["name"],
-        stepIds: stepIds as readonly string[],
-        definition: record["definition"],
-      },
-    };
-  }
-
   if (type === "detach-block") {
     if (typeof record["occurrenceId"] !== "string" || record["occurrenceId"] === "") return null;
     if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
@@ -1442,6 +1471,7 @@ export function parseCommand(raw: unknown): Command | null {
         type: "detach-block",
         occurrenceId: record["occurrenceId"],
         definition: record["definition"],
+        ...newBlocks,
       },
     };
   }
@@ -1490,6 +1520,7 @@ export function parseCommand(raw: unknown): Command | null {
         type: "expand-occurrence",
         occurrenceId: record["occurrenceId"],
         definition: record["definition"],
+        ...newBlocks,
       },
     };
   }
@@ -1550,6 +1581,7 @@ export function parseCommand(raw: unknown): Command | null {
         type: "save-case",
         caseUuid: record["caseUuid"],
         definition: record["definition"],
+        ...newBlocks,
         expectedActiveRevisionId: expected,
         ...(typeof record["note"] === "string" ? { note: record["note"] } : {}),
       },

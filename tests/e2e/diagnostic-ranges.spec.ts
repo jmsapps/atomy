@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
+import { editCase, expectOutcome, openBrowserAt, openProject, stepAction, stepRows } from "../support/manager.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -56,6 +57,20 @@ function multiSectionCase(uuid?: string): CaseDefinition {
       },
     ],
   };
+}
+
+async function openRange(page: Page, tcid: string): Promise<void> {
+  editor.recorder.setCredentials(CREDENTIALS);
+  await openProject(page, editor);
+  await openBrowserAt(page, editor, `${VITE_URL}/login`);
+  await editCase(page, tcid);
+  await previewRange(page);
+}
+
+async function previewRange(page: Page): Promise<void> {
+  await stepRows(page).filter({ hasText: "Check that the heading “Dashboard”" }).click();
+  await stepAction(page, "Run to here");
+  await expect(page.locator("#run-range")).toBeEnabled();
 }
 
 test.beforeEach(async () => {
@@ -128,6 +143,20 @@ for (const target of TARGETS) {
       expect(record.outcome, record.reason ?? "").toBe("passed");
     });
 
+    test("Run to here starts from the project's URL when no browser is open (NAV-01)", async ({ page }) => {
+      const caseUuid = store.createCase(editor.workspaceId, "LOGIN-001", "Successful login");
+      store.saveSnapshot(caseUuid, multiSectionCase(caseUuid), { expectedActiveRevisionId: null });
+      store.setWorkspaceStartUrl(editor.workspaceId, `${target.url}/login`);
+      editor.recorder.setCredentials(CREDENTIALS);
+
+      await openProject(page, editor);
+      await editCase(page, "LOGIN-001");
+      await previewRange(page);
+      await page.locator("#run-range").click();
+      await expectOutcome(page, "Incomplete");
+      expect(editor.controller.page).toBeNull();
+    });
+
     test("the editor previews the setup and can be cancelled before anything runs", async ({
       page,
     }) => {
@@ -135,39 +164,24 @@ for (const target of TARGETS) {
       const caseUuid = store.createCase(workspace.id, "LOGIN-001", "Successful login");
       store.saveSnapshot(caseUuid, multiSectionCase(caseUuid), { expectedActiveRevisionId: null });
 
-      await page.goto(editor.url);
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-
-      const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      // Choose a step in the middle, so the range is genuinely partial.
-      await steps.filter({ hasText: "Check that the heading “Dashboard”" }).click();
-      await page.getByRole("button", { name: "Run to here" }).click();
+      await openRange(page, "LOGIN-001");
 
       // The preview names the setup in order and warns about the submission.
-      const setup = page.getByRole("list", { name: "Setup that will run first" });
-      await expect(setup.getByRole("listitem")).toHaveCount(4);
+      const setup = page.getByRole("list", { name: "Runs first" });
+      await expect.soft(setup.getByRole("listitem")).toHaveCount(4);
       await expect(setup.getByRole("listitem").first()).toContainText("Open /login.");
-      await expect(page.locator("#range-warning")).toContainText("repeats 1 submission");
-      await expect(page.locator("#range-note")).toContainText("cannot earn a full pass");
+      await expect(page.locator("#setup-warning")).toHaveText("This submits again: Select the button “Sign in”.");
+      await expect(page.locator("#range-note")).toContainText("A partial run cannot pass the case.");
 
       // Cancelling runs nothing.
-      await page.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(page.locator("#range-note")).toHaveCount(0);
+      await page.locator("#cancel-range").click();
+      await expect(page.locator("#range")).toHaveCount(0);
       expect(store.listRuns(caseUuid)).toHaveLength(0);
 
       // Running the range records a diagnostic result.
-      await steps.filter({ hasText: "Check that the heading “Dashboard”" }).click();
-      await page.getByRole("button", { name: "Run to here" }).click();
-      await page.getByRole("button", { name: "Run this range" }).click();
-      await expect(page.locator("#run-outcome")).toContainText("Incomplete", { timeout: 60_000 });
+      await previewRange(page);
+      await page.locator("#run-range").click();
+      await expectOutcome(page, "Incomplete");
       await expect(page.locator("#run-diagnostic")).toBeVisible();
       expect(store.listRuns(caseUuid)).toHaveLength(1);
       expect(store.listRuns(caseUuid)[0]?.outcome).toBe("incomplete");
@@ -297,21 +311,8 @@ for (const target of TARGETS) {
       const caseUuid = store.createCase(workspace.id, "PAUSE-001", "Stops at the sign-in");
       store.saveSnapshot(caseUuid, withBreakpoint(caseUuid), { expectedActiveRevisionId: null });
 
-      await page.goto(editor.url);
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open browser" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-      await page.getByRole("button", { name: "Library", exact: true }).click();
-      await page.getByRole("button", { name: "Open PAUSE-001" }).click();
-
-      const steps = page.getByRole("listbox", { name: "Case steps" }).getByRole("option");
-      await steps.filter({ hasText: "Check that the heading “Dashboard”" }).click();
-      await page.getByRole("button", { name: "Run to here" }).click();
-      await page.getByRole("button", { name: "Run this range" }).click();
+      await openRange(page, "PAUSE-001");
+      await page.locator("#run-range").click();
 
       // MVP-32: the replay stops in front of the marked operation and waits.
       await expect(page.locator("#run-paused-step")).toContainText("Sign in", { timeout: 60_000 });
