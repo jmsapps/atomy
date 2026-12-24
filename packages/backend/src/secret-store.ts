@@ -1,24 +1,22 @@
 import { randomBytes } from "node:crypto";
+import type { VaultState } from "@atomy/core";
 
-export type SecretPurpose = "reveal" | "edit";
+export interface VaultStatus {
+  readonly state: VaultState;
+  readonly reason: string | null;
+}
 
-/**
- * CRED-01: platform-protected storage, behind the narrowest interface Atomy can
- * work with. Revealing or editing a stored value authenticates separately; an
- * approved run reads nothing back and so never prompts.
- */
 export interface ProtectedStore {
   readonly name: string;
-  /** Whether the platform store can be reached right now. */
-  available(): boolean;
-  /** How to restore access when it cannot. Shown instead of the prompt. */
-  unavailableReason(): string;
-  write(handle: string, value: string): Promise<void>;
-  /** Reading back a value is a reveal or an edit, and authenticates first. */
-  read(handle: string, purpose: SecretPurpose): Promise<string>;
-  /** What a fill needs: the value, without a prompt, for an approved binding. */
+  readonly authenticates: boolean;
+  status(): Promise<VaultStatus>;
+  unlock(): Promise<VaultStatus>;
+  authenticate(purpose: string): Promise<void>;
+  has(handle: string): boolean;
   use(handle: string): Promise<string>;
+  write(handle: string, value: string): Promise<void>;
   erase(handle: string): Promise<void>;
+  close(): void;
 }
 
 export class SecretStoreUnavailable extends Error {
@@ -28,9 +26,16 @@ export class SecretStoreUnavailable extends Error {
   }
 }
 
+export class SecretMissing extends Error {
+  constructor() {
+    super("That saved value is no longer stored on this machine. Enter it again.");
+    this.name = "SecretMissing";
+  }
+}
+
 export class AuthenticationRefused extends Error {
-  constructor(purpose: SecretPurpose) {
-    super(`Authentication is required before you can ${purpose} a stored value.`);
+  constructor(reason = "You weren’t authenticated, so nothing was shown or changed.") {
+    super(reason);
     this.name = "AuthenticationRefused";
   }
 }
@@ -39,34 +44,30 @@ export function newSecretHandle(): string {
   return `vault_${randomBytes(16).toString("hex")}`;
 }
 
-/**
- * The state a machine with no configured protected storage is in. It holds
- * nothing, and says what to do about it rather than falling back to somewhere
- * a value would not be protected.
- */
 export class NoProtectedStore implements ProtectedStore {
   readonly name = "none";
+  readonly authenticates = false;
   readonly #reason: string;
 
-  constructor(reason?: string) {
-    this.#reason =
-      reason ??
-      "This machine has no protected storage configured for Atomy. Set up the platform keychain, then open Project settings to bind saved values again.";
+  constructor(
+    reason = "Atomy can’t protect saved values on this computer, so it won’t store any. You can still record and run cases that don’t use them.",
+  ) {
+    this.#reason = reason;
   }
 
-  available(): boolean {
+  async status(): Promise<VaultStatus> {
+    return { state: "unsupported", reason: this.#reason };
+  }
+
+  unlock(): Promise<VaultStatus> {
+    return this.status();
+  }
+
+  has(): boolean {
     return false;
   }
 
-  unavailableReason(): string {
-    return this.#reason;
-  }
-
-  async write(): Promise<void> {
-    throw new SecretStoreUnavailable(this.#reason);
-  }
-
-  async read(): Promise<string> {
+  async authenticate(): Promise<void> {
     throw new SecretStoreUnavailable(this.#reason);
   }
 
@@ -74,32 +75,34 @@ export class NoProtectedStore implements ProtectedStore {
     throw new SecretStoreUnavailable(this.#reason);
   }
 
-  async erase(): Promise<void> {
+  async write(): Promise<void> {
     throw new SecretStoreUnavailable(this.#reason);
   }
+
+  async erase(): Promise<void> {}
+
+  close(): void {}
 }
 
 export interface FakeProtectedStoreOptions {
-  /** Stands in for the platform's own prompt. Mapping logic only; see U-1. */
-  readonly authenticate?: (purpose: SecretPurpose) => boolean | Promise<boolean>;
+  readonly authenticate?: (purpose: string) => boolean | Promise<boolean>;
   readonly locked?: boolean;
+  readonly unlocks?: boolean;
 }
 
-/**
- * CRED-01: a stand-in that establishes the mapping rules — handles, separate
- * authentication, locking and erasure — without claiming any real protection.
- * Nothing in it is a substitute for verifying the platform store on a machine.
- */
 export class FakeProtectedStore implements ProtectedStore {
   readonly name = "fake";
+  readonly authenticates = true;
   readonly #values = new Map<string, string>();
-  readonly #authenticate: (purpose: SecretPurpose) => boolean | Promise<boolean>;
+  readonly #authenticate: (purpose: string) => boolean | Promise<boolean>;
+  readonly #unlocks: boolean;
   #locked: boolean;
   #prompts = 0;
 
   constructor(options: FakeProtectedStoreOptions = {}) {
     this.#authenticate = options.authenticate ?? (() => true);
     this.#locked = options.locked ?? false;
+    this.#unlocks = options.unlocks ?? true;
   }
 
   get prompts(): number {
@@ -110,45 +113,46 @@ export class FakeProtectedStore implements ProtectedStore {
     this.#locked = true;
   }
 
-  unlock(): void {
-    this.#locked = false;
+  async status(): Promise<VaultStatus> {
+    return this.#locked
+      ? { state: "locked", reason: "Your saved values are locked." }
+      : { state: "ready", reason: null };
   }
 
-  available(): boolean {
-    return !this.#locked;
+  async unlock(): Promise<VaultStatus> {
+    if (this.#unlocks) this.#locked = false;
+    return await this.status();
   }
 
-  unavailableReason(): string {
-    return "The protected store is locked. Unlock it on this machine, then try again.";
-  }
-
-  #require(): void {
-    if (this.#locked) throw new SecretStoreUnavailable(this.unavailableReason());
-  }
-
-  async write(handle: string, value: string): Promise<void> {
-    this.#require();
-    this.#values.set(handle, value);
-  }
-
-  async read(handle: string, purpose: SecretPurpose): Promise<string> {
-    this.#require();
+  async authenticate(purpose: string): Promise<void> {
+    this.#requireUnlocked();
     this.#prompts += 1;
-    if (!(await this.#authenticate(purpose))) throw new AuthenticationRefused(purpose);
-    const value = this.#values.get(handle);
-    if (value === undefined) throw new SecretStoreUnavailable("That saved value is no longer stored.");
-    return value;
+    if (!(await this.#authenticate(purpose))) throw new AuthenticationRefused();
+  }
+
+  has(handle: string): boolean {
+    return this.#values.has(handle);
   }
 
   async use(handle: string): Promise<string> {
-    this.#require();
+    this.#requireUnlocked();
     const value = this.#values.get(handle);
-    if (value === undefined) throw new SecretStoreUnavailable("That saved value is no longer stored.");
+    if (value === undefined) throw new SecretMissing();
     return value;
   }
 
+  async write(handle: string, value: string): Promise<void> {
+    this.#requireUnlocked();
+    this.#values.set(handle, value);
+  }
+
   async erase(handle: string): Promise<void> {
-    this.#require();
     this.#values.delete(handle);
+  }
+
+  close(): void {}
+
+  #requireUnlocked(): void {
+    if (this.#locked) throw new SecretStoreUnavailable("Your saved values are locked.");
   }
 }

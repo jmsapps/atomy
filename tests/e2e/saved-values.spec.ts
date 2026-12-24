@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
-import { FakeProtectedStore, bridgeFor, WorkspaceStore } from "@atomy/backend";
+import { freezePlan } from "@atomy/core";
+import { FakeProtectedStore, bridgeFor, runBatch, runCase, SavedValues, WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { seedPracticeLibrary } from "../../fixtures/m7/seed-practice-library.mjs";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { ALT_VITE_URL, VITE_URL } from "../support/practice.js";
+import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 /** Synthetic canaries. Nothing here is a real account. */
 const CANARY = {
@@ -12,6 +14,8 @@ const CANARY = {
   password: "canary-pa55word",
   pin: "canary-4821",
 } as const;
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
 
 let editor: RunningEditor;
 
@@ -25,6 +29,49 @@ async function openTarget(page: Page, path = "/login"): Promise<Page> {
   await page.getByRole("button", { name: "Open browser" }).click();
   await expect(page.getByText("Target open", { exact: true })).toBeVisible();
   return editor.controller.page!;
+}
+
+async function saveInPanel(name: string, value: string): Promise<void> {
+  await editor.panel.fill("Name in your vault", name);
+  await editor.panel.fill("Value", value);
+  await editor.panel.click("Save and fill");
+}
+
+function valueInputType(): Promise<string> {
+  return editor.controller.desk!.host!.evaluate("panel", `document.querySelector("input[name=value]").type`);
+}
+
+async function refusal(): Promise<string> {
+  const surfaces = await Promise.all(
+    (["panel", "toast"] as const).map((surface) => editor.panel.read(surface).catch(() => null)),
+  );
+  return surfaces.map((surface) => surface?.text ?? "").join(" ");
+}
+
+function recordedFills(): number {
+  return editor.recorder.steps().filter((entry) => entry.step.action === "fill").length;
+}
+
+async function saveAndFill(page: Page, target: Page, label: string, name: string, value: string): Promise<void> {
+  await askForSavedValue(target, label, "Create saved value");
+  await saveInPanel(name, value);
+  await expect.poll(() => target.getByLabel(label, { exact: true }).inputValue()).toBe(value);
+}
+
+async function manage(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "Saved values", exact: true }).click();
+  await page.getByRole("button", { name: `Manage ${name}` }).click();
+}
+
+async function storeValue(name: string, value: string, field: string, site: string = VITE_URL): Promise<string> {
+  const id = `cred_${String(editor.store.listCredentials(editor.workspaceId).length + 1).padStart(32, "0")}`;
+  const handle = `value-${id}`;
+  await editor.secrets.write(handle, value);
+  editor.store.project(editor.workspaceId).bindCredential(
+    { id, role: field === "Email" ? "username" : "password", site, field },
+    { localName: name, handle },
+  );
+  return id;
 }
 
 /** CRED-01: Ctrl+click the control, then choose from the element menu. */
@@ -52,22 +99,15 @@ test.describe("creating a saved value at the field (ST-6.2, CRED-01)", () => {
 
       await askForSavedValue(target, field.label, "Create saved value");
 
-      // CRED-01: the prompt is Atomy's, outside the target document.
-      const prompt = page.locator("#saved-value-prompt");
-      await expect(prompt).toBeVisible();
-      await expect(page.locator("#saved-value-site")).toContainText(VITE_URL);
-      await expect(page.locator("#saved-value-site")).toContainText(field.label);
-      await expect(page.getByLabel("Use as")).toHaveValue(field.role);
+      const { controls, text } = await editor.panel.read();
+      expect(text).toContain(`Save ${field.label} to your vault`);
+      expect(text).toContain(VITE_URL);
+      expect(controls.find((control) => control.name === "Use as")?.value).toBe(field.role);
+      expect(await valueInputType()).toBe(field.role === "password" ? "password" : "text");
       expect(
         await target.evaluate(() => document.querySelectorAll("input[type=password]").length),
       ).toBe(1);
-
-      await page.getByLabel("Local name").fill(field.name);
-      const entry = page.getByLabel("Value", { exact: true });
-      // A protected value is masked where it is typed.
-      await expect(entry).toHaveAttribute("type", field.role === "password" ? "password" : "text");
-      await entry.fill(field.value);
-      await page.getByRole("button", { name: "Save and fill" }).click();
+      await saveInPanel(field.name, field.value);
 
       await expect
         .poll(() => target.getByLabel(field.label, { exact: true }).inputValue())
@@ -76,10 +116,10 @@ test.describe("creating a saved value at the field (ST-6.2, CRED-01)", () => {
       expect(target.url()).toBe(before);
 
       // One fill reference, and the value is not in it.
-      const steps = editor.recorder.steps();
-      const fills = steps.filter((entry) => entry.step.action === "fill");
-      expect(fills).toHaveLength(1);
-      const recorded = JSON.stringify(steps);
+      await expect.poll(recordedFills).toBe(1);
+      await editor.panel.waitForText(`${field.label} saved to your vault and filled`, "toast");
+      expect(editor.controller.desk!.panelOpen).toBe(false);
+      const recorded = JSON.stringify(editor.recorder.steps());
       expect(recorded).not.toContain(field.value);
       expect(recorded).toContain("{credential: cred_");
 
@@ -96,12 +136,10 @@ test.describe("creating a saved value at the field (ST-6.2, CRED-01)", () => {
     await askForSavedValue(target, "Recovery PIN", "Create saved value");
 
     // The label proposes the role; the analyst confirms it in the prompt.
-    await expect(page.getByLabel("Use as")).toHaveValue("pin");
-    await expect(page.getByLabel("Value", { exact: true })).toHaveAttribute("type", "password");
+    expect(await editor.panel.value("Use as")).toBe("pin");
+    expect(await valueInputType()).toBe("password");
 
-    await page.getByLabel("Local name").fill("Recovery PIN");
-    await page.getByLabel("Value", { exact: true }).fill(CANARY.pin);
-    await page.getByRole("button", { name: "Save and fill" }).click();
+    await saveInPanel("Recovery PIN", CANARY.pin);
 
     await expect
       .poll(() => target.getByLabel("Recovery PIN", { exact: true }).inputValue())
@@ -123,16 +161,115 @@ test.describe("creating a saved value at the field (ST-6.2, CRED-01)", () => {
     const before = editor.recorder.steps().length;
 
     await askForSavedValue(target, "Email", "Create saved value");
-    await expect(page.locator("#saved-value-prompt")).toBeVisible();
-
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-
-    await expect(page.locator("#saved-value-prompt")).toHaveCount(0);
+    await editor.panel.waitForTitle("Save Email to your vault");
+    await editor.panel.click("Cancel");
+    expect(editor.controller.desk!.panelOpen).toBe(false);
     expect(await target.getByLabel("Email", { exact: true }).inputValue()).toBe("");
     expect(editor.recorder.steps()).toHaveLength(before);
     expect(editor.store.project(editor.workspaceId).listCredentials()).toEqual([]);
 
     await editor.recorder.cancel(target);
+  });
+});
+
+test.describe("saving sign-in values as they are typed (CRED-01)", () => {
+  async function typeSignIn(target: Page): Promise<void> {
+    for (const [label, value] of [["Email", PRACTICE_ACCOUNT.email], ["Password", PRACTICE_ACCOUNT.password]] as const) {
+      await target.getByLabel(label, { exact: true }).click();
+      await target.keyboard.type(value);
+    }
+    await target.getByRole("button", { name: "Sign in" }).click();
+    await target.getByRole("heading", { name: "Dashboard" }).waitFor();
+  }
+
+  const fills = () =>
+    editor.recorder.steps().filter((entry) => entry.step.action === "fill").map((entry) => entry.step.value);
+
+  test("offers the vault after a typed sign-in and links both values", async () => {
+    editor = await startEditor();
+    const { panel } = editor;
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await panel.press("Record");
+    await typeSignIn(editor.controller.page!);
+
+    await panel.waitForText("Save Email and Password to your vault?", "toast");
+    await panel.click("Save to vault", "toast");
+    await panel.waitForTitle("Save Email to your vault");
+    expect(await panel.value("Value")).toBe(PRACTICE_ACCOUNT.email);
+    await panel.click("Save to vault");
+
+    await panel.waitForTitle("Save Password to your vault");
+    expect(await panel.value("Value")).toBe("");
+    await panel.fill("Value", PRACTICE_ACCOUNT.password);
+    await panel.click("Save to vault");
+    await panel.waitForText("Password saved to your vault", "toast");
+
+    const names = editor.store.project(editor.workspaceId).listCredentials().map((entry) => entry.localName);
+    expect([...names].sort()).toEqual(["Email", "Password"]);
+    expect(fills()).toEqual([expect.stringMatching(/^\{credential: cred_/), expect.stringMatching(/^\{credential: cred_/)]);
+    expect(JSON.stringify(editor.recorder.steps())).not.toContain(PRACTICE_ACCOUNT.email);
+
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 1");
+    await panel.waitForText("From your vault · Password");
+  });
+
+  test("Save Step asks nothing about values, and still shows a password nobody saved", async () => {
+    editor = await startEditor();
+    const { panel } = editor;
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await panel.press("Record");
+    await typeSignIn(editor.controller.page!);
+    await panel.click("Not now", "toast");
+
+    await panel.press("Save Step");
+    await panel.waitForTitle("Save Step 1");
+    await panel.waitForText(`Test data · ${PRACTICE_ACCOUNT.email}`);
+    await panel.fill("Instruction", "Sign in as an administrator.");
+    await panel.click("Save to vault");
+    await panel.fill("Value", PRACTICE_ACCOUNT.password);
+    await panel.click("Save to vault");
+
+    await panel.waitForTitle("Save Step 1");
+    await panel.waitForText("From your vault · Password");
+    expect(await panel.value("Instruction")).toBe("Sign in as an administrator.");
+    await panel.click("Save Step");
+    expect(editor.recorder.boundaries).toHaveLength(1);
+  });
+
+  test("replaces what was typed when the same field is then filled from the vault", async () => {
+    editor = await startEditor();
+    const { panel } = editor;
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await panel.press("Record");
+    const target = editor.controller.page!;
+    await target.getByLabel("Email", { exact: true }).click();
+    await target.keyboard.type(PRACTICE_ACCOUNT.email);
+
+    await askForSavedValue(target, "Email", "Create saved value");
+    expect(await panel.value("Value")).toBe(PRACTICE_ACCOUNT.email);
+    await panel.click("Save and fill");
+    await panel.waitForText("Email saved to your vault and filled", "toast");
+    expect(editor.recorder.steps().map((entry) => entry.step.action)).toEqual(["goto", "fill"]);
+    expect(fills()[0]).toContain("{credential: cred_");
+  });
+
+  test("unlocks from the panel and keeps what was entered", async () => {
+    const secrets = new FakeProtectedStore();
+    editor = await startEditor({ secrets });
+    const { panel } = editor;
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await panel.press("Record");
+    secrets.lock();
+    await askForSavedValue(editor.controller.page!, "Email", "Create saved value");
+    await panel.waitForText("Your keychain is locked");
+    await panel.fill("Value", CANARY.email);
+    expect((await panel.read()).buttons.find((button) => button.name === "Save and fill")?.disabled).toBe(true);
+
+    await panel.click("Unlock");
+    expect(await panel.value("Value")).toBe(CANARY.email);
+    await panel.click("Save and fill");
+    await panel.waitForText("Email saved to your vault and filled", "toast");
   });
 });
 
@@ -149,9 +286,7 @@ test.describe("using a saved value again (ST-6.2, CRED-01)", () => {
       await editor.recorder.start(target);
 
       await askForSavedValue(target, "Email", "Create saved value");
-      await page.getByLabel("Local name").fill("Admin email");
-      await page.getByLabel("Value", { exact: true }).fill(CANARY.email);
-      await page.getByRole("button", { name: "Save and fill" }).click();
+      await saveInPanel("Admin email", CANARY.email);
       await expect.poll(() => target.getByLabel("Email", { exact: true }).inputValue()).toBe(CANARY.email);
       await editor.recorder.cancel(target);
       await editor.stop();
@@ -165,7 +300,7 @@ test.describe("using a saved value again (ST-6.2, CRED-01)", () => {
       await editor.recorder.start(target);
 
       await askForSavedValue(target, "Email", "Use saved value");
-      await page.getByRole("button", { name: "Fill with Admin email" }).click();
+      await editor.panel.click("Use Admin email");
 
       await expect.poll(() => target.getByLabel("Email", { exact: true }).inputValue()).toBe(CANARY.email);
       expect(secrets.prompts).toBe(prompts);
@@ -183,19 +318,16 @@ test.describe("using a saved value again (ST-6.2, CRED-01)", () => {
     await editor.recorder.start(target);
 
     await askForSavedValue(target, "Email", "Create saved value");
-    await page.getByLabel("Local name").fill("Admin email");
-    await page.getByLabel("Value", { exact: true }).fill(CANARY.email);
-    await page.getByRole("button", { name: "Save and fill" }).click();
+    await saveInPanel("Admin email", CANARY.email);
     await expect.poll(() => target.getByLabel("Email", { exact: true }).inputValue()).toBe(CANARY.email);
 
     // Ask again, then move the page to the other origin before answering.
     await askForSavedValue(target, "Email", "Use saved value");
     await target.goto(`${ALT_VITE_URL}/login`, { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "Fill with Admin email" }).click();
+    await editor.panel.click("Use Admin email");
 
     // NAV-01 refuses first: the page is no longer on an approved origin at all.
-    await expect(page.getByRole("alert").first()).toContainText(ALT_VITE_URL);
-    await expect(page.getByRole("alert").first()).toContainText("outside the approved origins");
+    await editor.panel.waitForText(`Refusing to fill on ${ALT_VITE_URL}: it is outside the approved origins`);
     expect(await target.getByLabel("Email", { exact: true }).inputValue()).toBe("");
     expect(JSON.stringify(editor.recorder.steps())).not.toContain(CANARY.email);
 
@@ -206,75 +338,276 @@ test.describe("using a saved value again (ST-6.2, CRED-01)", () => {
     editor = await startEditor();
     const target = await openTarget(page);
     await editor.recorder.start(target);
+    await askForSavedValue(target, "Email", "Use saved value");
 
-    await askForSavedValue(target, "Email", "Create saved value");
-    await page.getByLabel("Local name").fill("Admin email");
-    await page.getByLabel("Value", { exact: true }).fill(CANARY.email);
-    await page.getByRole("button", { name: "Save and fill" }).click();
-    await expect.poll(() => target.getByLabel("Email", { exact: true }).inputValue()).toBe(CANARY.email);
-    await target.getByLabel("Email", { exact: true }).fill("");
-
-    // CRED-01: the saved destination is confirmed against the live page, even when
-    // the page itself is approved for this recording.
     const refused = editor.recorder.fillCredential(
       target,
-      {
-        referenceId: editor.store.project(editor.workspaceId).listCredentials()[0]!.referenceId,
-        selector: "#email",
-        site: ALT_VITE_URL,
-        role: "username",
-      },
+      { referenceId: "cred_1", site: ALT_VITE_URL, role: "username" },
       CANARY.email,
     );
 
     await expect(refused).rejects.toThrow(ALT_VITE_URL);
     expect(await target.getByLabel("Email", { exact: true }).inputValue()).toBe("");
-
     await editor.recorder.cancel(target);
   });
 
-  test("revoking during use stops the next fill", async ({ page }) => {
+  for (const change of [
+    { name: "the page reloads", apply: async (target: Page) => void (await target.reload({ waitUntil: "domcontentloaded" })) },
+    {
+      name: "a second matching field appears",
+      apply: async (target: Page) =>
+        await target.evaluate(() => {
+          const field = document.querySelector("#email")!;
+          field.after(field.cloneNode());
+        }),
+    },
+    {
+      name: "the field moves into a frame",
+      apply: async (target: Page) =>
+        await target.evaluate(() => {
+          const frame = document.createElement("iframe");
+          document.body.append(frame);
+          frame.contentDocument!.body.append(document.querySelector("#email")!);
+        }),
+    },
+  ]) {
+    test(`fills nothing when ${change.name} before the value is confirmed (ST-24.2)`, async ({ page }) => {
+      editor = await startEditor();
+      await storeValue("Admin email", CANARY.email, "Email");
+      const target = await openTarget(page);
+      await editor.recorder.start(target);
+      await askForSavedValue(target, "Email", "Use saved value");
+
+      await change.apply(target);
+      await editor.panel.click("Use Admin email");
+
+      await expect.poll(refusal).toContain("The page changed after you chose Email");
+      for (const frame of target.frames()) {
+        for (const field of await frame.locator("#email").all()) expect(await field.inputValue()).toBe("");
+      }
+      expect(recordedFills()).toBe(0);
+      await editor.recorder.cancel(target);
+    });
+  }
+});
+
+test.describe("managing saved values (ST-24.2, CRED-01)", () => {
+  test("authenticates before showing or changing a value, and says so when refused", async ({ page }) => {
+    let accepted = false;
+    const secrets = new FakeProtectedStore({ authenticate: () => accepted });
+    editor = await startEditor({ secrets });
+    const id = await storeValue("Admin password", CANARY.password, "Password");
+    await page.goto(editor.url);
+
+    await manage(page, "Admin password");
+    await expect(page.getByRole("heading", { name: "Saved values are locked" })).toBeVisible();
+    await expect(page.getByText("Authenticate to manage Admin password for Practice.")).toBeVisible();
+    await page.getByRole("button", { name: "Authenticate", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText("You weren’t authenticated, so nothing was shown or changed.");
+    await expect(page.getByRole("button", { name: "Show" })).toHaveCount(0);
+
+    accepted = true;
+    await page.getByRole("button", { name: "Try again" }).click();
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain(CANARY.password);
+    await page.getByRole("button", { name: "Show" }).click();
+    await expect(page.getByLabel("Value of Admin password")).toHaveText(CANARY.password);
+    await page.getByRole("button", { name: "Hide" }).click();
+    await expect(page.getByLabel("Value of Admin password")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Change" }).click();
+    await expect(page.getByLabel("New value")).toHaveAttribute("type", "password");
+    await page.getByLabel("New value").fill("canary-changed");
+    await page.getByRole("button", { name: "Save new value" }).click();
+    await expect(page.getByText("The next run uses the new value.")).toBeVisible();
+    const { handle } = editor.store.project(editor.workspaceId).credentialFor(id)!;
+    expect(await secrets.use(handle)).toBe("canary-changed");
+    expect(secrets.prompts).toBe(2);
+
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Manage Admin password" }).click();
+    await expect(page.getByRole("heading", { name: "Saved values are locked" })).toBeVisible();
+  });
+
+  test("renames without authentication, keeps the mapping, and keeps projects apart", async ({ page }) => {
+    editor = await startEditor();
+    const id = await storeValue("Admin email", CANARY.email, "Email");
+    const other = editor.store.createWorkspace("Second").id;
+    editor.store.project(other).bindCredential(
+      { id, role: "username", site: VITE_URL, field: "Email" },
+      { localName: "Admin email", handle: "value-other" },
+    );
+    await editor.secrets.write("value-other", "other-project");
+    await page.goto(editor.url);
+
+    await manage(page, "Admin email");
+    await page.getByRole("button", { name: "Rename or remove it without seeing the value" }).click();
+    await page.getByLabel("Local name").fill("Portal administrator");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Portal administrator" })).toBeVisible();
+    expect(editor.secrets.prompts).toBe(0);
+    expect(editor.store.project(editor.workspaceId).credentialFor(id)?.localName).toBe("Portal administrator");
+    expect(editor.store.project(other).credentialFor(id)?.localName).toBe("Admin email");
+
+    await page.getByRole("button", { name: "Remove value…" }).click();
+    await page.getByRole("button", { name: "Remove value", exact: true }).click();
+    await expect(page.getByText("Portal administrator was removed.")).toBeVisible();
+    await expect(page.getByText("No saved values yet")).toBeVisible();
+    expect(await editor.secrets.use("value-other")).toBe("other-project");
+  });
+
+  test("closes the browser a removed value was filled into", async ({ page }) => {
     editor = await startEditor();
     const target = await openTarget(page);
     await editor.recorder.start(target);
+    await saveAndFill(page, target, "Email", "Admin email", CANARY.email);
 
-    await askForSavedValue(target, "Email", "Create saved value");
-    await page.getByLabel("Local name").fill("Admin email");
-    await page.getByLabel("Value", { exact: true }).fill(CANARY.email);
-    await page.getByRole("button", { name: "Save and fill" }).click();
-    await expect.poll(() => target.getByLabel("Email", { exact: true }).inputValue()).toBe(CANARY.email);
+    await manage(page, "Admin email");
+    await page.getByRole("button", { name: "Rename or remove it without seeing the value" }).click();
+    await page.getByRole("button", { name: "Remove value…" }).click();
+    await page.getByRole("button", { name: "Remove value", exact: true }).click();
 
-    await page.getByRole("button", { name: "Revoke Admin email" }).click();
-    await expect.poll(() => editor.store.project(editor.workspaceId).listCredentials().length).toBe(0);
-
-    await target.getByLabel("Email", { exact: true }).fill("");
-    await askForSavedValue(target, "Email", "Use saved value");
-    await expect(page.locator("#no-compatible-values")).toBeVisible();
-    expect(await target.getByLabel("Email", { exact: true }).inputValue()).toBe("");
-
-    await editor.recorder.cancel(target);
+    await expect(page.getByText("Admin email was removed.")).toBeVisible();
+    await expect.poll(() => target.isClosed()).toBe(true);
+    await expect.poll(() => editor.controller.page).toBeNull();
+    expect(editor.store.listCredentials(editor.workspaceId)).toEqual([]);
   });
 
-  test("reveals a value only after authenticating, and never by broadcast", async ({ page }) => {
+  test("offers a way back when the keychain is locked, and binds nothing meanwhile", async ({ page }) => {
     const secrets = new FakeProtectedStore();
     editor = await startEditor({ secrets });
-    const target = await openTarget(page);
-    await editor.recorder.start(target);
+    await storeValue("Admin email", CANARY.email, "Email");
+    secrets.lock();
+    await page.goto(editor.url);
+    await manage(page, "Admin email");
+    await expect(page.getByText("Your keychain is locked")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Authenticate", exact: true })).toBeDisabled();
 
-    await askForSavedValue(target, "Email", "Create saved value");
-    await page.getByLabel("Local name").fill("Admin email");
-    await page.getByLabel("Value", { exact: true }).fill(CANARY.email);
-    await page.getByRole("button", { name: "Save and fill" }).click();
-    await expect.poll(() => target.getByLabel("Email", { exact: true }).inputValue()).toBe(CANARY.email);
+    await page.getByRole("button", { name: "Unlock" }).click();
+    await expect(page.getByText("Your keychain is locked")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Authenticate", exact: true })).toBeEnabled();
+  });
+});
 
-    // Saving and filling read the entry without a prompt.
-    expect(secrets.prompts).toBe(0);
+test.describe("runs that use saved values (ST-24.2, CRED-01)", () => {
+  const EMAIL = "cred_00000000000000000000000000000001";
+  const PASSWORD = "cred_00000000000000000000000000000002";
+  let root: string;
+  let store: WorkspaceStore;
 
-    await page.getByRole("button", { name: "Reveal Admin email" }).click();
-    await expect(page.getByLabel("Revealed Admin email")).toHaveText(CANARY.email);
-    expect(secrets.prompts).toBe(1);
+  test.beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), "atomy-value-runs-"));
+    await seedPracticeLibrary(join(root, "library.sqlite"), VITE_URL);
+    store = new WorkspaceStore(join(root, "library.sqlite"));
+    editor = await startEditor({ store });
+  });
 
-    await editor.recorder.cancel(target);
+  test.afterEach(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function bindLogin(site: string = VITE_URL): Promise<void> {
+    for (const [id, role, field, value] of [
+      [EMAIL, "username", "Email", PRACTICE_ACCOUNT.email],
+      [PASSWORD, "password", "Password", PRACTICE_ACCOUNT.password],
+    ] as const) {
+      await editor.secrets.write(id, value);
+      store.project(editor.workspaceId).bindCredential({ id, role, site, field }, { localName: `Admin ${role}`, handle: id });
+    }
+  }
+
+  async function runSignIn(page: Page): Promise<void> {
+    await page.goto(editor.url);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByRole("button", { name: "Open ACC-001" }).click();
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+  }
+
+  const lastRun = () => {
+    const row = store.listCases(editor.workspaceId).find((entry) => entry.tcid === "ACC-001")!;
+    return store.listRuns(row.uuid)[0];
+  };
+
+  test("asks again before filling at a site the value was not approved for", async ({ page }) => {
+    await bindLogin(ALT_VITE_URL);
+    await runSignIn(page);
+    await expect(page.getByRole("heading", { name: "Saved values this run needs" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue run" })).toBeDisabled();
+    expect(lastRun()).toBeUndefined();
+  });
+
+  test("runs without a prompt, and refuses to start while the vault is locked", async ({ page }) => {
+    await bindLogin();
+    await runSignIn(page);
+    await expect.poll(() => lastRun()?.outcome, { timeout: 20_000 }).toBe("passed");
+    expect(editor.secrets.prompts).toBe(0);
+
+    const { runId } = lastRun()!;
+    editor.secrets.lock();
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.getByRole("alert").first()).toContainText("Saved values are locked. Unlock them");
+    await expect(page.getByRole("button", { name: "Unlock" })).toBeInViewport();
+    await expect(page.getByRole("heading", { name: "Saved values this run needs" })).toHaveCount(0);
+    expect(lastRun()!.runId).toBe(runId);
+  });
+
+  test("blocks only the rows that needed a value removed during a batch", async () => {
+    await bindLogin();
+    const saved = new SavedValues(editor.secrets);
+    const project = store.project(editor.workspaceId);
+    const definitions = store
+      .listCases(editor.workspaceId)
+      .map((row) => store.readActive(row.uuid)!)
+      .filter((definition) => definition.id.startsWith("ACC"));
+    const open = { id: "open", kind: "action" as const, enabled: true, action: "goto" as const, value: `${VITE_URL}/login` };
+    const independent = {
+      ...definitions[0]!,
+      sections: [{
+        id: "main",
+        name: "Main",
+        steps: [open, {
+          id: "form", kind: "assert" as const, enabled: true, property: "visibility" as const,
+          operator: "visible" as const, target: { role: "button", name: "Sign in" },
+        }],
+      }],
+    };
+    const plans = [definitions[0]!, definitions[1]!, independent].map((definition) =>
+      freezePlan(definition, { baseUrl: VITE_URL, resolveBlock: store.blockResolver() }),
+    );
+    const held = await Promise.all(plans.map(async (plan) => {
+      const { values } = await saved.resolve(project, plan.requiredCredentials, plan.baseUrl);
+      return { values, use: saved.use(project, plan.baseUrl, values) };
+    }));
+
+    const result = await runBatch({
+      store,
+      workspaceId: editor.workspaceId,
+      frozen: "{}",
+      members: plans.map((plan) => ({ plan, groupName: "Accounts" })),
+      run: (plan, artifactsRoot, onStep) => {
+        const { values, use } = held[plans.indexOf(plan)]!;
+        return runCase(plan, {
+          credentialValues: values,
+          valueRemoved: use.removed,
+          artifactsRoot,
+          onProgress: (step, index, total) => {
+            onStep(step, index, total);
+            if (step.instruction.includes("Email") && step.status === "passed") {
+              const email = saved.entries(project).find((entry) => entry.referenceId === EMAIL)!;
+              void saved.remove(project, email.valueId);
+            }
+          },
+        });
+      },
+    });
+
+    expect(result.records.map((record) => record.outcome)).toEqual(["blocked", "blocked", "passed"]);
+    for (const record of result.records.slice(0, 2)) {
+      expect(record.reason).toContain("Admin username was removed from saved values");
+      expect(JSON.stringify(record)).not.toContain(PRACTICE_ACCOUNT.password);
+      expect(JSON.stringify(record)).not.toContain(PRACTICE_ACCOUNT.email);
+    }
+    expect(held[0]!.values.has(EMAIL)).toBe(false);
   });
 });
 
@@ -285,9 +618,7 @@ test.describe("no bound value escapes (ST-6.2, CRED-02)", () => {
     await editor.recorder.start(target);
 
     await askForSavedValue(target, "Password", "Create saved value");
-    await page.getByLabel("Local name").fill("Admin password");
-    await page.getByLabel("Value", { exact: true }).fill(CANARY.password);
-    await page.getByRole("button", { name: "Save and fill" }).click();
+    await saveInPanel("Admin password", CANARY.password);
     await expect
       .poll(() => target.getByLabel("Password", { exact: true }).inputValue())
       .toBe(CANARY.password);

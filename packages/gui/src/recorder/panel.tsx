@@ -6,7 +6,7 @@ import { FormProvider, useAct } from "./form";
 import { Icon } from "./Icon";
 import "./recorder.css";
 import { Check } from "./screens/Check";
-import { Data } from "./screens/Data";
+import { Credential, enteredValue } from "./screens/Credential";
 import { Framing } from "./screens/Framing";
 import { Insert } from "./screens/Insert";
 import { Review } from "./screens/Review";
@@ -27,8 +27,6 @@ function Body({ view }: { view: PanelView }): ReactNode {
       return <Framing screen={screen} />;
     case "insert":
       return <Insert screen={screen} />;
-    case "data":
-      return <Data screen={screen} />;
     case "step":
       return <Step screen={screen} />;
     case "review":
@@ -48,12 +46,7 @@ function Body({ view }: { view: PanelView }): ReactNode {
     case "preparing":
       return <p role="status">Capture is off while Atomy runs this block.</p>;
     case "credential":
-      return (
-        <p>
-          {screen.mode === "use" ? "Choose" : "Enter"} the value for {screen.field} in the Atomy window. Recording
-          continues here once the field is filled.
-        </p>
-      );
+      return <Credential screen={screen} />;
     case "unfinished":
       return (
         <>
@@ -70,9 +63,11 @@ function Body({ view }: { view: PanelView }): ReactNode {
   }
 }
 
+const SAVE_LABELS = { fill: "Save and fill", link: "Save to vault", restore: "Save and insert" } as const;
+
 interface FooterButton {
   readonly label: string;
-  readonly run: () => void;
+  readonly run: (form: HTMLFormElement) => void;
   readonly disabled?: boolean;
   readonly danger?: boolean;
 }
@@ -117,9 +112,17 @@ function footerFor(view: PanelView, act: (action: string) => void): FooterAction
     case "preparing":
       return { secondary: [{ label: "Cancel", run: () => act("cancel-setup") }], primary: null };
     case "credential":
-      return { secondary: [cancel], primary: null };
-    case "data":
-      return { secondary: [cancel], primary: confirm("Save as test data") };
+      return {
+        secondary: [cancel],
+        primary:
+          screen.mode === "use"
+            ? null
+            : {
+                label: screen.busy ? "Saving…" : SAVE_LABELS[screen.purpose],
+                disabled: screen.busy || screen.vault.state !== "ready",
+                run: (form) => send({ type: "save-value", token: view.token, ...enteredValue(form) }),
+              },
+      };
     case "step":
       return {
         secondary: [cancel],
@@ -149,8 +152,8 @@ function footerFor(view: PanelView, act: (action: string) => void): FooterAction
   }
 }
 
-function focusTitle(): void {
-  document.getElementById("title")?.focus();
+function focusScreen(): void {
+  (document.querySelector<HTMLElement>("[data-first-field]") ?? document.getElementById("title"))?.focus();
 }
 
 function Panel({ view }: { view: PanelView }) {
@@ -158,12 +161,12 @@ function Panel({ view }: { view: PanelView }) {
   const { secondary, primary } = footerFor(view, act);
   useEffect(() => {
     document.querySelector("article")?.scrollTo(0, 0);
-    focusTitle();
+    focusScreen();
   }, [view.token]);
 
-  const onSubmit = (event: FormEvent): void => {
+  const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (primary !== null && primary.disabled !== true) primary.run();
+    if (primary !== null && primary.disabled !== true) primary.run(event.currentTarget);
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return;
@@ -206,7 +209,7 @@ function Panel({ view }: { view: PanelView }) {
             type="button"
             key={button.label}
             className={button.danger === true ? "ghost danger" : "ghost"}
-            onClick={button.run}
+            onClick={(event) => button.run(event.currentTarget.form!)}
           >
             {button.label}
           </button>
@@ -233,4 +236,4 @@ function PanelSurface() {
 }
 
 createRoot(document.getElementById("root")!).render(<PanelSurface />);
-connect(focusTitle);
+connect(focusScreen);

@@ -302,6 +302,6 @@ export class RecorderHost {
     this.#surfaces.clear();
     for (const wake of this.#waiting) wake();
     this.#waiting.clear();
-    await rm(this.#installed, { recursive: true, force: true });
+    await rm(this.#installed, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
   }
 }

@@ -14,6 +14,7 @@ import {
   type EventSource,
   isSensitive,
   CredentialRefused,
+  roleForField,
   type CredentialRole,
   type BlockBinding,
   type RecorderEvent,
@@ -95,7 +96,7 @@ export interface FillMapping {
  */
 /**
  * CRED-01: what the page proposed — where the analyst asked for a saved value.
- * It carries no value and authorizes nothing; the prompt lives in the manager.
+ * It carries no value and authorizes nothing; the prompt lives in the side panel.
  */
 export interface PendingCredential {
   readonly mode: "use" | "create";
@@ -104,6 +105,7 @@ export interface PendingCredential {
   readonly field: string;
   readonly role: CredentialRole;
   readonly inputType: string;
+  readonly documentId: string;
 }
 
 /**
@@ -148,16 +150,13 @@ export interface RecordedInsertion {
   readonly selfStarting: boolean;
 }
 
-export interface PendingValue {
+export interface TypedValue {
   readonly key: number;
   readonly field: string;
+  readonly site: string;
+  readonly role: CredentialRole;
   readonly value: string;
 }
-
-export type ValueDecision =
-  | { readonly kind: "save"; readonly value: string }
-  | { readonly kind: "bind"; readonly referenceId: string }
-  | { readonly kind: "discard" };
 
 export interface StepDetails {
   readonly text: string;
@@ -172,6 +171,7 @@ export interface RecordedOperation {
   readonly key: number;
   readonly step: NewStep;
   readonly within: readonly StepTarget[];
+  readonly typed: boolean;
   readonly wording?: string;
 }
 
@@ -183,32 +183,30 @@ interface EditState {
 /** NAV-01: how long after a navigation its redirects are still the same action. */
 const REDIRECT_WINDOW_MS = 1000;
 
-interface ValueGroup {
-  readonly sequence: number;
-  readonly sequences: number[];
-  readonly field: string;
-  readonly value: string;
+function proposedRole(target: SerializedTarget | undefined): CredentialRole {
+  if (target?.inputType === "password") return "password";
+  return roleForField(target?.label ?? target?.name ?? "");
 }
 
-/** REC-02: the ordinary values a step proposes, one entry per control. */
-function groupValues(events: readonly RecorderEvent[]): Map<string, ValueGroup> {
-  const groups = new Map<string, ValueGroup>();
-  for (const event of events) {
-    if (event.value === undefined || event.value === "") continue;
-    if (event.sensitive === true || event.credential !== undefined || event.confirmed === true) continue;
-    if (event.type !== "input-commit") continue;
+function isTyped(event: RecorderEvent): boolean {
+  return event.type === "input-commit" && event.credential === undefined;
+}
 
-    const field = event.target?.label ?? event.target?.name ?? "this control";
-    const key = `${field}|${event.target?.tag ?? ""}|${event.target?.inputType ?? ""}`;
-    const existing = groups.get(key);
-    groups.set(key, {
-      sequence: event.sequence,
-      sequences: [...(existing?.sequences ?? []), event.sequence],
-      field,
-      value: event.value,
-    });
+function sameControl(left: RecorderEvent, right: RecorderEvent): boolean {
+  return (
+    left.target?.tag === right.target?.tag &&
+    left.target?.label === right.target?.label &&
+    left.target?.inputType === right.target?.inputType
+  );
+}
+
+function pageOf(address: string): string {
+  try {
+    const { origin, pathname } = new URL(address);
+    return `${origin}${pathname}`;
+  } catch {
+    return address;
   }
-  return groups;
 }
 
 function pendingCredentialFrom(event: RecorderEvent, mode: "use" | "create"): PendingCredential | null {
@@ -223,17 +221,9 @@ function pendingCredentialFrom(event: RecorderEvent, mode: "use" | "create"): Pe
 
   const inputType = event.target?.inputType ?? "text";
   const label = event.target?.label ?? event.target?.name ?? "";
-  // CRED-01: the role is a proposal the analyst confirms in the prompt.
-  const role: CredentialRole =
-    inputType === "password"
-      ? "password"
-      : /pin|otp|code/i.test(label)
-        ? "pin"
-        : /user|email|login/i.test(label)
-          ? "username"
-          : "other";
+  const role = proposedRole(event.target);
 
-  return { mode, selector, site, field: label, role, inputType };
+  return { mode, selector, site, field: label, role, inputType, documentId: event.documentId };
 }
 
 export class RecorderSession {
@@ -245,7 +235,6 @@ export class RecorderSession {
   #pendingCredential: PendingCredential | null = null;
   #causeAvailable = false;
   #navigatedAt: number | null = null;
-  #chainKind: "caused" | "deliberate" = "caused";
   #events: RecorderEvent[] = [];
   #admission: AdmissionState;
   #approvedOrigins: readonly string[] = [];
@@ -523,17 +512,20 @@ export class RecorderSession {
   /**
    * REC-01: a recording that follows a finished one starts clean. Finishing tore the
    * instrumentation down, so it is installed again here, the finished recording's
-   * events are dropped, and only the first recording opens the case by navigating to
-   * the start path.
+   * events are dropped. A recording that becomes its own case opens the page it
+   * began on; one that joins an open draft opens it only the first time. A block holds
+   * only what the analyst did, so it opens nothing.
    */
-  async start(page: Page, options: { seedStart?: boolean } = {}): Promise<void> {
+  async start(page: Page, options: { seedStart?: boolean; standalone?: boolean } = {}): Promise<void> {
     // Recording resumes from inspection or a pause; it begins afresh only after a
     // recording was finished.
     if (this.#mode === "stopped" || this.#mode === "idle") {
       this.#events = [];
       this.#acknowledged = 0;
       this.#forgetEdits();
-      if (this.#recorded) this.#startPath = undefined;
+      if (this.#kind === "block") this.#startPath = undefined;
+      else if (options.standalone === true && this.approves(page.url())) this.#startPath = page.url();
+      else if (this.#recorded) this.#startPath = undefined;
       this.#recorded = true;
       // REC-04: a new recording belongs to no edit until one is prepared for it.
       this.#edit = null;
@@ -549,7 +541,6 @@ export class RecorderSession {
     this.#insertion = null;
     this.#causeAvailable = false;
     this.#navigatedAt = null;
-    this.#chainKind = "caused";
     await this.#applyMode(page);
     this.#publish();
   }
@@ -775,8 +766,7 @@ export class RecorderSession {
     if (!this.#reviewing) return null;
     const text = details.text.trim();
     if (text === "") throw new Error("A step needs a readable instruction.");
-    if (this.pendingValues.length > 0) throw new Error("Decide how to use each typed value first.");
-    this.#confirmSelections();
+    this.#confirmValues();
     this.#reword(details);
 
     const boundary: RecordedBoundary = {
@@ -794,9 +784,9 @@ export class RecorderSession {
     return boundary;
   }
 
-  #confirmSelections(): void {
+  #confirmValues(): void {
     this.#events = this.#events.map((event) =>
-      event.type === "change" && event.value !== undefined ? { ...event, confirmed: true } : event,
+      (event.type === "change" || event.type === "input-commit") && event.value !== undefined ? { ...event, confirmed: true } : event,
     );
   }
 
@@ -825,31 +815,56 @@ export class RecorderSession {
     }
   }
 
-  get pendingValues(): readonly PendingValue[] {
-    const pending = this.#events.filter((event) => event.sequence > this.#confirmedThrough);
-    return [...groupValues(pending).values()].map(({ sequence, field, value }) => ({
-      key: sequence,
-      field,
-      value,
-    }));
+  unsavedSignIn(): readonly TypedValue[] {
+    const typed = this.steps().flatMap((entry) => {
+      const event = this.#typedEvent(operationKey(entry));
+      return event === undefined ? [] : [event];
+    });
+    const signInPages = new Set(typed.filter((event) => event.sensitive === true).map((event) => pageOf(event.frameUrl)));
+    const latest = new Map<string, TypedValue>();
+    for (const event of typed) {
+      if (!signInPages.has(pageOf(event.frameUrl))) continue;
+      if (event.sensitive !== true && proposedRole(event.target) !== "username") continue;
+      const value = this.typedValue(event.sequence)!;
+      latest.set(`${value.site}|${value.field}`, value);
+    }
+    return [...latest.values()];
   }
 
-  decideValue(key: number, decision: ValueDecision): void {
-    const pending = this.#events.filter((event) => event.sequence > this.#confirmedThrough);
-    const group = [...groupValues(pending).values()].find((entry) => entry.sequence === key);
-    if (group === undefined) return;
-    const members = new Set(group.sequences);
-    if (decision.kind === "discard") this.#revise(key, { removed: true });
-    this.#events = this.#events.flatMap((event) => {
-      if (!members.has(event.sequence)) return [event];
-      if (decision.kind === "discard") return [{ ...event, value: "", confirmed: true }];
-      if (decision.kind === "save") {
-        return [{ ...event, value: event.sequence === key ? decision.value : event.value ?? "", confirmed: true }];
-      }
+  typedValue(key: number): TypedValue | null {
+    const event = this.#typedEvent(key);
+    if (event === undefined) return null;
+    return {
+      key,
+      field: event.target?.label ?? event.target?.name ?? "this field",
+      site: new URL(event.frameUrl).origin,
+      role: event.sensitive === true && proposedRole(event.target) === "other" ? "password" : proposedRole(event.target),
+      value: event.value ?? "",
+    };
+  }
+
+  typedInto(picked: RecorderEvent): string {
+    return this.#events.findLast((event) => isTyped(event) && sameControl(event, picked))?.value ?? "";
+  }
+
+  bindTyped(key: number, referenceId: string): void {
+    const chosen = this.#typedEvent(key);
+    if (chosen === undefined) throw new Error("That typed value is no longer part of this recording.");
+    this.#events = this.#events.map((event) => {
+      const matches =
+        isTyped(event) &&
+        sameControl(event, chosen) &&
+        pageOf(event.frameUrl) === pageOf(chosen.frameUrl) &&
+        event.value === chosen.value;
+      if (!matches) return event;
       const { value: _typed, ...rest } = event;
-      return [{ ...rest, sensitive: true, credential: decision.referenceId }];
+      return { ...rest, sensitive: true, credential: referenceId };
     });
     this.#publish();
+  }
+
+  #typedEvent(key: number): RecorderEvent | undefined {
+    return this.#events.find((event) => event.sequence === key && isTyped(event));
   }
 
   addCheck(
@@ -902,6 +917,7 @@ export class RecorderSession {
           key,
           step: entry.step,
           within: event?.target?.within ?? [],
+          typed: event !== undefined && isTyped(event),
           ...(event?.wording === undefined ? {} : { wording: event.wording }),
         };
       });
@@ -1095,12 +1111,11 @@ export class RecorderSession {
 
   #navigationKind(): "caused" | "deliberate" {
     const since = this.#navigatedAt;
-    // Redirects arrive immediately after the navigation they continue, and belong
-    // to the same gesture as the one that started the chain.
-    if (since !== null && this.#now() - since <= REDIRECT_WINDOW_MS) return this.#chainKind;
+    // Redirects arrive immediately after the navigation they continue, so they are
+    // its result and never an operation of their own.
+    if (since !== null && this.#now() - since <= REDIRECT_WINDOW_MS) return "caused";
     const kind = this.#causeAvailable ? "caused" : "deliberate";
     this.#causeAvailable = false;
-    this.#chainKind = kind;
     return kind;
   }
 
@@ -1349,7 +1364,7 @@ export class RecorderSession {
    */
   async fillCredential(
     page: Page,
-    request: { referenceId: string; selector: string; site: string; role: CredentialRole },
+    request: { referenceId: string; site: string; role: CredentialRole },
     value: string,
   ): Promise<void> {
     const url = page.url();
@@ -1363,16 +1378,25 @@ export class RecorderSession {
       );
     }
 
-    const locator = page.mainFrame().locator(request.selector);
-    const count = await locator.count();
-    if (count !== 1) {
-      throw new CredentialRefused(`${request.selector} matched ${count} controls, not one.`);
-    }
-    if (!(await locator.isEditable())) {
-      throw new CredentialRefused("That control cannot be filled right now.");
+    const asked = this.#pendingCredential;
+    if (asked === null) throw new CredentialRefused("No field is waiting for a saved value.");
+    const fieldName = asked.field === "" ? "this field" : asked.field;
+    const pickAgain = `The page changed after you chose ${fieldName}, so nothing was filled. Ctrl+click the field again.`;
+    if ((await bridgeFor(page)?.call<string>("__atomyDocumentId")) !== asked.documentId) {
+      this.cancelCredentialRequest();
+      throw new CredentialRefused(pickAgain);
     }
 
-    const describe = await locator.evaluate((node) => {
+    const locator = page.mainFrame().locator(asked.selector);
+    const count = await locator.count();
+    if (count !== 1) throw new CredentialRefused(pickAgain);
+    const control = await locator.elementHandle();
+    if (control === null) throw new CredentialRefused(pickAgain);
+    if (!(await control.isEditable())) {
+      throw new CredentialRefused(`${fieldName} cannot be filled right now.`);
+    }
+
+    const describe = await control.evaluate((node) => {
       const element = node as HTMLInputElement;
       const label =
         element.getAttribute("aria-label") ??
@@ -1391,21 +1415,23 @@ export class RecorderSession {
     if (isSensitive(request.role) && describe.type !== "password" && describe.type !== "text") {
       throw new CredentialRefused("That control cannot hold a protected value.");
     }
+    if (page.mainFrame().url() !== url) throw new CredentialRefused(pickAgain);
 
-    await this.#applyWithoutCapture(page, request.selector, () => locator.fill(value));
+    await this.#applyWithoutCapture(page, asked.selector, () => control.fill(value));
     this.#pendingCredential = null;
 
     if (this.#mode === "recording") {
+      this.#dropReplacedTyping(asked, describe.tag);
       this.#ordinal += 1;
       this.#events.push({
         sessionId: this.sessionId,
-        documentId: `fill:${request.selector}`,
+        documentId: `fill:${asked.selector}`,
         frameUrl: url,
         sequence: this.#ordinal,
         type: "input-commit",
         target: {
           tag: describe.tag,
-          label: describe.label,
+          label: describe.label === "" ? asked.field : describe.label,
           inputType: describe.type,
           matchCount: 1,
         },
@@ -1414,6 +1440,20 @@ export class RecorderSession {
       });
     }
     this.#publish();
+  }
+
+  #dropReplacedTyping(asked: PendingCredential, tag: string): void {
+    const lastOther = this.#events.findLastIndex(
+      (event) => event.type !== "input-commit" && !(event.type === "click" && event.target?.tag === tag),
+    );
+    const replaced = (event: RecorderEvent, index: number): boolean =>
+      index > lastOther &&
+      event.sequence > this.#confirmedThrough &&
+      (isTyped(event) || event.type === "click") &&
+      event.target?.tag === tag &&
+      (event.target.label ?? event.target.name ?? "") === asked.field &&
+      (event.target.inputType ?? "text") === asked.inputType;
+    this.#events = this.#events.filter((event, index) => !replaced(event, index));
   }
 
   async fillConfirmed(page: Page, mappings: readonly FillMapping[]): Promise<void> {

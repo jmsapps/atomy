@@ -125,6 +125,39 @@ describe("upgrading a POC store (ST-20.1)", () => {
     expect(out.join("\n")).toContain("written by a newer Atomy");
   });
 
+  it("keeps saved-value bindings when they become separate for each site (ST-24.1)", () => {
+    const store = new WorkspaceStore(file);
+    const project = store.listWorkspaces()[0]!.id;
+    store.close();
+    run(`DROP TABLE credential_bindings;
+      CREATE TABLE credential_bindings (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id), reference_id TEXT NOT NULL, role TEXT NOT NULL,
+        site TEXT NOT NULL, field TEXT NOT NULL, local_name TEXT NOT NULL, handle TEXT NOT NULL,
+        created_at TEXT NOT NULL, PRIMARY KEY (workspace_id, reference_id));
+      INSERT INTO credential_bindings VALUES
+        ('${project}', 'qa.username', 'username', 'https://portal.example.test', 'Email', 'Admin email', 'vault_kept', '2026-12-01');
+      PRAGMA user_version = 1`);
+
+    const upgraded = new WorkspaceStore(file);
+    try {
+      expect(upgraded.project(project).credentialFor("qa.username")).toEqual({
+        referenceId: "qa.username",
+        role: "username",
+        site: "https://portal.example.test",
+        field: "Email",
+        localName: "Admin email",
+        handle: "vault_kept",
+      });
+      upgraded.project(project).bindCredential(
+        { id: "qa.username", role: "username", site: "https://staging.example.test", field: "Email" },
+        { localName: "Staging email", handle: "vault_staging" },
+      );
+      expect(upgraded.listCredentials(project)).toHaveLength(2);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("refuses a store written by a newer version without writing to it", () => {
     run("PRAGMA user_version = 99");
     const before = digest(file);

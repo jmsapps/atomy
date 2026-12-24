@@ -19,7 +19,7 @@ A block that follows latest travels as the revision it resolved to. A pinned blo
 2. Delete the recipient's practice workspace file and its `.files` folder beside it.
 3. Start Atomy again with the same `--workspace` path. It opens empty, with no bound values.
 
-The values saved in the operating system's protected storage are not removed by this. Revoke them in Atomy before step 1 if the machine should forget them.
+This leaves saved values in place. If the machine should forget them, follow the last step of [Saved values](saved-values.md) first.
 
 ## Rejected imports
 

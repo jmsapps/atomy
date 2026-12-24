@@ -15,6 +15,15 @@ export interface CredentialReference {
   readonly field: string;
 }
 
+export type VaultState = "ready" | "locked" | "unavailable" | "unsupported";
+
+export interface CredentialEntry extends Omit<CredentialReference, "id"> {
+  readonly referenceId: string;
+  readonly valueId: string;
+  readonly localName: string;
+  readonly stored: boolean;
+}
+
 /** The project-local half: which vault entry an identity resolves to, and its name. */
 export interface CredentialBinding {
   readonly referenceId: string;
@@ -41,6 +50,21 @@ export function isLegacyAlias(id: string): boolean {
 
 export function isCredentialId(id: string): boolean {
   return OPAQUE_ID.test(id) || isLegacyAlias(id);
+}
+
+export function canonicalCredentialId(id: string): string {
+  return id.replace(/^cred[.-]([0-9a-f]{32})$/, "cred_$1");
+}
+
+export function lockedCredentialId(inputName: string): string | null {
+  const id = canonicalCredentialId(inputName);
+  return OPAQUE_ID.test(id) ? id : null;
+}
+
+export function roleForField(label: string): CredentialRole {
+  if (/password|passphrase/i.test(label)) return "password";
+  if (/pin|otp|code/i.test(label)) return "pin";
+  return /user|email|login/i.test(label) ? "username" : "other";
 }
 
 export function credentialReferenceId(value: string | undefined): string | null {
@@ -72,6 +96,19 @@ export function newCredentialId(randomHex: () => string): string {
   return `cred_${randomHex()}`;
 }
 
+export function siteOf(address: string): string {
+  try {
+    const { origin } = new URL(address);
+    return origin === "null" ? address : origin;
+  } catch {
+    return address;
+  }
+}
+
+export function sameSite(left: string, right: string): boolean {
+  return siteOf(left) === siteOf(right);
+}
+
 export function isSensitive(role: CredentialRole): boolean {
   return SENSITIVE_ROLES.includes(role);
 }
@@ -84,6 +121,21 @@ export function describeFill(
   return localName === null
     ? `Fill ${reference.field} using a saved value that is not bound here`
     : `Fill ${reference.field} using ${localName}`;
+}
+
+export function referencesIn(
+  steps: readonly { readonly value?: string; readonly target?: { readonly label?: string; readonly name?: string } }[],
+  destination: string,
+): readonly CredentialReference[] {
+  const found = new Map<string, CredentialReference>();
+  for (const { value, target } of steps) {
+    const id = credentialReferenceId(value);
+    if (id === null || found.has(id)) continue;
+    const field = target?.label ?? target?.name ?? "Saved value";
+    const role = LEGACY_ALIASES[id] ?? roleForField(field);
+    found.set(id, { id, role: role === "other" ? "password" : role, site: siteOf(destination), field });
+  }
+  return [...found.values()];
 }
 
 export interface MissingBinding {

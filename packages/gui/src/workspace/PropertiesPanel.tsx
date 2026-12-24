@@ -1,5 +1,6 @@
 import {
   ASSERT_PROPERTIES,
+  unlockedInputs,
   followsLatest,
   generatedInstruction,
   isOverrideStale,
@@ -117,7 +118,7 @@ function BlockReference({
           Open Blocks to load this block before editing its inputs.
         </p>
       ) : (
-        summary.inputs.map((input) => (
+        unlockedInputs(summary.inputs).map((input) => (
           <div className="field" key={input.name}>
             <label htmlFor={`bind-${input.name}`}>
               {`${input.label ?? input.name}${input.required ? " (required)" : ""}`}

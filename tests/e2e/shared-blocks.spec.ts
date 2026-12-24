@@ -55,6 +55,7 @@ async function recordLogin(page: Page, targetUrl: string): Promise<void> {
 
   const targetPage = editor.controller.page!;
   await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.email);
+  await expect(targetPage.getByLabel("Password", { exact: true })).toHaveValue(PRACTICE_ACCOUNT.password);
   await targetPage.getByRole("button", { name: "Sign in" }).click();
   await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
   await stopRecording(editor, page, "Sign in with the practice account.");
@@ -131,17 +132,10 @@ for (const target of TARGETS) {
       const firstPin = (await page.locator("#block-pin").textContent())!;
       expect(firstPin).toContain("Runs the latest published revision");
 
-      // --- a required input left unbound is reported, not accepted ------------
+      // --- its saved values are locked in, so the second insert asks nothing --
       await go(page, "Blocks");
       await page.getByRole("button", { name: "Open BLK-LOGIN" }).click();
-      await page.getByLabel("qa-username (required)").selectOption("");
-      await expect(page.locator("#block-binding-error")).toContainText("qa-username");
-      await expect(page.getByRole("button", { name: "Insert this block" })).toBeDisabled();
-
-      // --- bound properly, the same block goes in a second time ---------------
-      await page.getByLabel("qa-username (required)").selectOption("{credential: qa.username}");
-      await page.getByLabel("qa-password (required)").selectOption("{credential: qa.password}");
-      await expect(page.locator("#block-binding-error")).toHaveCount(0);
+      await expect(page.locator("#block-detail")).toContainText("This block takes no inputs.");
       await page.getByRole("button", { name: "Insert this block" }).click();
 
       await expect(steps).toHaveCount(2);

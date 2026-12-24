@@ -38,6 +38,31 @@ export function Toast({ toast }: { toast: ToastContent }) {
           {toast.viewable && <button onClick={() => send({ type: "view-saved" })}>View in Cases</button>}
         </div>
       );
+    case "offer":
+      return (
+        <div className="toast saved">
+          <div className="split">
+            <strong>Save {toast.fields.join(" and ")} to your vault?</strong>
+            <button className="ghost compact" aria-label="Not now" onClick={() => send({ type: "dismiss-offer" })}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <small>Your test needs a saved password to sign in again.</small>
+          <button className="primary" onClick={() => send({ type: "save-typed" })}>
+            Save to vault
+          </button>
+        </div>
+      );
+    case "stored":
+      return (
+        <div className="toast captured stored" role="status">
+          <div className="toast-text">
+            <strong>✓ {toast.title}</strong>
+            <small>{toast.detail}</small>
+          </div>
+          <Dismiss />
+        </div>
+      );
     case "failed":
       return (
         <div className="toast captured failed">

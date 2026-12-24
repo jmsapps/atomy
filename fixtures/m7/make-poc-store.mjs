@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -135,7 +135,7 @@ export function writePocStore(file, origin = "http://127.0.0.1:5174") {
   return { first, second, loginUuid: login.uuid, otherUuid: other.uuid, manualUuid: manual, draft, pin: login.pin };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [file, origin] = process.argv.slice(2);
   if (file === undefined) {
     console.error("usage: node make-poc-store.mjs <new-file.sqlite> [practice-origin]");

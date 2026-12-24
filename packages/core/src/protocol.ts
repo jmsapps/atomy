@@ -1,8 +1,10 @@
 import type { NewStep } from "./case-draft.js";
 import {
   CREDENTIAL_ROLES,
+  type CredentialEntry,
   type CredentialRole,
   type MissingBinding,
+  type VaultState,
 } from "./credentials.js";
 import {
   BROWSER_CHANNELS,
@@ -70,7 +72,7 @@ export interface SaveCredentialCommand {
 export interface BindCredentialCommand {
   readonly type: "bind-credential";
   readonly referenceId: string;
-  readonly fromReferenceId: string;
+  readonly fromValueId: string;
   readonly role: CredentialRole;
   readonly site: string;
   readonly field: string;
@@ -78,28 +80,37 @@ export interface BindCredentialCommand {
 
 export interface RenameCredentialCommand {
   readonly type: "rename-credential";
-  readonly referenceId: string;
+  readonly valueId: string;
   readonly localName: string;
 }
 
 export interface RevealCredentialCommand {
   readonly type: "reveal-credential";
-  readonly referenceId: string;
+  readonly valueId: string;
+}
+
+export interface AuthenticateCredentialCommand {
+  readonly type: "authenticate-credential";
+  readonly valueId: string;
+}
+
+export interface UpdateCredentialCommand {
+  readonly type: "update-credential";
+  readonly valueId: string;
+  readonly value: string;
+}
+
+export interface LockCredentialCommand {
+  readonly type: "lock-credential";
+}
+
+export interface UnlockVaultCommand {
+  readonly type: "unlock-vault";
 }
 
 export interface RevokeCredentialCommand {
   readonly type: "revoke-credential";
-  readonly referenceId: string;
-}
-
-/** CRED-01: fill the control the analyst picked from a bound saved value. */
-export interface FillCredentialCommand {
-  readonly type: "fill-credential";
-  readonly referenceId: string;
-}
-
-export interface CancelCredentialRequestCommand {
-  readonly type: "cancel-credential-request";
+  readonly valueId: string;
 }
 
 /** REC-03: open, abandon or confirm the Save Step review. */
@@ -385,9 +396,11 @@ export type CommandBody =
   | BindCredentialCommand
   | RenameCredentialCommand
   | RevealCredentialCommand
+  | AuthenticateCredentialCommand
+  | UpdateCredentialCommand
+  | LockCredentialCommand
+  | UnlockVaultCommand
   | RevokeCredentialCommand
-  | FillCredentialCommand
-  | CancelCredentialRequestCommand
   | SaveStepCommand
   | StartRecordingCommand
   | RecoverRecordingCommand
@@ -499,7 +512,6 @@ export interface RecorderBoundaryMessage {
     readonly uuid: string;
     readonly id: string;
     readonly name: string;
-    readonly start: "recorded" | "current";
   };
 }
 
@@ -514,13 +526,6 @@ export interface RecorderEventMessage {
   readonly pending: number;
   /** REC-03: the steps confirmed so far, in order, with anything staged as a block. */
   readonly boundaries: readonly RecorderBoundaryMessage[];
-  /** CRED-01: the control the analyst asked for a saved value at, if any. */
-  readonly pendingCredential: {
-    readonly mode: "use" | "create";
-    readonly site: string;
-    readonly field: string;
-    readonly role: CredentialRole;
-  } | null;
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
@@ -807,20 +812,15 @@ export interface DiscardRecordingCommand {
 /** CRED-01: what this project has bound, and what the protected store can do. */
 export interface CredentialsEvent {
   readonly type: "credentials";
-  readonly entries: readonly {
-    readonly referenceId: string;
-    readonly localName: string;
-    readonly role: CredentialRole;
-    readonly site: string;
-    readonly field: string;
-  }[];
-  readonly store: { readonly name: string; readonly available: boolean; readonly reason: string | null };
+  readonly entries: readonly CredentialEntry[];
+  readonly authenticates: boolean;
+  readonly vault: { readonly state: VaultState; readonly reason: string | null };
 }
 
 /** CRED-01: a reveal answers the one socket that asked, and is never broadcast. */
 export interface CredentialRevealedEvent {
   readonly type: "credential-revealed";
-  readonly referenceId: string;
+  readonly valueId: string;
   readonly value: string;
 }
 
@@ -1094,7 +1094,8 @@ const SIMPLE_TYPES = new Set([
   "open-start-page",
   "refresh-browsers",
   "list-credentials",
-  "cancel-credential-request",
+  "lock-credential",
+  "unlock-vault",
   "save-step",
   "ping",
   "clear-credentials",
@@ -1214,7 +1215,7 @@ export function parseCommand(raw: unknown): Command | null {
 
   if (type === "bind-credential") {
     if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
-    for (const field of ["referenceId", "fromReferenceId", "site", "field"]) {
+    for (const field of ["referenceId", "fromValueId", "site", "field"]) {
       if (typeof record[field] !== "string") return null;
     }
     return {
@@ -1222,7 +1223,7 @@ export function parseCommand(raw: unknown): Command | null {
       body: {
         type: "bind-credential",
         referenceId: record["referenceId"] as string,
-        fromReferenceId: record["fromReferenceId"] as string,
+        fromValueId: record["fromValueId"] as string,
         role: record["role"] as CredentialRole,
         site: record["site"] as string,
         field: record["field"] as string,
@@ -1231,20 +1232,18 @@ export function parseCommand(raw: unknown): Command | null {
   }
 
   if (type === "rename-credential") {
-    if (typeof record["referenceId"] !== "string" || typeof record["localName"] !== "string") return null;
-    return {
-      id,
-      body: {
-        type: "rename-credential",
-        referenceId: record["referenceId"],
-        localName: record["localName"],
-      },
-    };
+    if (typeof record["valueId"] !== "string" || typeof record["localName"] !== "string") return null;
+    return { id, body: { type, valueId: record["valueId"], localName: record["localName"] } };
   }
 
-  if (type === "reveal-credential" || type === "revoke-credential" || type === "fill-credential") {
-    if (typeof record["referenceId"] !== "string") return null;
-    return { id, body: { type, referenceId: record["referenceId"] } };
+  if (type === "update-credential") {
+    if (typeof record["valueId"] !== "string" || typeof record["value"] !== "string") return null;
+    return { id, body: { type, valueId: record["valueId"], value: record["value"] } };
+  }
+
+  if (type === "reveal-credential" || type === "revoke-credential" || type === "authenticate-credential") {
+    if (typeof record["valueId"] !== "string") return null;
+    return { id, body: { type, valueId: record["valueId"] } };
   }
 
   if (type === "set-recording-kind") {

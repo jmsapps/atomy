@@ -1384,31 +1384,39 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     expect(secrets.prompts).toBe(0);
   });
 
-  it("authenticates separately before revealing, and refuses when that fails", async () => {
+  it("keeps one reference bound separately at each site it runs against", () => {
+    const project = store.project(workspace);
+    const id = identity("a");
+    const staging = "https://staging.example.test";
+    project.bindCredential(reference(id), { localName: "Admin email", handle: "vault_live" });
+    project.bindCredential(reference(id, { site: staging }), { localName: "Staging email", handle: "vault_staging" });
+
+    expect(project.credentialFor(id, `${staging}/login`)?.handle).toBe("vault_staging");
+    expect(project.credentialFor(id, "https://portal.example.test")?.handle).toBe("vault_live");
+    expect(project.credentialFor(id, "https://elsewhere.example.test")).toBeNull();
+    expect(project.revokeCredential(id, staging)).toBe("vault_staging");
+    expect(project.listCredentials().map((entry) => entry.localName)).toEqual(["Admin email"]);
+  });
+
+  it("asks for authentication only when the store is told to, and reports a refusal", async () => {
     const handle = newSecretHandle();
-    const allowed = new FakeProtectedStore();
-    await allowed.write(handle, "admin@example.test");
-
-    expect(await allowed.read(handle, "reveal")).toBe("admin@example.test");
-    expect(allowed.prompts).toBe(1);
-
     const refused = new FakeProtectedStore({ authenticate: () => false });
     await refused.write(handle, "admin@example.test");
-    await expect(refused.read(handle, "edit")).rejects.toThrow(AuthenticationRefused);
-    // The refusal does not leak the value by another route.
+
+    await expect(refused.authenticate("manage it")).rejects.toThrow(AuthenticationRefused);
+    expect(refused.prompts).toBe(1);
     expect(await refused.use(handle)).toBe("admin@example.test");
   });
 
-  it("explains how to restore access when the store is locked", async () => {
+  it("stores nothing while locked or on a computer it cannot protect", async () => {
     const locked = new FakeProtectedStore({ locked: true });
-    expect(locked.available()).toBe(false);
+    expect((await locked.status()).state).toBe("locked");
     await expect(locked.write(newSecretHandle(), "x")).rejects.toThrow(SecretStoreUnavailable);
-    await expect(locked.use(newSecretHandle())).rejects.toThrow("Unlock it on this machine");
+    await expect(locked.use(newSecretHandle())).rejects.toThrow("locked");
 
     const none = new NoProtectedStore();
-    expect(none.available()).toBe(false);
-    expect(none.unavailableReason()).toContain("protected storage");
-    await expect(none.write("h", "x")).rejects.toThrow(SecretStoreUnavailable);
+    expect((await none.status()).state).toBe("unsupported");
+    await expect(none.write()).rejects.toThrow(SecretStoreUnavailable);
   });
 });
 

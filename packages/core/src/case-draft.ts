@@ -841,7 +841,7 @@ function describeValue(value: string | undefined): string {
   if (value === undefined || value === "") return "a value";
   const match = /^\{credential:\s*([^}]+)\}$/.exec(value);
   if (match === null) return `“${value}”`;
-  return CREDENTIAL_LABEL[match[1]?.trim() ?? ""] ?? "a bound credential";
+  return CREDENTIAL_LABEL[match[1]?.trim() ?? ""] ?? "a saved value";
 }
 
 function describeTarget(target: StepTarget | undefined): string {

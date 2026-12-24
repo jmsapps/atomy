@@ -26,6 +26,27 @@ export function OperationIssue({ operation, label }: { operation: OperationView;
   );
 }
 
+export function ValueSourceNote({ operation }: { operation: OperationView }) {
+  const act = useAct();
+  switch (operation.source?.kind) {
+    case "test-data":
+      return <small className="source">Test data · {operation.source.value}</small>;
+    case "vault":
+      return <small className="source saved">From your vault · {operation.source.name}</small>;
+    case "unsaved":
+      return (
+        <small className="source issue">
+          Not saved yet ·{" "}
+          <button type="button" className="link" onClick={() => act("save-typed", operation.key)}>
+            Save to vault
+          </button>
+        </small>
+      );
+    default:
+      return null;
+  }
+}
+
 export function OperationList({ operations }: { operations: readonly OperationView[] }) {
   const act = useAct();
   return (
@@ -35,6 +56,7 @@ export function OperationList({ operations }: { operations: readonly OperationVi
           <span className="number">{index + 1}</span>
           <span className="grow">
             {operation.text}
+            <ValueSourceNote operation={operation} />
             {operation.issue !== null && <small className="issue">{operation.issue}</small>}
           </span>
           {operation.kind === "screenshot" && (

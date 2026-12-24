@@ -262,7 +262,6 @@ test.describe("reviewing and publishing in the browser (ST-23.4, REC-03, MVP-02)
     await panel.waitForTitle("Save block");
     await panel.waitForText("2 steps");
     await panel.fill("Block name", "Start recovery");
-    await panel.choose("Start", "Start on current page");
     await panel.waitForText("Ready to save 1 block");
     await panel.click("Save");
     await panel.waitForText("Start recovery · v1 saved", "toast");

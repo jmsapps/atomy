@@ -20,7 +20,7 @@ export interface SaveStepDialogProps {
     expectedResult: string;
     captions: Record<string, string>;
     confirmedValues: readonly number[];
-    block?: { name: string; start: "recorded" | "current" };
+    block?: { name: string };
   }): void;
 }
 
@@ -44,7 +44,6 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const [asBlock, setAsBlock] = useState(false);
   const [blockName, setBlockName] = useState("");
-  const [blockStart, setBlockStart] = useState<"recorded" | "current">("recorded");
 
   useEffect(() => {
     if (review === null) return;
@@ -55,7 +54,6 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
     setExpanded(false);
     setAsBlock(false);
     setBlockName("");
-    setBlockStart("recorded");
     setCaptions(Object.fromEntries(review.checkpoints.map((entry) => [entry.id, entry.caption])));
   }, [review]);
 
@@ -184,19 +182,6 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
                   onChange={(event) => setBlockName(event.target.value)}
                 />
               </div>
-              <div className="field">
-                <label htmlFor="block-start">Start</label>
-                <select
-                  id="block-start"
-                  value={blockStart}
-                  onChange={(event) =>
-                    setBlockStart(event.target.value as "recorded" | "current")
-                  }
-                >
-                  <option value="recorded">Open the recorded page</option>
-                  <option value="current">Start on current page</option>
-                </select>
-              </div>
             </>
           )}
         </>
@@ -218,7 +203,7 @@ export function SaveStepDialog(props: SaveStepDialogProps): ReactNode {
               confirmedValues: review.values
                 .filter((proposal) => confirmed[proposal.sequence] === true)
                 .map((proposal) => proposal.sequence),
-              ...(asBlock ? { block: { name: blockName.trim(), start: blockStart } } : {}),
+              ...(asBlock ? { block: { name: blockName.trim() } } : {}),
             })
           }
         >

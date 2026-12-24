@@ -1,4 +1,4 @@
-import { generatedInstruction, instructionFor, type Step } from "./case-draft.js";
+import { instructionFor, type Step } from "./case-draft.js";
 import {
   replaceOperations,
   resolveInstructions,
@@ -6,7 +6,13 @@ import {
   type Instruction,
 } from "./instructions.js";
 import type { CaseDefinition, SectionDefinition, ValidationError } from "./definition.js";
-import { isCredentialId } from "./credentials.js";
+import {
+  canonicalCredentialId,
+  credentialReferenceId,
+  credentialValue,
+  isCredentialId,
+  lockedCredentialId,
+} from "./credentials.js";
 import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
 export const BLOCK_INPUT_TYPES = ["text", "number", "choice", "credential"] as const;
@@ -175,6 +181,15 @@ export interface BindingProblem {
   readonly reason: string;
 }
 
+function boundValue(input: BlockInput, bindings: Readonly<Record<string, string>>): string | undefined {
+  const bound = bindings[input.name] ?? input.default;
+  if (input.type !== "credential") return bound;
+  const id = credentialReferenceId(bound);
+  if (id !== null) return credentialValue(canonicalCredentialId(id));
+  const locked = bound === undefined || bound === "" ? lockedCredentialId(input.name) : null;
+  return locked === null ? bound : credentialValue(locked);
+}
+
 /** BLK-03: every required input bound, every bound value one the block accepts. */
 export function validateBinding(
   block: BlockDefinition,
@@ -186,7 +201,7 @@ export function validateBinding(
   const declared = new Map(block.inputs.map((input) => [input.name, input]));
 
   for (const input of block.inputs) {
-    const bound = bindings[input.name] ?? input.default;
+    const bound = boundValue(input, bindings);
     if (bound === undefined || bound === "") {
       if (input.required) {
         problems.push({ occurrenceId, input: input.name, reason: `${input.name} is required` });
@@ -253,7 +268,7 @@ function boundValues(block: BlockDefinition, step: Step): ReadonlyMap<string, st
   const bindings = step.bindings ?? {};
   const values = new Map<string, string>();
   for (const input of block.inputs) {
-    const bound = bindings[input.name] ?? input.default;
+    const bound = boundValue(input, bindings);
     // An empty binding is not a binding: the reference stays visible rather than
     // quietly becoming an empty value.
     if (bound !== undefined && bound !== "") values.set(input.name, bound);
@@ -898,15 +913,26 @@ export function swapOccurrence(
  * named after one of the session aliases offers that alias; everything else offers
  * the block's own default.
  */
+export function unlockedInputs<Input extends Pick<BlockInput, "name"> & { readonly type: string }>(
+  inputs: readonly Input[],
+): readonly Input[] {
+  return inputs.filter(({ name, type }) => type !== "credential" || lockedReference(name) === null);
+}
+
+function lockedReference(inputName: string): string | null {
+  const id = lockedCredentialId(inputName) ?? inputName.replace(/[-_]/g, ".");
+  return isCredentialId(id) ? id : null;
+}
+
 export function suggestedBindings(
   inputs: readonly BlockInput[],
 ): Record<string, string> {
   const suggestion: Record<string, string> = {};
   for (const input of inputs) {
     if (input.type === "credential") {
-      const alias = input.name.replace(/[-_]/g, ".");
-      if (isCredentialId(alias)) {
-        suggestion[input.name] = `{credential: ${alias}}`;
+      const locked = lockedReference(input.name);
+      if (locked !== null) {
+        suggestion[input.name] = credentialValue(locked);
         continue;
       }
     }
@@ -923,8 +949,8 @@ export interface ExtractionResult {
 
 /**
  * BLK-01: turn the selected steps into one named block and leave a reference in
- * their place. A credential a step already bound becomes a credential input, so the
- * block carries the shape of the secret and never the secret.
+ * their place. A saved value stays locked to the block by its reference alone, so
+ * the block never carries the secret and every use shares one value.
  */
 export interface StagedBlock {
   readonly block: BlockDefinition;
@@ -941,32 +967,11 @@ export function stageBlock(
   steps: readonly Step[],
   selection: readonly string[],
   identity: { uuid: string; id: string; name: string; revisionId: string },
-  options: { start?: "recorded" | "current"; wording?: string } = {},
+  options: { wording?: string } = {},
 ): StagedBlock {
   const chosen = new Set(selection);
-  const taken = steps.filter((step) => chosen.has(step.id));
-  if (taken.length === 0) throw new Error("a block needs at least one operation");
-
-  const inputs: BlockInput[] = [];
-  const body = taken.map((step) => {
-    const alias = /^\{credential:\s*([^}]+)\}$/.exec(step.value ?? "");
-    if (alias === null) return step;
-    const name = (alias[1] ?? "").trim().replace(/[^a-z0-9]+/gi, "-");
-    if (!inputs.some((input) => input.name === name)) {
-      inputs.push({ name, label: name, type: "credential", required: true });
-    }
-    const bound = { ...step, value: `{input: ${name}}` };
-    return step.descriptionBasis === undefined
-      ? bound
-      : { ...bound, descriptionBasis: generatedInstruction(bound) };
-  });
-
-  // NAV-01: Start on current page omits the incidental opening navigation and
-  // relies on the caller's live state.
-  const opens = (step: Step): boolean =>
-    step.kind === "action" && step.action === "goto" && /^https?:\/\//i.test(step.value ?? "");
-  const kept = options.start === "current" ? body.filter((step) => !opens(step)) : body;
-  if (kept.length === 0) throw new Error("a block needs at least one operation");
+  const body = steps.filter((step) => chosen.has(step.id));
+  if (body.length === 0) throw new Error("a block needs at least one operation");
 
   const occurrenceId = `${identity.id}-1`;
   return {
@@ -984,9 +989,7 @@ export function stageBlock(
         // PROJ-05: a new reference follows the block's latest published revision.
         follow: "latest",
       },
-      bindings: Object.fromEntries(
-        inputs.map((input) => [input.name, `{credential: ${input.name.replace(/-/g, ".")}}`]),
-      ),
+      bindings: {},
     },
     block: {
       schemaVersion: SCHEMA_VERSION,
@@ -1000,8 +1003,8 @@ export function stageBlock(
       ...(options.wording === undefined || options.wording.trim() === ""
         ? {}
         : { description: options.wording.trim() }),
-      inputs,
-      steps: kept,
+      inputs: [],
+      steps: body,
     },
   };
 }
@@ -1017,18 +1020,7 @@ export function extractBlock(
   );
   if (section === undefined) throw new Error("none of the selected steps are in this case");
 
-  const taken = section.steps.filter((step) => chosen.has(step.id));
-  const inputs: BlockInput[] = [];
-  const steps = taken.map((step) => {
-    const alias = /^\{credential:\s*([^}]+)\}$/.exec(step.value ?? "");
-    if (alias === null) return step;
-    const name = (alias[1] ?? "").trim().replace(/[^a-z0-9]+/gi, "-");
-    if (!inputs.some((input) => input.name === name)) {
-      inputs.push({ name, label: name, type: "credential", required: true });
-    }
-    return { ...step, value: `{input: ${name}}` };
-  });
-
+  const steps = section.steps.filter((step) => chosen.has(step.id));
   const chosenIds = section.steps.filter((step) => chosen.has(step.id)).map((step) => step.id);
   const blockInstructions =
     section.instructions === undefined
@@ -1053,9 +1045,7 @@ export function extractBlock(
       name: identity.name,
       follow: "latest",
     },
-    bindings: Object.fromEntries(
-      inputs.map((input) => [input.name, `{credential: ${input.name.replace(/-/g, ".")}}`]),
-    ),
+    bindings: {},
   };
 
   const first = section.steps.findIndex((step) => chosen.has(step.id));
@@ -1069,7 +1059,7 @@ export function extractBlock(
       id: identity.id,
       name: identity.name,
       revisionId: identity.revisionId,
-      inputs,
+      inputs: [],
       steps,
       ...(blockInstructions === undefined ? {} : { instructions: blockInstructions }),
     },

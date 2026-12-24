@@ -3,6 +3,7 @@ import {
   instructionFor,
   previewBlock,
   suggestedBindings,
+  unlockedInputs,
   type BlockSummary,
   type BlockUpgradedEvent,
   type BlockUsageEntry,
@@ -133,10 +134,10 @@ export function BlocksPanel(props: BlocksPanelProps): ReactNode {
         <section aria-labelledby="block-detail-heading" id="block-detail">
           <h3 id="block-detail-heading">{block.name}</h3>
 
-          {block.inputs.length === 0 ? (
+          {unlockedInputs(block.inputs).length === 0 ? (
             <p className="muted">This block takes no inputs.</p>
           ) : (
-            block.inputs.map((input) => (
+            unlockedInputs(block.inputs).map((input) => (
               <div className="field" key={input.name}>
                 <label htmlFor={`block-input-${input.name}`}>
                   {`${input.label ?? input.name}${input.required ? " (required)" : ""}`}

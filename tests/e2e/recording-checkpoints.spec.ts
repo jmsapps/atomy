@@ -3,7 +3,7 @@ import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -83,7 +83,10 @@ test.describe("checkpointing at each confirmed boundary (ST-8.2, REC-05)", () =>
     const email = target.getByLabel("Recovery email", { exact: true });
     await email.click();
     await email.fill("discarded@example.test");
-    await saveStep(editor, { instruction: "Show the recovery options.", values: "discard" });
+    await editor.panel.click("Expand recorder", "strip");
+    await editor.panel.click("Discard Fill the Recovery email field.");
+    await editor.panel.click("Save Step");
+    await reviewStep(editor, { instruction: "Show the recovery options." });
     await expect.poll(() => stored().length).toBe(1);
 
     expect(stored()[0]!.payload).not.toContain("discarded@example.test");

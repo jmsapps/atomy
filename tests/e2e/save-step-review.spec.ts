@@ -33,11 +33,8 @@ test.describe("reviewing a step before it is saved (ST-23.3, REC-03)", () => {
     await expect.poll(() => editor.recorder.pendingOperations).toBeGreaterThan(1);
 
     await panel.press("Save Step");
-    await panel.waitForTitle("Review test data");
-    expect(editor.recorder.mode).toBe("paused");
-    await panel.click("Save as test data");
-
     await panel.waitForTitle("Save Step 1");
+    expect(editor.recorder.mode).toBe("paused");
     expect(await panel.value("Action 1 instruction")).toBe("Open the login page.");
     expect(await panel.value("Action 2 instruction")).toBe("Fill the Email field.");
     expect(await panel.value("Action 3 instruction")).toBe("Select Sign in.");
@@ -62,23 +59,7 @@ test.describe("reviewing a step before it is saved (ST-23.3, REC-03)", () => {
     expect(editor.recorder.pendingOperations).toBe(0);
   });
 
-  test("a data decision made before Cancel stays decided when the review reopens", async () => {
-    const target = await recordOnLogin();
-    const { panel } = editor;
-    await type(target, "Email", PRACTICE_ACCOUNT.email);
-
-    await panel.press("Save Step");
-    await panel.waitForTitle("Review test data");
-    await panel.click("Save as test data");
-    await panel.waitForTitle("Save Step 1");
-    await panel.click("Cancel");
-
-    await panel.press("Save Step");
-    await panel.waitForTitle("Save Step 1");
-    expect(steps().find((step) => step.action === "fill")?.unresolved).not.toBe(true);
-  });
-
-  test("keeps a saved value and drops a discarded edit", async () => {
+  test("shows typed test data without asking about it, and drops a removed edit", async () => {
     const target = await recordOnLogin();
     const { panel } = editor;
     await type(target, "Email", "confirmed@example.test");
@@ -86,22 +67,17 @@ test.describe("reviewing a step before it is saved (ST-23.3, REC-03)", () => {
     await type(target, "Recovery email", "discarded@example.test");
     await target.getByRole("button", { name: "Sign in" }).click();
 
-    await panel.press("Save Step");
-    await panel.waitForTitle("Review test data");
-    expect((await panel.read()).controls.map((control) => control.name)).toEqual(["Email", "Recovery email"]);
-
-    await editor.controller.desk!.host!.evaluate(
-      "panel",
-      `[...document.querySelectorAll("button")].filter((node) => node.textContent === "Discard this edit")[1].click()`,
-    );
-    await expect.poll(async () => (await panel.read()).controls.length).toBe(1);
-    await panel.click("Save as test data");
+    await panel.click("Expand recorder", "strip");
+    await panel.waitForText("Test data · discarded@example.test");
+    await panel.click("Discard Fill the Recovery email field.");
+    await panel.click("Save Step");
+    await panel.waitForTitle("Save Step 1");
+    await panel.waitForText("Test data · confirmed@example.test");
     await reviewStep(editor, { instruction: "Enter the account details." });
 
-    expect(editor.recorder.boundaries).toHaveLength(1);
-    expect(steps().filter((step) => step.action === "fill").map((step) => step.value)).toEqual([
-      "confirmed@example.test",
-    ]);
+    const fills = steps().filter((step) => step.action === "fill");
+    expect(fills.map((step) => step.value)).toEqual(["confirmed@example.test"]);
+    expect(fills[0]?.unresolved).not.toBe(true);
     expect(JSON.stringify(editor.recorder.confirmedCheckpoint())).not.toContain("discarded@example.test");
   });
 

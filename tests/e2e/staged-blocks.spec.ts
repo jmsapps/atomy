@@ -1,3 +1,4 @@
+import { draftFromRecording } from "@atomy/core";
 import { expect, test, type Page } from "@playwright/test";
 import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
@@ -35,7 +36,6 @@ test.describe("staging a block while recording a case (ST-23.3, PROJ-05)", () =>
     await signInOperations(target);
 
     await editor.panel.press("Save Step");
-    await editor.panel.click("Save as test data");
     await editor.panel.waitForTitle("Save Step 1");
     const offered = (await editor.panel.read()).controls.find((control) => control.name === "Save as Block");
     expect(offered?.checked).toBe(false);
@@ -44,7 +44,7 @@ test.describe("staging a block while recording a case (ST-23.3, PROJ-05)", () =>
     await editor.panel.click("Save Step");
 
     expect(editor.recorder.boundaries).toHaveLength(1);
-    expect(editor.recorder.boundaries[0]!.block).toMatchObject({ id: "login", name: "Login", start: "recorded" });
+    expect(editor.recorder.boundaries[0]!.block).toMatchObject({ id: "login", name: "Login" });
     expect(editor.recorder.mode).toBe("recording");
     expect(target.url()).toContain("/dashboard");
     expect(editor.store.listCases(editor.workspaceId, { kind: "block" })).toEqual([]);
@@ -56,7 +56,6 @@ test.describe("staging a block while recording a case (ST-23.3, PROJ-05)", () =>
     await signInOperations(target);
 
     await editor.panel.press("Save Step");
-    await editor.panel.click("Save as test data");
     await editor.panel.waitForTitle("Save Step 1");
     await editor.panel.check("Save as Block");
     await editor.panel.fill("Block name", "Login");
@@ -84,13 +83,40 @@ test.describe("staging a block while recording a case (ST-23.3, PROJ-05)", () =>
   });
 });
 
+test.describe("what a block contains (NAV-01, PROJ-05)", () => {
+  test("a second recording leaves its opening page with the case, outside the block", async () => {
+    const target = await record();
+    await signInOperations(target);
+    await editor.controller.desk!.cancel();
+    await target.goto(`${VITE_URL}/login`);
+
+    await editor.panel.press("Record");
+    await signInOperations(target);
+    await saveStep(editor, { instruction: "Sign in.", block: { name: "Login" } });
+
+    const { draft, blocks } = draftFromRecording(editor.recorder.steps(), editor.recorder.boundaries);
+    expect(blocks[0]!.steps.map((step) => step.action)).toEqual(["fill", "fill", "click"]);
+    expect(draft.sections[0]!.steps.map((step) => step.action ?? step.kind)).toEqual(["goto", "block"]);
+  });
+
+  test("a later step becomes a block of its own actions alone", async () => {
+    const target = await record();
+    await signInOperations(target);
+    await saveStep(editor, { instruction: "Sign in." });
+    await target.getByRole("button", { name: "Customers", exact: true }).click();
+    await saveStep(editor, { instruction: "Open customers.", block: { name: "Customers" } });
+
+    const { blocks } = draftFromRecording(editor.recorder.steps(), editor.recorder.boundaries);
+    expect(blocks[0]!.steps.map((step) => step.action)).toEqual(["click"]);
+  });
+});
+
 test.describe("recording a standalone block (ST-23.3, REC-03)", () => {
   test("offers no Save as Block and produces no case", async () => {
     const target = await record("Block");
     expect(editor.recorder.kind).toBe("block");
     await type(target, "Email", PRACTICE_ACCOUNT.email);
     await editor.panel.press("Save Step");
-    await editor.panel.click("Save as test data");
     await editor.panel.waitForTitle("Save Step 1");
     expect((await editor.panel.read()).controls.map((control) => control.name)).not.toContain("Save as Block");
     await editor.panel.click("Save Step");

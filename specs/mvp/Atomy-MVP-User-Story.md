@@ -48,7 +48,7 @@ I enter my test account email in Atomy’s protected side panel without leaving 
 
 I repeat this for **Password**, name it *Admin password* and enter the masked value. Atomy fills it. I click **Sign in** myself.
 
-I can save each value independently. I can also mark another field as sensitive, such as a customer PIN. For ordinary test data, I type into the application as usual. Atomy groups any values needing review in **Save Step**. I can save each as test data, bind a saved value or discard the edit. I see which data travels with the test. A choice I already confirmed stays resolved.
+I can save each value independently. I can also mark another field as sensitive, such as a customer PIN. For ordinary test data, I type into the application as usual. It becomes test data, shown under its action, and I can remove it there. If I type a password into the page, Atomy offers to save my sign-in to the vault right away. **Save Step** asks me nothing about values. I see which data travels with the test and which comes from my vault.
 
 When I run the test tomorrow, Atomy uses my saved values for the approved site without asking for a master password on every run. When I want to reveal or edit a stored value, Atomy asks me to authenticate. I can rename *Admin email* locally and every step that uses it still works.
 
@@ -82,7 +82,7 @@ Start             [Open the recorded login page ▾          ]
 
 Atomy suggests wording I can edit for the person who will read the test. The executable check still compares the heading text with *Dashboard*. If I want to change what Atomy tests, I edit the check itself.
 
-I check **Save as Block** because I'll reuse this step. That reveals the block name and starting page options. I enter *Login*, confirm the start and click **Save Step**. If the name is taken, I can fix it here. If I cancel the dialog, all six operations stay in the current step and I can keep recording.
+I check **Save as Block** because I'll reuse this step. That reveals the block name. I enter *Login* and click **Save Step**. The block holds only what I did, and my case keeps the page it opens first. If the name is taken, I can fix it here. If I cancel the dialog, all six operations stay in the current step and I can keep recording.
 
 The dialog closes and I'm still signed in on the dashboard. The minimal strip returns. I can click Account settings immediately without pressing Resume. The timeline shows **Step 1 · Sign in with an administrator account · Pending**, linked to the pending *Login* block. Saving the step never runs the login again.
 
@@ -143,7 +143,7 @@ I check that I can open my profile, save that step and stop recording. I save th
 
 My next few cases all need the same complicated form filled in. This time I only want to build a reusable block. I get to the form, choose **Block** on the idle strip and click **Record**. I use **Save Step** after entering the contact details and again after entering the billing details. In Block mode the dialog asks for the step wording only. Both pending steps belong to the block I'm recording.
 
-I click **Stop**, name the block *Fill customer details*, choose **Start on current page** and save. Atomy creates one block containing two steps.
+I click **Stop**, name the block *Fill customer details* and save. Atomy creates one block containing two steps.
 
 When I insert this block, it fills the form my case has already opened. I can reuse it for different customers without sending everyone to the customer I happened to have open during recording. Each case decides how to reach that form and what to do after it's filled.
 
@@ -316,7 +316,7 @@ These are proposed defaults for details the walkthrough depends on.
 | Final save and discard | Publish the recording and any new blocks together in one operation. Discard removes the pending steps and pending blocks together. Values explicitly saved to the credential vault are managed separately. |
 | Recovery after a crash | After each **Save Step**, keep a temporary draft on local disk with confirmed test data, credential references and pending block definitions. On restart offer **Recover draft** or **Discard**. Recovery returns to review. Operations since the last saved step may be lost. Clear the temporary draft after successful publication or discard. |
 | Replay breakpoints | If I want execution to pause for inspection, I can mark **Pause before** on a recorded action in the panel timeline. This applies only to my interactive diagnostic replay. It adds no instruction to the workbook and never interrupts a suite run. |
-| Starting page | The project URL is a launch convenience. A new recording suggests the page where I pressed Record. If my first action inserts a block with its own opening navigation, that block supplies the start. A block can instead require the caller's current page. |
+| Starting page | The project URL is a launch convenience. A new recording suggests the page where I pressed Record. A block holds only the actions I recorded and runs on whatever page is open where I insert it. If I entered a URL during the step, that navigation is one of its actions. |
 | Vault access | Use platform-protected storage for approved runs. Require separate authentication to reveal or edit a value. The exact prompt, such as an operating-system prompt or an Atomy master password, is still open. |
 | Saved suites | A named selection follows the current saved versions of its cases. Each run freezes the exact case and block versions it uses. |
 | Shared block updates | New references follow the latest published block by default. Keep existing POC pins during migration. Show the impact before activating an incoming block update in another project. |

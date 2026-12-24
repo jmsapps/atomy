@@ -26,11 +26,10 @@ legend { padding: 0 0 8px; font-size: 14px; font-weight: 600; }
 .flex.tight { gap: 0; }
 .split { justify-content: space-between; gap: 12px; }
 .split.top { align-items: flex-start; }
+.stack.tight { gap: 5px; }
 .grow { flex: 1; min-width: 0; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-
-.cols.block-fields { grid-template-columns: minmax(0, 3fr) minmax(0, 4.4fr); }
 
 button {
   justify-content: center; gap: 8px; min-height: 38px; padding: 8px 14px;
@@ -88,6 +87,11 @@ input[type="checkbox"], input[type="radio"] { width: 17px; height: 17px; flex: n
 .lines { display: grid; gap: 5px; }
 .line { display: grid; grid-template-columns: 17px minmax(0, 1fr); gap: 7px; align-items: center; font-size: 13px; color: var(--muted); }
 .line input { padding-block: 5px; }
+.line .source { grid-column: 2; }
+.source { font-size: 12px; }
+.source.saved { color: #006455; }
+small.issue { color: #a12830; }
+.vault-notice { display: grid; gap: 8px; justify-items: start; padding: 12px 14px; border-radius: 9px; font-size: 14px; color: #794b01; background: #fff4db; }
 details .stack, details .cols { padding-top: 10px; }
 details .cols + small { padding-top: 8px; }
 details label { color: #172936; }
@@ -120,6 +124,7 @@ details label { color: #172936; }
 .toast { width: max-content; max-width: 400px; padding: 12px; font-size: 14px; background: white; border: 1px solid var(--line); border-radius: 12px; }
 .toast.captured { display: flex; align-items: center; gap: 12px; }
 .toast.saved { display: grid; gap: 10px; min-width: 300px; padding: 16px 18px; }
+.toast.stored { color: #006455; background: var(--wash); border-color: #b5dfd2; }
 .toast.failed { color: #a12830; background: #ffedeb; border-color: #f3c6c4; }
 .toast-text { min-width: 0; overflow-wrap: anywhere; }
 .thumbnail { width: 92px; height: 52px; flex: none; object-fit: cover; object-position: top left; border: 1px solid var(--line); border-radius: 4px; }

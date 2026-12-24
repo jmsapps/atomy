@@ -1,3 +1,5 @@
+import { CREDENTIAL_ROLES, type CredentialRole, type VaultState } from "./credentials.js";
+
 export const DOCK_EDGES = ["top", "right", "bottom", "left"] as const;
 export type DockEdge = (typeof DOCK_EDGES)[number];
 
@@ -25,6 +27,8 @@ export interface StripView {
 export type ToastContent =
   | { readonly kind: "captured"; readonly caption: string; readonly thumbnail: string | null }
   | { readonly kind: "saved"; readonly title: string; readonly blocks: readonly string[]; readonly viewable: boolean }
+  | { readonly kind: "offer"; readonly fields: readonly string[] }
+  | { readonly kind: "stored"; readonly title: string; readonly detail: string }
   | { readonly kind: "failed"; readonly text: string };
 
 export interface ToastView {
@@ -38,7 +42,13 @@ export interface OperationView {
   readonly text: string;
   readonly issue: string | null;
   readonly refinements: readonly Choice[];
+  readonly source: ValueSource | null;
 }
+
+export type ValueSource =
+  | { readonly kind: "test-data"; readonly value: string }
+  | { readonly kind: "vault"; readonly name: string }
+  | { readonly kind: "unsaved" };
 
 export interface StepSummaryView {
   readonly index: number;
@@ -123,16 +133,20 @@ export interface InsertScreen {
   }[];
 }
 
-export interface DataScreen {
-  readonly id: "data";
-  readonly stepNumber: number;
-  readonly values: readonly {
-    readonly key: number;
-    readonly field: string;
-    readonly value: string;
-    readonly binding: boolean;
-  }[];
-  readonly savedValues: readonly Choice[];
+export interface CredentialScreen {
+  readonly id: "credential";
+  readonly mode: "use" | "create";
+  readonly purpose: "fill" | "link" | "restore";
+  readonly neededBy: string | null;
+  readonly project: string;
+  readonly site: string;
+  readonly field: string;
+  readonly role: CredentialRole;
+  readonly name: string;
+  readonly typed: string;
+  readonly choices: readonly Choice[];
+  readonly vault: { readonly state: VaultState; readonly reason: string | null };
+  readonly busy: boolean;
 }
 
 export interface StepScreen {
@@ -149,8 +163,6 @@ export interface StepScreen {
   readonly block: {
     readonly on: boolean;
     readonly name: string;
-    readonly start: "recorded" | "current";
-    readonly canOpenRecorded: boolean;
     readonly remedy: string | null;
   } | null;
 }
@@ -163,8 +175,6 @@ export interface ReviewScreen {
   readonly group: string;
   readonly groups: readonly Choice[];
   readonly newGroup: string;
-  readonly start: "recorded" | "current";
-  readonly canOpenRecorded: boolean;
   readonly remedy: string | null;
   readonly steps: readonly StepSummaryView[];
   readonly blockers: readonly { readonly step: number; readonly text: string }[];
@@ -185,8 +195,7 @@ export type PanelScreen =
   | InsertScreen
   | { readonly id: "stopped"; readonly insertion: InsertionStopView }
   | { readonly id: "preparing"; readonly label: string }
-  | { readonly id: "credential"; readonly field: string; readonly mode: "use" | "create" }
-  | DataScreen
+  | CredentialScreen
   | StepScreen
   | { readonly id: "unfinished"; readonly number: number; readonly summary: string; readonly earlier: string }
   | { readonly id: "empty" }
@@ -222,6 +231,8 @@ const PLAIN_CONTROLS = [
   "framing",
   "dismiss-toast",
   "view-saved",
+  "save-typed",
+  "dismiss-offer",
 ] as const;
 
 export type RecorderControl =
@@ -233,7 +244,14 @@ export type RecorderControl =
   | { readonly type: "dock"; readonly edge: DockEdge }
   | { readonly type: "pick-modifier"; readonly modifier: PickModifier }
   | { readonly type: "change"; readonly token: string; readonly seq: number; readonly field: string; readonly value: string | boolean }
-  | { readonly type: "act"; readonly token: string; readonly action: string; readonly key: string };
+  | { readonly type: "act"; readonly token: string; readonly action: string; readonly key: string }
+  | {
+      readonly type: "save-value";
+      readonly token: string;
+      readonly role: CredentialRole;
+      readonly name: string;
+      readonly value: string;
+    };
 
 export function parseRecorderControl(raw: string): RecorderControl | null {
   let parsed: unknown;
@@ -281,6 +299,13 @@ export function parseRecorderControl(raw: string): RecorderControl | null {
       const { token, action, key } = record;
       return typeof token === "string" && typeof action === "string"
         ? { type, token, action, key: typeof key === "string" ? key : "" }
+        : null;
+    }
+    case "save-value": {
+      const { token, name, value } = record;
+      const role = CREDENTIAL_ROLES.find((entry) => entry === record["role"]);
+      return typeof token === "string" && typeof name === "string" && typeof value === "string" && role !== undefined
+        ? { type, token, role, name, value }
         : null;
     }
     default:

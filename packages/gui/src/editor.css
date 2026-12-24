@@ -172,3 +172,45 @@ table.grid td button { margin-right: 6px; }
 .multiline {
   white-space: pre-line;
 }
+
+.saved-values { max-width: 720px; }
+.saved-values h2:focus { outline: none; }
+.saved-values-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.saved-values-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 0; }
+.saved-values-list li + li { border-top: 1px solid var(--line); }
+.saved-values-list li > .muted { flex: 1; min-width: 180px; font-size: 13px; overflow-wrap: anywhere; }
+.saved-values-list li > strong { flex: 0 1 200px; overflow-wrap: anywhere; }
+.saved-values-empty { margin-top: 14px; padding: 18px; border: 1px dashed var(--line); border-radius: 8px; }
+.saved-values-empty p { margin: 4px 0 0; }
+.saved-values-flag { padding: 2px 8px; border-radius: 6px; background: #fef0cf; color: #6f4a00; font-size: 13px; font-weight: 600; }
+.saved-values-done { color: var(--ok); font-weight: 600; }
+.saved-values-refused { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: #fdeceb; color: var(--danger); font-weight: 600; }
+.saved-values-hidden { color: var(--muted); min-width: 90px; }
+.saved-values-hidden.dots { font-size: 20px; line-height: 1; letter-spacing: 2px; }
+.missing-value { margin: 14px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.missing-value legend { padding: 0 6px; font-weight: 700; }
+.missing-value p { margin: 0 0 10px; font-size: 13px; overflow-wrap: anywhere; }
+.missing-value-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.missing-value-row + .missing-value-row { margin-top: 12px; }
+.missing-value-row label { display: grid; gap: 4px; flex: 1 1 200px; }
+.missing-value-row :is(input, select) { width: 100%; box-sizing: border-box; }
+.field-label { font-weight: 600; font-size: 13px; }
+.inline-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.inline-field input { flex: 1; min-width: 180px; }
+.inline-field output { flex: 1; min-width: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.actions.spread { justify-content: space-between; }
+button.destructive { background: var(--danger); border-color: var(--danger); }
+button.text-button { background: none; border-color: transparent; color: var(--accent); padding-left: 0; padding-right: 0; }
+button.text-button.danger { color: var(--danger); }
+
+.vault-notice {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid #d9a441;
+  border-radius: 8px;
+  background: #fef7e4;
+}
+.vault-notice p { margin: 4px 0 10px; }
+.vault-notice p:last-child { margin-bottom: 0; }
+.pinned-notice { position: sticky; top: 12px; z-index: 2; }
+.pinned-notice .vault-notice { margin-top: 0; box-shadow: 0 4px 16px #192e3d26; }

@@ -102,6 +102,9 @@ for (const target of TARGETS) {
       await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
         PRACTICE_ACCOUNT.email,
       );
+      await expect(targetPage.getByLabel("Password", { exact: true })).toHaveValue(
+        PRACTICE_ACCOUNT.password,
+      );
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
 

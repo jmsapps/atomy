@@ -1,8 +1,7 @@
 import type { StepScreen } from "@atomy/core";
 import { useEffect, useRef } from "react";
-import { CheckField, ProseField, SelectField, TextField, TextInput, useAct } from "../form";
-import { OperationIssue } from "./Operations";
-import { startChoices } from "./start";
+import { CheckField, ProseField, TextField, TextInput, useAct } from "../form";
+import { OperationIssue, ValueSourceNote } from "./Operations";
 
 export function Step({ screen }: { screen: StepScreen }) {
   const act = useAct();
@@ -33,6 +32,7 @@ export function Step({ screen }: { screen: StepScreen }) {
             <div className="line" key={action.key}>
               <span>{index + 1}</span>
               <TextInput name={`Action ${index + 1} instruction`} field={`action:${action.key}`} value={action.text} />
+              <ValueSourceNote operation={action} />
             </div>
           ))}
         </div>
@@ -54,14 +54,9 @@ export function Step({ screen }: { screen: StepScreen }) {
       ))}
       {block !== null && <CheckField label="Save as Block" field="block" value={block.on} />}
       {block?.on === true && (
-        <div className="cols block-fields" ref={blockFields}>
+        <div className="stack" ref={blockFields}>
           <TextField label="Block name" field="blockName" value={block.name} />
-          <SelectField
-            label="Start"
-            field="blockStart"
-            value={block.start}
-            choices={startChoices(block.canOpenRecorded)}
-          />
+          <small>A block repeats your actions on whatever page is open when you insert it.</small>
         </div>
       )}
       {block?.on === true && block.remedy !== null && (

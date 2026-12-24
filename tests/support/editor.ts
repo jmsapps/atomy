@@ -6,6 +6,7 @@ import {
   RecorderSession,
   TargetController,
   WorkspaceStore,
+  type ProtectedStore,
 } from "@atomy/backend";
 import { resolve } from "node:path";
 import { expect, type Page } from "@playwright/test";
@@ -36,6 +37,7 @@ export interface StartEditorOptions {
   readonly browsers?: BrowserService;
   /** CRED-01: a stand-in protected store. It establishes mapping rules only (U-1). */
   readonly secrets?: FakeProtectedStore;
+  readonly vault?: ProtectedStore;
   /** STORE-02: an image vault, for tests that exchange baselines. */
   readonly assets?: AssetVault;
 }
@@ -58,7 +60,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     recorder,
     store,
     browsers,
-    secrets,
+    secrets: options.vault ?? secrets,
     workspaceId: workspace.id,
     runHeadless: true,
     ...(options.openManager === undefined ? {} : { openManager: options.openManager }),
@@ -92,23 +94,17 @@ export function editorOrigin(editor: RunningEditor): string {
 export interface StepAnswers {
   readonly instruction?: string;
   readonly expected?: string;
-  readonly values?: "save" | "discard";
-  readonly block?: { readonly name: string; readonly start?: string };
+  readonly block?: { readonly name: string };
 }
 
 export async function reviewStep(editor: RunningEditor, answers: StepAnswers = {}): Promise<void> {
   const { panel } = editor;
-  await panel.waitForScreen("data", "step");
-  while (panel.screen === "data") {
-    await panel.click(answers.values === "discard" ? "Discard this edit" : "Save as test data");
-  }
-  if (panel.screen !== "step") return;
+  await panel.waitForScreen("step");
   if (answers.instruction !== undefined) await panel.fill("Instruction", answers.instruction);
   if (answers.expected !== undefined) await panel.fill("Expected result", answers.expected);
   if (answers.block !== undefined) {
     await panel.check("Save as Block");
     await panel.fill("Block name", answers.block.name);
-    if (answers.block.start !== undefined) await panel.choose("Start", answers.block.start);
   }
   await panel.click("Save Step");
 }
@@ -122,11 +118,10 @@ export async function stopRecording(
   editor: RunningEditor,
   page: Page,
   instruction: string,
-  values: "save" | "discard" = "save",
 ): Promise<void> {
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await expect.poll(() => editor.panel.screen === "unfinished" || editor.recorder.mode === "stopped").toBe(true);
   if (editor.panel.screen !== "unfinished") return;
   await editor.panel.click("Save Step");
-  await reviewStep(editor, { instruction, values });
+  await reviewStep(editor, { instruction });
 }

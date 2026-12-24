@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, renameSync } from "node:fs";
 import { parseBlockYaml, parseCaseYaml, parseDatasetYaml, parseSuiteYaml } from "./definition-io.js";
 
-export const STORE_VERSION = 1;
+export const STORE_VERSION = 2;
 
 export class UnreadableStore extends Error {
   constructor(reason: string) {

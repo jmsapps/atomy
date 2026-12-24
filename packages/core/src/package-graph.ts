@@ -1,3 +1,4 @@
+import { canonicalCredentialId } from "./credentials.js";
 import { followsLatest, MAX_BLOCK_DEPTH, type BlockBinding, type BlockDefinition } from "./blocks.js";
 import type { CaseDefinition } from "./definition.js";
 import type { DatasetDefinition } from "./datasets.js";
@@ -66,7 +67,7 @@ function credentialsIn(definition: EntityDefinition): readonly string[] {
   const scan = (value: string | undefined): void => {
     for (const match of (value ?? "").matchAll(CREDENTIAL_REFERENCE)) {
       const alias = match[1]?.trim();
-      if (alias !== undefined && alias !== "") found.push(alias);
+      if (alias !== undefined && alias !== "") found.push(canonicalCredentialId(alias));
     }
   };
 

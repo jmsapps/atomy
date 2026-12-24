@@ -4,8 +4,9 @@
  *
  *   npm run build:app && node scripts/check-portable-launch.mjs
  */
-import { spawn } from "node:child_process";
-import { mkdtemp, readdir, rm, cp, access } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, cp, access } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -50,8 +51,9 @@ function stop(child) {
 }
 
 /** Starts the packaged CLI from `cwd` and returns the editor URL it printed. */
-async function startEditorFrom(installDir, cwd, extraArgs, env = process.env) {
-  const child = run("node", [join(installDir, "server", "cli.js"), "--headless", ...extraArgs], { cwd, env });
+async function startEditorFrom(installDir, cwd, extraArgs, env = process.env, launcher = ["node"]) {
+  const [command, ...prefix] = launcher;
+  const child = run(command, [...prefix, join(installDir, "server", "cli.js"), "--headless", ...extraArgs], { cwd, env });
   let output = "";
   const url = await new Promise((done, failed) => {
     const timer = setTimeout(() => failed(new Error(`editor never printed a URL:\n${output}`)), 30_000);
@@ -71,7 +73,7 @@ async function startEditorFrom(installDir, cwd, extraArgs, env = process.env) {
       failed(new Error(`editor exited with ${code}:\n${output}`));
     });
   });
-  return { child, url, output };
+  return { child, url, log: () => output };
 }
 
 async function driveEditor(url) {
@@ -107,6 +109,126 @@ async function expectBrowserRemedy(url) {
     console.log(`  without a browser it says: ${(await remedy.innerText()).trim()}`);
   } finally {
     await browser.close();
+  }
+}
+
+const OFFLINE = [
+  "/usr/bin/sandbox-exec",
+  "-p",
+  '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))(allow network-outbound (remote unix-socket))',
+  "node",
+];
+const SAVED = { Email: "qa@example.test", Password: "practice-password" };
+
+function security(...args) {
+  execFileSync("/usr/bin/security", args, { stdio: "ignore" });
+}
+
+async function openPracticeCase(page, url) {
+  await page.goto(url);
+  await page.getByText("Connected").waitFor({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", { name: "Open ACC-001" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+}
+
+async function saveAndRun(page, url) {
+  await openPracticeCase(page, url);
+  for (const [field, value] of Object.entries(SAVED)) {
+    const needed = page.getByRole("group", { name: field, exact: true });
+    await needed.getByLabel("New local name").fill(`Practice ${field}`);
+    await needed.getByLabel("New value").fill(value);
+    await needed.getByRole("button", { name: `Save for ${field}` }).click();
+    await needed.getByText("Confirmed.").waitFor({ timeout: 10_000 });
+  }
+  await page.getByRole("button", { name: "Continue run" }).click();
+  await page.locator("#run-outcome", { hasText: "Passed" }).waitFor({ timeout: 30_000 });
+}
+
+async function runAgain(page, url) {
+  await openPracticeCase(page, url);
+  await page.locator("#run-outcome", { hasText: "Passed" }).waitFor({ timeout: 30_000 });
+  if (await page.getByRole("button", { name: "Continue run" }).count()) throw new Error("the restarted editor asked for saved values again");
+}
+
+async function expectNothingReadable(vault, folders, logs) {
+  if ((await filesUnder(vault)).length !== 2) throw new Error("the vault does not hold exactly the two saved values");
+  for (const file of (await Promise.all(folders.map(filesUnder))).flat()) {
+    const bytes = await readFile(file);
+    if (Object.values(SAVED).some((value) => bytes.includes(value))) throw new Error(`a saved value is readable in ${file}`);
+  }
+  if (Object.values(SAVED).some((value) => logs.join("").includes(value))) throw new Error("a saved value reached the log");
+}
+
+async function checkSavedValues(install, workdir, state) {
+  const vault = join(state, "vault");
+  const keychain = join(state, "disposable.keychain-db");
+  const password = randomBytes(12).toString("hex");
+  const library = join(state, "seed-practice-library.mjs.sqlite");
+  const freshLibrary = join(state, "fresh-library.sqlite");
+  const mac = (chosenKeychain) => ["--vault", vault, "--keychain", chosenKeychain];
+  const logs = [];
+  await cp(library, freshLibrary);
+  const browser = await chromium.launch();
+
+  async function withEditor(protection, use) {
+    const editor = await startEditorFrom(
+      install,
+      workdir,
+      ["--workspace", library, ...protection],
+      process.env,
+      OFFLINE,
+    );
+    const page = await browser.newPage();
+    try {
+      await use(page, editor.url);
+    } finally {
+      await page.close();
+      stop(editor.child);
+      const port = Number(new URL(editor.url).port);
+      await waitUntil(async () => !(await listening(port)), 20_000, "the offline editor to stop");
+      logs.push(editor.log());
+    }
+  }
+
+  security("create-keychain", "-p", password, keychain);
+  security("set-keychain-settings", keychain);
+  try {
+    await withEditor(mac(keychain), saveAndRun);
+    console.log("  offline, it saved two values in the vault and ran a case with them");
+
+    await withEditor(mac(keychain), runAgain);
+    console.log("  after a restart it ran again without asking for them");
+
+    security("lock-keychain", keychain);
+    await withEditor(mac(keychain), async (page, url) => {
+      await openPracticeCase(page, url);
+      await page.getByRole("alert").getByText("Saved values are locked.").waitFor({ timeout: 15_000 });
+      await page.getByRole("button", { name: "Saved values", exact: true }).click();
+      await page.getByRole("button", { name: "Unlock" }).waitFor({ timeout: 10_000 });
+    });
+    console.log("  with the keychain locked it refused to run and offered Unlock");
+
+    await withEditor(mac(join(state, "missing.keychain-db")), async (page, url) => {
+      await page.goto(url);
+      await page.getByRole("button", { name: "Saved values", exact: true }).click();
+      await page.getByRole("button", { name: "Check again" }).waitFor({ timeout: 15_000 });
+    });
+    console.log("  without a keychain it explained how to restore access");
+
+    await expectNothingReadable(vault, [state, workdir], logs);
+
+    const windowsVault = join(state, "windows-vault");
+    const windows = ["--vault", windowsVault, "--key-file", join(state, "windows-vault.key")];
+    await cp(freshLibrary, library);
+    await withEditor(windows, saveAndRun);
+    await withEditor(windows, runAgain);
+    await expectNothingReadable(windowsVault, [state, workdir], logs);
+    console.log("  with the Windows key file it saved, ran, restarted and ran again");
+    console.log("  no saved value is readable in the library, vault, run evidence or log");
+  } finally {
+    await browser.close();
+    security("delete-keychain", keychain);
   }
 }
 
@@ -180,7 +302,10 @@ try {
       child.once("exit", (code) => (code === 0 ? done() : failed(new Error(`${script} exited ${code}`))));
     });
   }
+  await Promise.all(["seed-practice-library", "make-poc-store"].map((name) => access(join(state, `${name}.mjs.sqlite`))));
   console.log("  the kit wrote its practice library and POC store");
+
+  if (process.platform === "darwin") await checkSavedValues(install, workdir, state);
 
   console.log("\nThe packaged editor started, opened the Vite practice target, stopped and restarted cleanly.");
 } finally {

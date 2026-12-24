@@ -73,6 +73,14 @@ describe("the recorder controls' own channel (ST-23.1)", () => {
     expect(control(value)).toBeNull();
   });
 
+  it("carries one saved value, and only with a known role", () => {
+    const save = { type: "save-value", token: "t", role: "password", name: "Password", value: "synthetic" };
+    expect(control({ ...save, site: "https://elsewhere.test" })).toEqual(save);
+    expect(control({ ...save, role: "owner" })).toBeNull();
+    expect(control({ ...save, value: undefined })).toBeNull();
+    expect(control({ ...save, token: undefined })).toBeNull();
+  });
+
   it("refuses anything that is not JSON", () => {
     expect(parseRecorderControl("record")).toBeNull();
   });
@@ -100,31 +108,16 @@ describe("saved values over the authenticated channel (CRED-01, ST-6.2)", () => 
     expect(parseCommand({ id: "1", body: { ...SAVE, value: undefined } })).toBeNull();
   });
 
-  it("carries rename, reveal, revoke and fill by reference alone", () => {
-    for (const type of ["reveal-credential", "revoke-credential", "fill-credential"]) {
-      expect(parseCommand({ id: "1", body: { type, referenceId: "cred_1" } })?.body).toEqual({
-        type,
-        referenceId: "cred_1",
-      });
+  it("carries every request about a stored value by its identity alone", () => {
+    for (const type of ["reveal-credential", "revoke-credential", "authenticate-credential"]) {
+      expect(parseCommand({ id: "1", body: { type, valueId: "value-1" } })?.body).toEqual({ type, valueId: "value-1" });
       expect(parseCommand({ id: "1", body: { type } })).toBeNull();
     }
-
-    expect(
-      parseCommand({ id: "1", body: { type: "rename-credential", referenceId: "cred_1", localName: "New" } })
-        ?.body,
-    ).toEqual({ type: "rename-credential", referenceId: "cred_1", localName: "New" });
-    expect(parseCommand({ id: "1", body: { type: "cancel-credential-request" } })?.body).toEqual({
-      type: "cancel-credential-request",
-    });
-  });
-
-  it("never lets a fill command carry the value itself", () => {
-    const parsed = parseCommand({
-      id: "1",
-      body: { type: "fill-credential", referenceId: "cred_1", value: "practice-password" },
-    });
-
-    expect(JSON.stringify(parsed)).not.toContain("practice-password");
+    const rename = { type: "rename-credential", valueId: "value-1", localName: "New" };
+    expect(parseCommand({ id: "1", body: rename })?.body).toEqual(rename);
+    const update = { type: "update-credential", valueId: "value-1", value: "changed" };
+    expect(parseCommand({ id: "1", body: update })?.body).toEqual(update);
+    expect(parseCommand({ id: "1", body: { ...update, value: 1 } })).toBeNull();
   });
 });
 

@@ -75,7 +75,7 @@ await cp("fixtures/shared", join(OUT, "practice", "shared"), { recursive: true }
 await cp("fixtures/vite-react-app", join(OUT, "practice", "vite-react-app"), {
   recursive: true,
   filter: (path) =>
-    !path.includes("node_modules") && !path.includes("/dist") && !path.endsWith(".test.ts"),
+    !path.includes("node_modules") && basename(path) !== "dist" && !path.endsWith(".test.ts"),
 });
 
 await cp("fixtures/m7", join(OUT, "practice", "m7"), { recursive: true });

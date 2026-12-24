@@ -2,6 +2,8 @@ import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   BlockDefinition,
+  CommandBody,
+  CredentialEntry,
   BrowserInstallation,
   BrowserSettings,
   LibraryGroupRow,
@@ -63,11 +65,8 @@ import { StepProperties } from "./workspace/StepProperties.js";
 import { StepBuilder } from "./workspace/StepBuilder.js";
 import { RecoveryPanel } from "./workspace/RecoveryPanel.js";
 import { PublishPanel } from "./workspace/PublishPanel.js";
-import {
-  SavedValuePanel,
-  type PendingCredentialRequest,
-  type SavedValueEntry,
-} from "./workspace/SavedValuePanel.js";
+import { SavedValuesPage } from "./workspace/SavedValuesPage.js";
+import { VaultNotice, type VaultView } from "./workspace/VaultNotice.js";
 import { MissingValuesPanel } from "./workspace/MissingValuesPanel.js";
 import { DataPanel } from "./workspace/DataPanel.js";
 
@@ -98,7 +97,7 @@ const RESERVED = [
   { id: "settings", label: "Settings", note: "Profiles and retention arrive with settings." },
 ] as const;
 
-type Place = "case" | "reports" | "blocks" | "data" | (typeof RESERVED)[number]["id"];
+type Place = "case" | "reports" | "blocks" | "data" | "values" | (typeof RESERVED)[number]["id"];
 type Tab = "instructions" | "results";
 
 function instructionOf(workspace: ReturnType<typeof useWorkspace>, stepId: string): string {
@@ -128,12 +127,9 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [pauseReason, setPauseReason] = useState<string | null>(null);
   const [missingValues, setMissingValues] = useState<{ caseUuid: string; missing: readonly MissingBinding[] } | null>(null);
   const requestedRun = useRef<() => void>(() => undefined);
-  const [savedValues, setSavedValues] = useState<readonly SavedValueEntry[]>([]);
-  const [vault, setVault] = useState<{ available: boolean; reason: string | null }>({
-    available: false,
-    reason: null,
-  });
-  const [pendingCredential, setPendingCredential] = useState<PendingCredentialRequest | null>(null);
+  const [savedValues, setSavedValues] = useState<readonly CredentialEntry[]>([]);
+  const [authenticates, setAuthenticates] = useState(true);
+  const [vault, setVault] = useState<VaultView>({ state: "ready", reason: null });
   const [recorderBoundaries, setRecorderBoundaries] = useState<RecorderBoundaryMessage[]>([]);
   const [offeredCase, setOfferedCase] = useState<{ uuid: string; name: string } | null>(null);
   const [recordings, setRecordings] = useState<readonly RecoverableRecording[]>([]);
@@ -161,7 +157,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   const [publishing, setPublishing] = useState(false);
   // PROJ-05: definitions Save as Block staged, published with the case (ST-8.3).
   const [stagedBlocks, setStagedBlocks] = useState<readonly BlockDefinition[]>([]);
-  const [revealed, setRevealed] = useState<{ referenceId: string; value: string } | null>(null);
+  const [revealed, setRevealed] = useState<{ valueId: string; value: string } | null>(null);
   const [recordingKind, setRecordingKind] = useState<"case" | "block">("case");
   const [kindLocked, setKindLocked] = useState(false);
   const [credentialsSet, setCredentialsSet] = useState(false);
@@ -387,11 +383,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       }
       if (event.type === "credentials") {
         setSavedValues(event.entries);
-        setVault({ available: event.store.available, reason: event.store.reason });
+        setVault(event.vault);
+        setAuthenticates(event.authenticates);
         return;
       }
       if (event.type === "credential-revealed") {
-        setRevealed({ referenceId: event.referenceId, value: event.value });
+        setRevealed({ valueId: event.valueId, value: event.value });
         return;
       }
       if (event.type === "credentials-missing") {
@@ -545,7 +542,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         setPauseReason(event.pauseReason);
         setRecordingKind(event.kind);
         setKindLocked(event.kindLocked);
-        setPendingCredential(event.pendingCredential);
         setRecorderBoundaries([...event.boundaries]);
         setInsertion(event.insertion);
         setPreparing(event.preparing);
@@ -691,6 +687,12 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     setBusy(false);
     return result;
   }, []);
+
+  const sendQuietly = useCallback(
+    async (body: CommandBody) => await channel.current?.send(body),
+    [],
+  );
+  const hideRevealed = useCallback(() => setRevealed(null), []);
 
   const showCase = useCallback((caseUuid: string): void => {
     setOfferedCase(null);
@@ -887,11 +889,25 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       void send({ type: "list-datasets" });
       return;
     }
+    if (place === "values") {
+      void send({ type: "list-projects" });
+      void send({ type: "list-credentials" });
+      return;
+    }
     if (place !== "library" && place !== "suites" && place !== "reports") return;
     void send({ type: "list-cases" });
     void send({ type: "list-collections" });
     void send({ type: "list-projects" });
   }, [connected, place, send]);
+  const currentProject = projects.find((project) => project.current)?.name ?? "This project";
+  const vaultNotice = (
+    <VaultNotice
+      vault={vault}
+      busy={busy}
+      onUnlock={() => void send({ type: "unlock-vault" })}
+      onCheckAgain={() => void send({ type: "list-credentials" })}
+    />
+  );
   const recordable = connected && targetState === "open";
   const mode = workspace.mode;
 
@@ -959,6 +975,14 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           >
             Reports
           </button>
+          <button
+            type="button"
+            className={`rail-item${place === "values" ? " current" : ""}`}
+            aria-current={place === "values" ? "page" : undefined}
+            onClick={() => setPlace("values")}
+          >
+            Saved values
+          </button>
           {RESERVED.map((item) => (
             <button
               key={item.id}
@@ -986,8 +1010,23 @@ export function EditorApp({ token }: { token: string }): ReactNode {
               </div>
             </div>
           )}
+          {place !== "values" && savedValues.some((entry) => entry.stored) && (
+            <div className="pinned-notice">{vaultNotice}</div>
+          )}
           {place !== "case" ? (
-            place === "reports" ? (
+            place === "values" ? (
+              <SavedValuesPage
+                key={currentProject}
+                projectName={currentProject}
+                entries={savedValues}
+                ready={vault.state === "ready"}
+                  authenticates={authenticates}
+                notice={vaultNotice}
+                revealed={revealed}
+                onHide={hideRevealed}
+                send={sendQuietly}
+              />
+            ) : place === "reports" ? (
               <ReportsPanel
                 cases={library}
                 busy={busy}
@@ -1089,10 +1128,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 <MissingValuesPanel
                   missing={collectionPreview.missing}
                   entries={savedValues}
-                  available={vault.available}
+                  notice={vaultNotice}
+                  ready={vault.state === "ready"}
                   busy={busy}
-                  onUse={(entry, fromReferenceId) =>
-                    void send({ type: "bind-credential", referenceId: entry.referenceId, fromReferenceId,
+                  onUse={(entry, fromValueId) =>
+                    void send({ type: "bind-credential", referenceId: entry.referenceId, fromValueId,
                       role: entry.role, site: entry.site, field: entry.field })}
                   onCreate={(entry, localName, value) =>
                     void send({ type: "save-credential", referenceId: entry.referenceId, role: entry.role,
@@ -1662,47 +1702,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 busy={busy}
                 onRecover={(sessionId) => void send({ type: "recover-recording", sessionId })}
                 onDiscard={(sessionId) => void send({ type: "discard-recording", sessionId })}
-              />
-
-              <SavedValuePanel
-                request={pendingCredential}
-                entries={savedValues}
-                store={vault}
-                busy={busy}
-                revealed={revealed}
-                onCancel={() => {
-                  setRevealed(null);
-                  void send({ type: "cancel-credential-request" });
-                }}
-                onSave={(details) => {
-                  if (pendingCredential === null) return;
-                  void (async () => {
-                    const saved = await send({
-                      type: "save-credential",
-                      referenceId: null,
-                      role: details.role,
-                      site: pendingCredential.site,
-                      field: pendingCredential.field,
-                      localName: details.localName,
-                      value: details.value,
-                    });
-                    if (saved?.ok === false) setError(saved.error ?? "That value could not be saved.");
-                  })();
-                }}
-                onUse={(referenceId) => {
-                  void (async () => {
-                    const filled = await send({ type: "fill-credential", referenceId });
-                    if (filled?.ok === false) setError(filled.error ?? "That field could not be filled.");
-                  })();
-                }}
-                onRename={(referenceId, localName) =>
-                  void send({ type: "rename-credential", referenceId, localName })
-                }
-                onReveal={(referenceId) => void send({ type: "reveal-credential", referenceId })}
-                onRevoke={(referenceId) => {
-                  setRevealed(null);
-                  void send({ type: "revoke-credential", referenceId });
-                }}
               />
 
               <RecordingPanel
@@ -2308,10 +2307,11 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                     <MissingValuesPanel
                       missing={missingValues.missing}
                       entries={savedValues}
-                      available={vault.available}
+                      notice={vaultNotice}
+                  ready={vault.state === "ready"}
                       busy={busy}
-                      onUse={(entry, fromReferenceId) =>
-                        void send({ type: "bind-credential", referenceId: entry.referenceId, fromReferenceId,
+                      onUse={(entry, fromValueId) =>
+                        void send({ type: "bind-credential", referenceId: entry.referenceId, fromValueId,
                           role: entry.role, site: entry.site, field: entry.field })}
                       onCreate={(entry, localName, value) =>
                         void send({ type: "save-credential", referenceId: entry.referenceId, role: entry.role,

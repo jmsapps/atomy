@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 async function workspaceStore() {
@@ -68,7 +68,7 @@ export async function seedPracticeLibrary(file, origin = "http://127.0.0.1:5174"
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [file, origin] = process.argv.slice(2);
   if (file === undefined) {
     console.error("usage: node seed-practice-library.mjs <new-file.sqlite> [practice-origin]");

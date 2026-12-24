@@ -6,6 +6,8 @@ import {
   suggestedExpectation,
   type BlockInput,
   type Choice,
+  type CredentialRole,
+  type CredentialScreen,
   type DockEdge,
   type InsertScreen,
   type OperationView,
@@ -37,13 +39,13 @@ import {
   openCheck,
   openStep,
   operationView,
-  opensRecordedPage,
   stepScreen,
   type CheckForm,
   type StepForm,
 } from "./recorder-forms.js";
 import type { RecorderHost, SurfaceName } from "./recorder-host.js";
 import type { RecorderSession, RecordingCheckpoint } from "./recorder-session.js";
+import type { VaultStatus } from "./secret-store.js";
 import { locatorFor } from "./step-execution.js";
 
 export interface BlockOption {
@@ -59,7 +61,6 @@ export interface RecordingPublication {
   readonly tcid: string;
   readonly groupId: string | null;
   readonly newGroupName: string;
-  readonly start: "recorded" | "current";
 }
 
 export interface PublishedRecording {
@@ -68,12 +69,35 @@ export interface PublishedRecording {
   readonly blocks: readonly string[];
 }
 
+export interface SavedValueDetails {
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly field: string;
+  readonly localName: string;
+  readonly value: string;
+  readonly referenceId?: string;
+}
+
+export interface NeededValue {
+  readonly referenceId: string;
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly field: string;
+}
+
 export interface RecorderServices {
   blocks(): readonly BlockOption[];
   blockNames(): readonly string[];
   caseIds(): readonly string[];
   groups(): readonly { readonly id: string; readonly name: string }[];
-  savedValues(site: string): readonly Choice[];
+  projectName(): string;
+  savedValues(site: string, role?: CredentialRole): readonly Choice[];
+  savedName(referenceId: string): string | null;
+  vault(): Promise<VaultStatus>;
+  unlockVault(): Promise<VaultStatus>;
+  saveValue(details: SavedValueDetails): Promise<string>;
+  fillValue(referenceId: string, site: string): Promise<void>;
+  neededValues(uuid: string, bindings: Readonly<Record<string, string>>): Promise<readonly NeededValue[]>;
   insertBlock(uuid: string, bindings: Readonly<Record<string, string>>): Promise<void>;
   checkpoint(): void;
   recordings(): readonly RecoverableView[];
@@ -83,12 +107,21 @@ export interface RecorderServices {
   viewCase?: (uuid: string) => "shown" | "opened";
 }
 
+const NO_VAULT: VaultStatus = { state: "unsupported", reason: "Saved values are not available here." };
+
 const NO_SERVICES: RecorderServices = {
   blocks: () => [],
   blockNames: () => [],
   caseIds: () => [],
   groups: () => [],
+  projectName: () => "",
   savedValues: () => [],
+  savedName: () => null,
+  vault: () => Promise.resolve(NO_VAULT),
+  unlockVault: () => Promise.resolve(NO_VAULT),
+  saveValue: () => Promise.reject(new Error("Saved values are not available here.")),
+  fillValue: () => Promise.reject(new Error("Saved values are not available here.")),
+  neededValues: () => Promise.resolve([]),
   insertBlock: () => Promise.reject(new Error("Blocks are not available.")),
   checkpoint: () => undefined,
   recordings: () => [],
@@ -113,10 +146,20 @@ interface InsertForm {
   readonly bindings: Map<string, string>;
 }
 
-interface DataForm {
-  readonly finishing: boolean;
-  readonly values: Map<number, string>;
-  binding: number | null;
+interface ValueForm {
+  readonly origin:
+    | { readonly kind: "field"; readonly event: RecorderEvent }
+    | { readonly kind: "typed"; readonly key: number }
+    | { readonly kind: "needed"; readonly referenceId: string; readonly blockName: string; readonly insert: InsertForm };
+  readonly returnTo: Work | null;
+  readonly field: string;
+  readonly site: string;
+  readonly role: CredentialRole;
+  readonly name: string;
+  readonly typed: string;
+  mode: "use" | "create";
+  vault: VaultStatus;
+  busy: boolean;
 }
 
 interface ReviewForm {
@@ -124,7 +167,6 @@ interface ReviewForm {
   tcid: string | null;
   group: string;
   newGroup: string;
-  start: "recorded" | "current";
   saving: boolean;
   confirmingDiscard: boolean;
 }
@@ -136,8 +178,7 @@ type Work =
   | { readonly id: "insert"; readonly form: InsertForm }
   | { readonly id: "stopped" }
   | { readonly id: "preparing"; readonly label: string }
-  | { readonly id: "credential" }
-  | { readonly id: "data"; readonly form: DataForm }
+  | { readonly id: "credential"; readonly form: ValueForm }
   | { readonly id: "step"; readonly form: StepForm; readonly returnTo: "review" | "timeline" | null }
   | { readonly id: "unfinished" }
   | { readonly id: "empty" }
@@ -145,7 +186,7 @@ type Work =
 
 export type RecordingDestination = "browser" | "draft" | "replacement";
 
-const TOAST_MS = { captured: 8000, saved: 20_000, failed: 20_000 } as const;
+const TOAST_MS = { captured: 8000, saved: 20_000, offer: 0, stored: 8000, failed: 20_000 } as const;
 
 function describe(cause: unknown): string {
   return cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
@@ -175,6 +216,7 @@ export class RecorderDesk {
   #toast: ToastContent | null = null;
   #toastTimer: NodeJS.Timeout | null = null;
   #framingKey: number | null = null;
+  #declinedOffer = new Set<number>();
   #savedCase: string | null = null;
   #error: string | null = null;
   #notice: string | null = null;
@@ -354,9 +396,6 @@ export class RecorderDesk {
 
   #sessionChanged(): void {
     if (this.#session.pendingOperations > 0) this.#editing = false;
-    if (this.#work.id === "credential" && this.#session.pendingCredential === null) {
-      void this.#enqueue(() => this.#retreat());
-    }
     if (this.#session.insertion !== null && this.#work.id !== "stopped") {
       this.#show({ id: "stopped" });
       void this.#enqueue(() => this.#openPanel());
@@ -367,6 +406,7 @@ export class RecorderDesk {
   async #apply(surface: SurfaceName, control: RecorderControl): Promise<void> {
     switch (control.type) {
       case "expand":
+        if (this.#session.mode === "recording") await this.#session.flushPendingEdits(this.#page());
         if (!this.#hasDecision) this.#show({ id: "timeline", confirmingCancel: false });
         return this.#openPanel();
       case "collapse":
@@ -413,6 +453,17 @@ export class RecorderDesk {
         return;
       case "view-saved":
         return this.#viewSaved();
+      case "save-typed":
+        await this.#saveNextTyped(null);
+        return;
+      case "dismiss-offer":
+        for (const { key } of this.#session.unsavedSignIn()) this.#declinedOffer.add(key);
+        return;
+      case "save-value":
+        if (control.token === this.#token && this.#work.id === "credential") {
+          await this.#storeValue(this.#work.form, control);
+        }
+        return;
       case "change":
         this.#acknowledged = control.seq;
         if (control.token === this.#token) await this.#change(control.field, control.value);
@@ -489,8 +540,7 @@ export class RecorderDesk {
       case "insert":
         return this.#retreat();
       case "credential":
-        this.#session.cancelCredentialRequest();
-        return;
+        return this.#cancelValue(this.#work.form);
       default:
         return this.#collapse();
     }
@@ -505,7 +555,8 @@ export class RecorderDesk {
     this.#clearToast();
     this.#destination = this.#session.kind === "case" ? destination : "browser";
     this.#editing = false;
-    await this.#session.start(page);
+    this.#declinedOffer.clear();
+    await this.#session.start(page, { standalone: this.#destination === "browser" });
     this.#show({ id: "timeline", confirmingCancel: false });
     if (this.#panelOpen) await this.#closePanel();
   }
@@ -640,6 +691,172 @@ export class RecorderDesk {
     await this.#openPanel();
   }
 
+  readonly #savedName = (referenceId: string): string | null => this.services.savedName(referenceId);
+
+  async #askForField(event: RecorderEvent, mode: "use" | "create"): Promise<void> {
+    await this.#session.flushPendingEdits(this.#page());
+    if (!this.#session.requestCredential(event, mode)) return;
+    const { field, site, role } = this.#session.pendingCredential!;
+    await this.#openValue({
+      origin: { kind: "field", event },
+      returnTo: null,
+      field: field === "" ? "this field" : field,
+      site,
+      role,
+      typed: this.#session.typedInto(event),
+      mode,
+    });
+  }
+
+  async #saveTyped(key: number, returnTo: Work | null): Promise<void> {
+    const typed = this.#session.typedValue(key);
+    if (typed === null) throw new Error("That value is no longer part of this recording.");
+    await this.#openValue({
+      origin: { kind: "typed", key },
+      returnTo,
+      field: typed.field,
+      site: typed.site,
+      role: typed.role,
+      typed: typed.value,
+      mode: this.services.savedValues(typed.site, typed.role).length > 0 ? "use" : "create",
+    });
+  }
+
+  async #saveNextTyped(returnTo: Work | null): Promise<boolean> {
+    const next = this.#session.unsavedSignIn().find(({ key }) => !this.#declinedOffer.has(key));
+    if (next === undefined) return false;
+    await this.#saveTyped(next.key, returnTo);
+    return true;
+  }
+
+  async #openValue(asked: Omit<ValueForm, "name" | "vault" | "busy">): Promise<void> {
+    const named = asked.field === "this field" ? "Saved value" : asked.field;
+    const taken = this.services.savedValues(asked.site).map((choice) => choice.label);
+    const form: ValueForm = {
+      ...asked,
+      name: taken.includes(named) ? nextName(named, taken) : named,
+      vault: await this.services.vault(),
+      busy: false,
+    };
+    this.#clearToast();
+    this.#show({ id: "credential", form });
+    await this.#openPanel();
+  }
+
+  #credentialScreen(form: ValueForm): CredentialScreen {
+    return {
+      id: "credential",
+      mode: form.mode,
+      purpose: ({ field: "fill", typed: "link", needed: "restore" } as const)[form.origin.kind],
+      neededBy: form.origin.kind === "needed" ? form.origin.blockName : null,
+      project: this.services.projectName(),
+      site: form.site,
+      field: form.field,
+      role: form.role,
+      name: form.name,
+      typed: form.typed,
+      choices: form.origin.kind === "needed" ? [] : this.services.savedValues(form.site, form.role),
+      vault: form.vault,
+      busy: form.busy,
+    };
+  }
+
+  async #actOnValue(form: ValueForm, action: string, key: string): Promise<void> {
+    if (action === "cancel") return this.#cancelValue(form);
+    if (action === "bind") return this.#applyValue(form, key, false);
+    if (action === "use" || action === "create") {
+      this.#show({ id: "credential", form: { ...form, mode: action } });
+      return;
+    }
+    if (action !== "unlock" && action !== "check-vault") return;
+    await this.#whileBusy(form, async () => {
+      form.vault = await (action === "unlock" ? this.services.unlockVault() : this.services.vault());
+    });
+  }
+
+  async #whileBusy<T>(form: ValueForm, work: () => Promise<T>): Promise<T> {
+    form.busy = true;
+    this.#render();
+    try {
+      return await work();
+    } finally {
+      form.busy = false;
+    }
+  }
+
+  async #storeValue(form: ValueForm, entered: Extract<RecorderControl, { type: "save-value" }>): Promise<void> {
+    const { site, field } = form;
+    const { role, value } = entered;
+    const localName = entered.name.trim();
+    const referenceId = await this.#whileBusy(form, async () => {
+      try {
+        return await this.services.saveValue({
+          role,
+          site,
+          field,
+          localName,
+          value,
+          ...(form.origin.kind === "needed" ? { referenceId: form.origin.referenceId } : {}),
+        });
+      } catch (cause) {
+        form.vault = await this.services.vault();
+        throw cause;
+      }
+    });
+    await this.#applyValue({ ...form, role, mode: "use" }, referenceId, true);
+  }
+
+  async #applyValue(form: ValueForm, referenceId: string, stored: boolean): Promise<void> {
+    const name = this.services.savedName(referenceId) ?? form.name;
+    if (form.origin.kind === "needed") {
+      this.#notify({ kind: "stored", title: `${form.field} saved to your vault`, detail: `${name} · ${form.site}` });
+      this.#show({ id: "insert", form: form.origin.insert });
+      return this.#insert(form.origin.insert);
+    }
+    if (form.origin.kind === "typed") {
+      this.#session.bindTyped(form.origin.key, referenceId);
+      this.#checkpoint();
+    } else {
+      try {
+        await this.services.fillValue(referenceId, form.site);
+      } catch (cause) {
+        const reason = describe(cause);
+        const explained = stored ? `${name} is saved in your vault, but ${form.field} wasn’t filled. ${reason}` : reason;
+        if (this.#session.pendingCredential !== null) {
+          if (stored) this.#show({ id: "credential", form });
+          throw new Error(explained);
+        }
+        await this.#retreat();
+        this.#notify({ kind: "failed", text: explained });
+        return;
+      }
+    }
+    await this.#leaveValue(form);
+    const filled = form.origin.kind === "field";
+    this.#notify({
+      kind: "stored",
+      title: stored
+        ? `${form.field} saved to your vault${filled ? " and filled" : ""}`
+        : `${form.field} ${filled ? "filled" : "linked"} from your vault`,
+      detail: `${name} · ${form.site}`,
+    });
+  }
+
+  async #leaveValue(form: ValueForm): Promise<void> {
+    if (form.returnTo !== null) {
+      this.#show(form.returnTo);
+      return;
+    }
+    if (form.origin.kind === "typed" && (await this.#saveNextTyped(null))) return;
+    await this.#retreat();
+  }
+
+  async #cancelValue(form: ValueForm): Promise<void> {
+    if (form.origin.kind === "field") this.#session.cancelCredentialRequest();
+    if (form.returnTo !== null) this.#show(form.returnTo);
+    else await this.#retreat();
+  }
+
   async #addCheck(form: CheckForm): Promise<void> {
     form.matchCount = await this.#countMatches(form.event.target, form);
     if (checkProblem(form) !== null) return;
@@ -677,17 +894,12 @@ export class RecorderDesk {
   }
 
   #reviewPending(finishing: boolean): void {
-    const values = this.#session.pendingValues;
-    if (values.length > 0) {
-      this.#show({
-        id: "data",
-        form: { finishing, binding: null, values: new Map(values.map((entry) => [entry.key, entry.value])) },
-      });
-      return;
-    }
     this.#show({
       id: "step",
-      form: openStep(this.#session.operations("pending"), { index: null, finishing }),
+      form: openStep(this.#session.operations("pending"), {
+        index: null,
+        finishing,
+      }),
       returnTo: null,
     });
   }
@@ -725,7 +937,7 @@ export class RecorderDesk {
 
   async #confirmStep(form: StepForm, returnTo: "review" | "timeline" | null): Promise<void> {
     const blocked = this.#operationsFor(form)
-      .map(operationView)
+      .map((operation) => operationView(operation))
       .find((view) => view.issue !== null);
     if (blocked !== undefined) throw new Error(`Resolve “${blocked.text}” before saving this step.`);
     if ([...form.actions.values()].some((text) => text.trim() === "")) {
@@ -746,12 +958,21 @@ export class RecorderDesk {
       return;
     }
 
+    if (form.blockOn && this.#session.pendingOperations === 0) {
+      throw new Error("There are no actions in this step to save as a block.");
+    }
     const name = form.blockOn ? this.#requireBlockName(form.blockName) : "";
     const prepared = this.#session.edit !== null;
     const saved = await this.#session.confirmSaveStep(this.#page(), {
       ...details,
       ...(form.blockOn
-        ? { block: { uuid: randomUUID(), id: this.#blockId(name), name, start: form.blockStart } }
+        ? {
+            block: {
+              uuid: randomUUID(),
+              id: this.#blockId(name),
+              name,
+            },
+          }
         : {}),
       ...(form.finishing
         ? { pauseAfter: "Capture has stopped while you review this recording." }
@@ -827,7 +1048,6 @@ export class RecorderDesk {
       tcid: null,
       group: "",
       newGroup: "",
-      start: opensRecordedPage(this.#session.operations(0)) ? "recorded" : "current",
       saving: false,
       confirmingDiscard: false,
     };
@@ -889,8 +1109,6 @@ export class RecorderDesk {
         ...this.services.groups().map((group) => ({ value: group.id, label: group.name })),
       ],
       newGroup: form.newGroup,
-      start: form.start,
-      canOpenRecorded: opensRecordedPage(this.#session.operations(0)),
       remedy,
       steps,
       blockers,
@@ -918,7 +1136,6 @@ export class RecorderDesk {
         tcid: screen.kind === "block" ? this.#blockId(form.name.trim()) : screen.tcid.trim(),
         groupId: form.group === "" || form.group === "new" ? null : form.group,
         newGroupName: form.group === "new" ? form.newGroup.trim() : "",
-        start: form.start,
       });
     } finally {
       form.saving = false;
@@ -963,11 +1180,23 @@ export class RecorderDesk {
       (input) => input.required && (form.bindings.get(input.name) ?? input.default ?? "") === "",
     );
     if (missing !== undefined) throw new Error(`${missing.label ?? missing.name} is required.`);
+    const bindings = Object.fromEntries(form.bindings);
+    const [needed] = await this.services.neededValues(block.uuid, bindings);
+    if (needed !== undefined) {
+      const { referenceId, ...asked } = needed;
+      return this.#openValue({
+        ...asked,
+        origin: { kind: "needed", referenceId, blockName: block.name, insert: form },
+        returnTo: { id: "insert", form },
+        typed: "",
+        mode: "create",
+      });
+    }
     await this.#session.flushPendingEdits(this.#page());
     this.#show({ id: "preparing", label: `Running ${block.name}` });
     this.#render();
     try {
-      await this.services.insertBlock(block.uuid, Object.fromEntries(form.bindings));
+      await this.services.insertBlock(block.uuid, bindings);
     } catch (cause) {
       this.#show({ id: "insert", form });
       throw cause;
@@ -994,9 +1223,6 @@ export class RecorderDesk {
         if (name === "query") work.form.query = text;
         if (name === "input") work.form.bindings.set(key, text);
         return;
-      case "data":
-        if (name === "value") work.form.values.set(Number(key), text);
-        return;
       case "step":
         return this.#changeStep(work.form, name, key, value);
       case "review": {
@@ -1005,7 +1231,6 @@ export class RecorderDesk {
         if (name === "tcid") form.tcid = text;
         if (name === "group") form.group = text;
         if (name === "newGroup") form.newGroup = text;
-        if (name === "start") form.start = text === "recorded" ? "recorded" : "current";
         return;
       }
       default:
@@ -1039,7 +1264,6 @@ export class RecorderDesk {
     if (name === "caption" && form.captions.has(Number(key))) form.captions.set(Number(key), text);
     if (name === "block") form.blockOn = value === true;
     if (name === "blockName") form.blockName = text;
-    if (name === "blockStart") form.blockStart = text === "recorded" ? "recorded" : "current";
     if (name === "refine") {
       const operation = this.#operationsFor(form).find((entry) => entry.key === Number(key));
       this.#session.refineOperation(Number(key), operation?.within[Number(text)]);
@@ -1055,13 +1279,11 @@ export class RecorderDesk {
         if (action === "confirm") return this.#addCheck(work.form);
         if (action === "cancel") return this.#retreat();
         if (action === "use-saved" || action === "create-saved") {
-          if (!this.#session.requestCredential(work.form.event, action === "use-saved" ? "use" : "create")) return;
-          this.#show({ id: "credential" });
+          return this.#askForField(work.form.event, action === "use-saved" ? "use" : "create");
         }
         return;
       case "credential":
-        if (action === "cancel") this.#session.cancelCredentialRequest();
-        return;
+        return this.#actOnValue(work.form, action, key);
       case "framing":
         if (action === "retake") return this.#saveFraming(work.form, true);
         if (action === "confirm") return this.#saveFraming(work.form, false);
@@ -1079,8 +1301,6 @@ export class RecorderDesk {
         if (action === "confirm") return this.#resume();
         if (action === "cancel") return this.#cancelRecording();
         return;
-      case "data":
-        return this.#actOnData(work.form, action, key);
       case "step":
         return this.#actOnStep(work.form, work.returnTo, action, key);
       case "unfinished":
@@ -1112,6 +1332,8 @@ export class RecorderDesk {
       case "discard-operation":
         this.#session.discardOperation(Number(key));
         return;
+      case "save-typed":
+        return this.#saveTyped(Number(key), work);
       case "edit-step":
         this.#editStep(Number(key), "timeline");
         return;
@@ -1131,28 +1353,6 @@ export class RecorderDesk {
       default:
         return;
     }
-  }
-
-  async #actOnData(form: DataForm, action: string, key: string): Promise<void> {
-    const value = Number(key);
-    if (action === "cancel") return this.#cancelReview();
-    if (action === "confirm") {
-      for (const [entry, text] of form.values) this.#session.decideValue(entry, { kind: "save", value: text });
-      form.values.clear();
-    }
-    if (action === "discard") {
-      this.#session.decideValue(value, { kind: "discard" });
-      form.values.delete(value);
-    }
-    if (action === "use-saved") form.binding = form.binding === value ? null : value;
-    if (action === "bind" && form.binding !== null) {
-      this.#session.decideValue(form.binding, { kind: "bind", referenceId: key });
-      form.values.delete(form.binding);
-      form.binding = null;
-    }
-    if (form.values.size > 0) return;
-    if (this.#session.pendingOperations === 0) return this.#cancelReview();
-    this.#reviewPending(form.finishing);
   }
 
   #editStep(index: number, returnTo: "review" | "timeline"): void {
@@ -1177,6 +1377,7 @@ export class RecorderDesk {
     key: string,
   ): Promise<void> {
     if (action === "confirm") return this.#confirmStep(form, returnTo);
+    if (action === "save-typed") return this.#saveTyped(Number(key), this.#work);
     if (action === "use-block-name") {
       form.blockName = this.#blockRemedy(form.blockName) ?? form.blockName;
       return;
@@ -1243,6 +1444,19 @@ export class RecorderDesk {
     }
   }
 
+  get #visibleToast(): ToastContent | null {
+    return this.#toast ?? this.#offer;
+  }
+
+  get #offer(): ToastContent | null {
+    if (this.#activity() !== "recording" || this.#hasDecision) return null;
+    const fields = this.#session
+      .unsavedSignIn()
+      .filter((typed) => !this.#declinedOffer.has(typed.key))
+      .map((typed) => typed.field);
+    return fields.length === 0 ? null : { kind: "offer", fields };
+  }
+
   #clearToast(): void {
     if (this.#toastTimer !== null) clearTimeout(this.#toastTimer);
     this.#toastTimer = null;
@@ -1261,12 +1475,12 @@ export class RecorderDesk {
         .map((operation) => operation.step.caption ?? "Current view")
         .join(", "),
       block: boundary.block?.name ?? null,
-      operations: operations.map(operationView),
+      operations: operations.map((operation) => operationView(operation, this.#savedName)),
     };
   }
 
   #timelineOperation(operation: ReturnType<RecorderSession["operations"]>[number]): OperationView {
-    const view = operationView(operation);
+    const view = operationView(operation, this.#savedName);
     return operation.step.kind === "assert" && operation.step.description === undefined
       ? { ...view, text: suggestedExpectation(operation.step) }
       : view;
@@ -1344,28 +1558,13 @@ export class RecorderDesk {
         };
       }
       case "credential":
-        return {
-          id: "credential",
-          field: session.pendingCredential?.field ?? "this field",
-          mode: session.pendingCredential?.mode ?? "use",
-        };
-      case "data":
-        return {
-          id: "data",
-          stepNumber: session.boundaries.length + 1,
-          values: session.pendingValues.map((entry) => ({
-            key: entry.key,
-            field: entry.field,
-            value: work.form.values.get(entry.key) ?? entry.value,
-            binding: work.form.binding === entry.key,
-          })),
-          savedValues: this.services.savedValues(new URL(this.#page().url()).origin),
-        };
+        return this.#credentialScreen(work.form);
       case "step":
         return stepScreen(work.form, this.#operationsFor(work.form), {
           number: (work.form.index ?? session.boundaries.length) + 1,
           offersBlock: session.kind === "case" && work.form.index === null,
           blockRemedy: work.form.blockOn ? this.#blockRemedy(work.form.blockName) : null,
+          savedName: this.#savedName,
         });
       case "unfinished": {
         const pending = session.operations("pending").filter((operation) => operation.key !== 0);
@@ -1402,9 +1601,7 @@ export class RecorderDesk {
       case "stopped":
         return `${screen.insertion.name} stopped`;
       case "credential":
-        return screen.mode === "use" ? "Use a saved value" : "Create a saved value";
-      case "data":
-        return "Review test data";
+        return screen.mode === "use" ? "Use a saved value" : `Save ${screen.field} to your vault`;
       case "step":
         return `${screen.editing ? "Edit" : "Save"} Step ${screen.number}`;
       case "unfinished":
@@ -1427,7 +1624,7 @@ export class RecorderDesk {
     if (screen.id === "timeline") return activity === "paused" ? "Paused" : "Recording";
     if (screen.id === "stopped") return "Paused";
     if (screen.id === "preparing") return "Capture off";
-    return screen.id === "step" || screen.id === "data" || screen.id === "review" ? `${kind} · Reviewing` : kind;
+    return screen.id === "step" || screen.id === "review" ? `${kind} · Reviewing` : kind;
   }
 
   #stripView(activity: RecorderActivity): StripView {
@@ -1448,7 +1645,7 @@ export class RecorderDesk {
     if (host === null || this.#currentPage() === null) return;
     const activity = this.#activity();
     host.show(this.#stripView(activity));
-    host.show({ surface: "toast", toast: this.#toast });
+    host.show({ surface: "toast", toast: this.#visibleToast });
     if (this.#panelOpen) {
       const screen = this.#panelScreen();
       const view: PanelView = {
@@ -1486,11 +1683,11 @@ export class RecorderDesk {
     void bridge.call(
       "__atomyPlace",
       "toast",
-      this.#toast === null
+      this.#visibleToast === null
         ? null
         : {
             visible: usable && toast.width > 1,
-            dock: this.#toast.kind === "saved" ? "top-right" : "bottom-right",
+            dock: this.#visibleToast.kind === "saved" ? "top-right" : "bottom-right",
             area,
             ...toast,
           },

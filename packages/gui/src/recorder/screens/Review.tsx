@@ -1,7 +1,6 @@
 import type { ReviewScreen } from "@atomy/core";
 import { SelectField, TextField, useAct } from "../form";
 import { Icon } from "../Icon";
-import { startChoices } from "./start";
 import { StepSummary } from "./StepSummary";
 
 export function Review({ screen, failed }: { screen: ReviewScreen; failed: boolean }) {
@@ -19,7 +18,7 @@ export function Review({ screen, failed }: { screen: ReviewScreen; failed: boole
           {screen.group === "new" && <TextField label="New group" field="newGroup" value={screen.newGroup} />}
         </>
       ) : (
-        <SelectField label="Start" field="start" value={screen.start} choices={startChoices(screen.canOpenRecorded)} />
+        <small>A block repeats your actions on whatever page is open when you insert it.</small>
       )}
       {screen.remedy !== null && (
         <p className="notice bad" role="alert">

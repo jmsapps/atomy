@@ -21,6 +21,7 @@ import {
   followsLatest,
   occurrenceOutline,
   stageBlock,
+  unlockedInputs,
 } from "./blocks.js";
 import { freezePlan } from "./run-plan.js";
 import { validateDefinition, type CaseDefinition } from "./definition.js";
@@ -325,12 +326,10 @@ describe("extracting a block from a case (BLK-01)", () => {
     revisionId: "block-rev-1",
   });
 
-  it("turns a bound credential into a credential input, never a value", () => {
-    expect(extracted.block.inputs).toEqual([
-      { name: "qa-username", label: "qa-username", type: "credential", required: true },
-    ]);
-    expect(extracted.block.steps[1]?.value).toBe("{input: qa-username}");
-    expect(JSON.stringify(extracted.block)).not.toContain("credential: qa.username");
+  it("locks the saved value to the block by its reference", () => {
+    expect(extracted.block.inputs).toEqual([]);
+    expect(extracted.block.steps[1]?.value).toBe("{credential: qa.username}");
+    expect(extracted.definition.sections[0]!.steps[0]?.bindings).toEqual({});
   });
 
   it("leaves one reference where the steps were, and keeps the rest", () => {
@@ -1007,21 +1006,11 @@ describe("staging a block from a recorded step (PROJ-05, ST-8.1)", () => {
     revisionId: "staged",
   };
 
-  it("keeps the recorded page when the block opens it itself", () => {
+  it("keeps every chosen step, a deliberate navigation included, with its saved value locked in", () => {
     const staged = stageBlock(steps, ["open", "email", "sign-in"], identity);
 
-    expect(staged.block.steps.map((step) => step.id)).toEqual(["open", "email", "sign-in"]);
-    expect(staged.block.inputs).toEqual([
-      { name: "qa-username", label: "qa-username", type: "credential", required: true },
-    ]);
-    // CRED-01: the credential becomes an input the caller binds, not a value.
-    expect(staged.block.steps[1]?.value).toBe("{input: qa-username}");
-  });
-
-  it("omits the incidental opening navigation for Start on current page", () => {
-    const staged = stageBlock(steps, ["open", "email", "sign-in"], identity, { start: "current" });
-
-    expect(staged.block.steps.map((step) => step.id)).toEqual(["email", "sign-in"]);
+    expect(staged.block.steps).toEqual(steps);
+    expect(staged.block.inputs).toEqual([]);
   });
 
   it("stands one reference in place of the operations, following latest", () => {
@@ -1033,7 +1022,7 @@ describe("staging a block from a recorded step (PROJ-05, ST-8.1)", () => {
       blockRef: { uuid: identity.uuid, id: "login", name: "Login", follow: "latest" },
     });
     expect(followsLatest(staged.reference.blockRef!)).toBe(true);
-    expect(staged.reference.bindings).toEqual({ "qa-username": "{credential: qa.username}" });
+    expect(staged.reference.bindings).toEqual({});
   });
 
   it("treats a reference with no policy as pinned, as a POC one is (§8.2)", () => {
@@ -1043,9 +1032,6 @@ describe("staging a block from a recorded step (PROJ-05, ST-8.1)", () => {
 
   it("refuses to stage nothing", () => {
     expect(() => stageBlock(steps, [], identity)).toThrow("at least one operation");
-    expect(() => stageBlock(steps, ["open"], identity, { start: "current" })).toThrow(
-      "at least one operation",
-    );
   });
 });
 
@@ -1147,5 +1133,44 @@ describe("latest and pinned uses (ST-12.2, PROJ-05)", () => {
       { uuid: "copy", revisionId: "copy-1" },
     );
     expect(followed.sections[0]!.steps[0]!.blockRef).toEqual({ uuid: "copy", revisionId: "copy-1", follow: "latest" });
+  });
+});
+
+describe("saved values locked to a block (CRED-01)", () => {
+  const hex = "0123456789abcdef0123456789abcdef";
+  const input = { name: `cred-${hex}`, label: `cred-${hex}`, type: "credential" as const, required: true };
+  const block: BlockDefinition = {
+    schemaVersion: 1,
+    kind: "block",
+    uuid: "older",
+    id: "BLK-OLDER",
+    name: "Older login",
+    revisionId: "older-1",
+    inputs: [input],
+    steps: [
+      { id: "secret", kind: "action", enabled: true, action: "fill", target: { label: "Password" }, value: `{input: ${input.name}}` },
+    ],
+  };
+  const use = (bindings: Record<string, string>): Step => ({
+    id: "older-1",
+    kind: "block",
+    enabled: true,
+    occurrenceId: "older-1",
+    blockRef: { uuid: "older", revisionId: "older-1" },
+    bindings,
+  });
+
+  it.each([
+    ["the form an earlier version wrote", { [input.name]: `{credential: cred.${hex}}` }],
+    ["no binding at all", {}],
+  ])("resolves an older block from %s", (_name, bindings) => {
+    const older = caseWith([use(bindings)]);
+    expect(validateBinding(block, use(bindings))).toEqual([]);
+    expect(expandCase(older, () => block)[0]?.step.value).toBe(`{credential: cred_${hex}}`);
+  });
+
+  it("asks only about inputs that nothing is locked to", () => {
+    const open = { name: "username", type: "credential" as const, required: true };
+    expect(unlockedInputs([input, open, { ...open, name: "qa-password" }])).toEqual([open]);
   });
 });

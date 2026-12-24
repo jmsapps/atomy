@@ -9,7 +9,7 @@ import {
   validateAssertion,
   type AssertProperty,
 } from "@atomy/core";
-import { credentialReferenceId } from "@atomy/core";
+import { credentialReferenceId, siteOf } from "@atomy/core";
 import type { Step, StepTarget } from "@atomy/core";
 import type { Locator, Page } from "playwright";
 
@@ -99,6 +99,27 @@ export interface ExecutionContext {
   readonly timeoutMs: number;
 }
 
+async function fillCredential(context: ExecutionContext, step: Step): Promise<void> {
+  const { page } = context;
+  const planned = siteOf(context.baseUrl);
+  const deadline = Date.now() + context.timeoutMs;
+  for (;;) {
+    const timeout = Math.max(1, deadline - Date.now());
+    const control = await locatorFor(page, step.target, step.scope).elementHandle({ timeout });
+    const current = siteOf((await control?.ownerFrame())?.url() ?? page.url());
+    if (control === null || current !== planned) {
+      throw new StepFailure(`refusing to fill a credential on ${current}; this case runs against ${planned}`);
+    }
+    try {
+      await control.fill(resolveValue(step.value, context.credentials), { timeout });
+      return;
+    } catch (cause) {
+      const replaced = cause instanceof Error && /not attached to the DOM/.test(cause.message);
+      if (!replaced || Date.now() >= deadline) throw cause;
+    }
+  }
+}
+
 /** RUN-01: an allowlisted handler per operation. No definition ever supplies code. */
 export async function executeAction(context: ExecutionContext, step: Step): Promise<void> {
   const page = context.page;
@@ -118,13 +139,8 @@ export async function executeAction(context: ExecutionContext, step: Step): Prom
     case "fill": {
       // FORM-05 / AT-21: a credential is applied only on the plan's own origin.
       if (isCredentialReference(step.value)) {
-        const planned = new URL(context.baseUrl).origin;
-        const current = new URL(page.url()).origin;
-        if (current !== planned) {
-          throw new StepFailure(
-            `refusing to fill a credential on ${current}; this case runs against ${planned}`,
-          );
-        }
+        await fillCredential(context, step);
+        return;
       }
       await locatorFor(page, step.target, step.scope).fill(resolveValue(step.value, context.credentials), { timeout });
       return;

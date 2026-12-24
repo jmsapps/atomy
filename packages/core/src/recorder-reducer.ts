@@ -31,6 +31,10 @@ export function operationKey(entry: ReducedStep): number {
   return entry.sequences.length === 0 ? 0 : Math.max(...entry.sequences);
 }
 
+export function isPageOpening(entry: ReducedStep): boolean {
+  return entry.sequences.length === 0 && entry.step.action === "goto";
+}
+
 export function reviseOperations(
   steps: readonly ReducedStep[],
   revisions: ReadonlyMap<number, OperationRevision>,
@@ -162,7 +166,6 @@ export interface RecordedBoundary {
     readonly uuid: string;
     readonly id: string;
     readonly name: string;
-    readonly start: "recorded" | "current";
   };
 }
 
@@ -201,6 +204,7 @@ export function draftFromRecording(
   const sectionId = placement?.sectionId ?? draft.sections.at(-1)?.id ?? "steps";
   const owners = new Map<number, string[]>();
   let landed = 0;
+  let pageOpening: string | null = null;
 
   for (const entry of recorded) {
     const inserted = insertStep(
@@ -211,6 +215,7 @@ export function draftFromRecording(
     );
     landed += 1;
     draft = inserted.draft;
+    if (isPageOpening(entry)) pageOpening = inserted.stepId;
 
     const at = entry.sequences.length === 0 ? 0 : Math.min(...entry.sequences);
     const index = boundaries.findIndex((boundary) => at <= boundary.to);
@@ -228,16 +233,7 @@ export function draftFromRecording(
     let members = operationIds;
 
     if (boundary.block !== undefined) {
-      const opening = draft.sections
-        .find((entry) => entry.id === sectionId)
-        ?.steps.find((step) => step.id === operationIds[0]);
-      const keepsOpening =
-        boundary.block.start === "current" &&
-        operationIds.length > 1 &&
-        index === 0 &&
-        opening?.action === "goto" &&
-        /^https?:\/\//i.test(opening.value ?? "");
-      const staging = keepsOpening ? operationIds.slice(1) : operationIds;
+      const staging = operationIds.filter((id) => id !== pageOpening);
       // PROJ-05: the operations become the block, and one reference stands where
       // they were. The definition is staged, not published.
       const section = draft.sections.find((entry) => entry.id === sectionId);
@@ -247,7 +243,6 @@ export function draftFromRecording(
         name: boundary.block.name,
         revisionId: "staged",
       }, {
-        start: boundary.block.start,
         ...(boundary.text === undefined ? {} : { wording: boundary.text }),
       });
       blocks.push(staged.block);
@@ -269,7 +264,7 @@ export function draftFromRecording(
               },
         ),
       };
-      members = [...(keepsOpening ? [operationIds[0]!] : []), staged.reference.id];
+      members = [...operationIds.filter((id) => id === pageOpening), staged.reference.id];
     }
 
     const grouped = groupIntoInstruction(draft, sectionId, members, {

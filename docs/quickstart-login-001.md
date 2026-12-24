@@ -55,18 +55,21 @@ The arrow opens the side panel, where you can see what has been recorded so far,
 insert a block, pick an element by keyboard, pause or cancel.
 
 1. Ctrl+click **Email** and choose **Create saved value** in the side panel.
-2. Switch to Atomy. In **Saved values**, confirm the site and field. Choose
-   **Username**, enter local name `Practice email` and value `qa@example.test`.
-   Click **Save and fill**.
-3. Return to the target browser. Ctrl+click **Password** and choose
-   **Create saved value**.
-4. In Atomy, choose **Password**, enter local name `Practice password` and value
-   `practice-password`. Click **Save and fill**.
-5. Return to the browser and click **Sign in** yourself.
+2. Enter the value `qa@example.test`, name it `Practice email` and click
+   **Save and fill**. The panel closes, the field is filled and a green message
+   confirms that Email is in your vault.
+3. Ctrl+click **Password** and choose **Create saved value**.
+4. Enter `practice-password`, name it `Practice password` and click
+   **Save and fill**.
+5. Click **Sign in** yourself.
+
+You can also type straight into the page. After you type a password, Atomy offers to
+save it to your vault, along with the email typed beside it. Save Step doesn't ask
+about values. It shows which ones are test data and which come from your vault.
 
 Each saved value fills its field once. The login submission is a separate action.
-If **Saved values** reports that protected storage is unavailable, address the
-reported problem before continuing. On a repeat walkthrough, **Use saved value**
+If Atomy says your keychain is locked or can't be reached, follow its button first.
+[Saved values](saved-values.md) explains where they are kept and how to manage them. On a repeat walkthrough, **Use saved value**
 lets you select a compatible value already saved for this project and site.
 
 ## 3. Check the heading and take a screenshot
@@ -110,7 +113,7 @@ two credential fills, Sign in, the heading check and screenshot. Enter case name
 
 Saving the step and publishing the case are separate actions. Review stays
 available if publication fails. Credentials explicitly saved earlier stay in
-protected local storage independently of whether you save or discard the case.
+Atomy's local vault independently of whether you save or discard the case.
 
 ## 5. Run the saved case
 

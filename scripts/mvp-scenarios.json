@@ -104,11 +104,20 @@
     },
     {
      "file": "saved-values.spec.ts",
-     "title": "revoking during use stops the next fill"
+     "title": "closes the browser a removed value was filled into"
     },
     {
      "file": "saved-values.spec.ts",
-     "title": "reveals a value only after authenticating"
+     "title": "authenticates before showing or changing a value"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "fills nothing when the field moves into a frame",
+     "source": "fills nothing when ${change.name}"
+    },
+    {
+     "file": "saved-values.spec.ts",
+     "title": "blocks only the rows that needed a value removed during a batch"
     },
     {
      "file": "saved-values.spec.ts",

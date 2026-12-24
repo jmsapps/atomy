@@ -36,9 +36,9 @@ choose **Save as test data**.
 The edits apply to the live page, and one step is recorded for each. Nothing is applied
 until you confirm — **Discard edits** throws them away instead.
 
-If you type straight into the target rather than using this table, the value arrives
-*unconfirmed*: the step is flagged **Needs review** and the case cannot be saved until
-you keep it, bind a session credential, or discard it.
+If you type straight into the target rather than using this table, the value is saved
+as test data with the step. The side panel shows it under the action, where you can
+remove it. A typed password is never kept: Atomy offers to save it to your vault.
 
 ## 6. Check the result
 

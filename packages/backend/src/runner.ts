@@ -76,6 +76,7 @@ export interface RunOptions {
   readonly browsers?: BrowserService;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly valueRemoved?: AbortSignal;
   readonly startedAt?: string;
   /** Where run evidence is written. */
   readonly artifactsRoot?: string;
@@ -322,6 +323,13 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   if (plan.steps.length > 0 && plan.steps.every((planned) => planned.step.kind === "manual")) {
     return manualRecord(plan, startedAt);
   }
+  const redact = redactor(values);
+  const removal = (): string | null =>
+    options.valueRemoved?.aborted === true ? (options.valueRemoved.reason as Error).message : null;
+  const removedEarly = removal();
+  if (removedEarly !== null) {
+    return blockedRecord(plan, [{ kind: "missing-credential", detail: removedEarly }], startedAt);
+  }
   const blockers = preflight(plan, { credentials: boundReferences(values) });
   if (blockers.length > 0) return blockedRecord(plan, blockers, startedAt);
 
@@ -348,6 +356,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     const context = await browser.newContext({ viewport: launched.plan.viewport });
     abort = () => void context.close().catch(() => undefined);
     options.signal?.addEventListener("abort", abort, { once: true });
+    options.valueRemoved?.addEventListener("abort", abort, { once: true });
     const page = await context.newPage();
     const execution: ExecutionContext = {
       page,
@@ -374,6 +383,14 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     for (const [index, planned] of plan.steps.entries()) {
       if (stopped !== null) {
         steps.push(unexecuted(planned, stopped));
+        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+        continue;
+      }
+
+      const removedReason = removal();
+      if (removedReason !== null) {
+        blocked = stopped = removedReason;
+        steps.push(unexecuted(planned, removedReason));
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
       }
@@ -425,6 +442,12 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
 
         // SHOT-04: a warning never fails the checkpoint; a hard failure always does.
         const failed = outcome.status === "failed" || outcome.status === "unavailable";
+        const removedDuring = removal();
+        if (failed && removedDuring !== null) {
+          blocked = stopped = removedDuring;
+          steps.push(unexecuted(planned, removedDuring));
+          continue;
+        }
         if (failed && cancelled()) {
           steps.push(interrupted(planned));
           stopped = "the run was cancelled";
@@ -483,6 +506,12 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           });
         }
       } catch (cause) {
+        const removedDuring = removal();
+        if (removedDuring !== null) {
+          blocked = stopped = removedDuring;
+          steps.push(unexecuted(planned, removedDuring));
+          continue;
+        }
         if (cancelled()) {
           steps.push(interrupted(planned));
           stopped = "the run was cancelled";
@@ -520,17 +549,19 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     if (!cancelled()) await settle(page, Math.min(timeoutMs, 2000));
     await context.close();
   } catch {
-    if (!cancelled()) blocked = "the browser could not be started or stopped responding";
+    if (!cancelled()) blocked = removal() ?? "the browser could not be started or stopped responding";
     const reason = blocked ?? "the run was cancelled";
     for (const planned of plan.steps.slice(steps.length)) {
       steps.push(cancelled() ? interrupted(planned) : unexecuted(planned, reason));
     }
   } finally {
-    if (abort !== null) options.signal?.removeEventListener("abort", abort);
+    if (abort !== null) {
+      options.signal?.removeEventListener("abort", abort);
+      options.valueRemoved?.removeEventListener("abort", abort);
+    }
     await browser?.close().catch(() => undefined);
   }
 
-  const redact = redactor(values);
   const sanitized = steps.map((step) => redactStep(step, redact));
   const classified = classifyRun(plan, sanitized);
   const { outcome, reason } =

@@ -1,5 +1,6 @@
 import {
   OPERATORS_BY_PROPERTY,
+  credentialReferenceId,
   isPageProperty,
   needsExpected,
   operationCounts,
@@ -19,6 +20,7 @@ import {
   type RecorderEvent,
   type StepScreen,
   type StepTarget,
+  type ValueSource,
 } from "@atomy/core";
 import type { RecordedOperation } from "./recorder-session.js";
 
@@ -78,8 +80,9 @@ export interface StepForm {
   readonly captions: Map<number, string>;
   blockOn: boolean;
   blockName: string;
-  blockStart: "recorded" | "current";
 }
+
+export type SavedNames = (referenceId: string) => string | null;
 
 export function refinementChoices(within: readonly StepTarget[]): readonly Choice[] {
   return within.map((scope, index) => ({
@@ -233,7 +236,16 @@ export function wordingOf(operation: RecordedOperation): string {
   return operation.step.description ?? suggestedInstruction(operation.step);
 }
 
-export function operationView(operation: RecordedOperation): OperationView {
+function sourceOf({ step, typed }: RecordedOperation, savedName: SavedNames): ValueSource | null {
+  if (step.action !== "fill") return null;
+  const referenceId = credentialReferenceId(step.value);
+  if (referenceId === null) return { kind: "test-data", value: step.value ?? "" };
+  const name = savedName(referenceId);
+  if (name !== null) return { kind: "vault", name };
+  return typed ? { kind: "unsaved" } : null;
+}
+
+export function operationView(operation: RecordedOperation, savedName: SavedNames = () => null): OperationView {
   const { step } = operation;
   const issue = validateStep({ id: "operation", enabled: true, ...step }).find((entry) => entry.field !== "value");
   return {
@@ -242,17 +254,18 @@ export function operationView(operation: RecordedOperation): OperationView {
     text: step.kind === "screenshot" ? `Screenshot · ${step.caption ?? "Current view"}` : wordingOf(operation),
     issue: issue?.message ?? null,
     refinements: issue?.field === "scope" ? refinementChoices(operation.within) : [],
+    source: sourceOf(operation, savedName),
   };
-}
-
-export function opensRecordedPage(operations: readonly RecordedOperation[]): boolean {
-  const first = operations[0]?.step;
-  return first?.action === "goto" && /^https?:\/\//i.test(first.value ?? "");
 }
 
 export function openStep(
   operations: readonly RecordedOperation[],
-  position: { index: number | null; finishing: boolean; text?: string; expected?: string },
+  position: {
+    index: number | null;
+    finishing: boolean;
+    text?: string;
+    expected?: string;
+  },
 ): StepForm {
   const steps = operations.map((operation) => operation.step);
   const inserted = operations.length === 1 ? operations[0]?.wording : undefined;
@@ -273,17 +286,16 @@ export function openStep(
     ),
     blockOn: false,
     blockName: "",
-    blockStart: opensRecordedPage(operations) ? "recorded" : "current",
   };
 }
 
 export function stepScreen(
   form: StepForm,
   operations: readonly RecordedOperation[],
-  options: { number: number; offersBlock: boolean; blockRemedy: string | null },
+  options: { number: number; offersBlock: boolean; blockRemedy: string | null; savedName: SavedNames },
 ): StepScreen {
   const views = operations.map((operation) => ({
-    ...operationView(operation),
+    ...operationView(operation, options.savedName),
     ...(form.actions.has(operation.key) ? { text: form.actions.get(operation.key)! } : {}),
   }));
   return {
@@ -307,8 +319,6 @@ export function stepScreen(
       ? {
           on: form.blockOn,
           name: form.blockName,
-          start: form.blockStart,
-          canOpenRecorded: opensRecordedPage(operations),
           remedy: options.blockRemedy,
         }
       : null,

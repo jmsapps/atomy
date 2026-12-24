@@ -29,8 +29,8 @@ The accounts are `qa@example.test` / `practice-password` and
    and `.before-upgrade` companions), and the `reports` and `artifacts` folders.
 3. In the practice application, open `/fixtures` and press **Reset practice data**.
 
-Saved values stay in this machine's protected storage until you revoke them under
-saved values.
+[Saved values](saved-values.md) stay in Atomy's vault on this machine until you remove
+them.
 
 ## Starting states by milestone
 

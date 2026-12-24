@@ -28,6 +28,7 @@ import {
   remapPins,
   type CredentialBinding,
   type CredentialReference,
+  sameSite,
   startingOrigin,
   parseTargetUrl,
 } from "@atomy/core";
@@ -362,7 +363,7 @@ CREATE TABLE IF NOT EXISTS credential_bindings (
   local_name   TEXT NOT NULL,
   handle       TEXT NOT NULL,
   created_at   TEXT NOT NULL,
-  PRIMARY KEY (workspace_id, reference_id)
+  PRIMARY KEY (workspace_id, reference_id, site)
 );
 
 CREATE TABLE IF NOT EXISTS ancestry (
@@ -497,6 +498,13 @@ export class WorkspaceStore {
       this.#db.exec("ALTER TABLE workspaces ADD COLUMN start_url TEXT");
     }
 
+    if (!this.#bindsPerSite()) {
+      this.#db.exec("ALTER TABLE credential_bindings RENAME TO credential_bindings_v1");
+      this.#db.exec(SCHEMA);
+      this.#db.exec("INSERT INTO credential_bindings SELECT * FROM credential_bindings_v1");
+      this.#db.exec("DROP TABLE credential_bindings_v1");
+    }
+
     // REPORT-01 fields a workspace written before suites and tables has no room for.
     const runColumns = this.#db
       .prepare("PRAGMA table_info(runs)")
@@ -513,6 +521,13 @@ export class WorkspaceStore {
         this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
       }
     }
+  }
+
+  #bindsPerSite(): boolean {
+    return this.#db
+      .prepare("PRAGMA table_info(credential_bindings)")
+      .all()
+      .some((row) => (row as SqlRow)["name"] === "site" && Number((row as SqlRow)["pk"]) > 0);
   }
 
   #prepare(sql: string): StatementSync {
@@ -574,8 +589,8 @@ export class WorkspaceStore {
       `INSERT INTO credential_bindings
          (workspace_id, reference_id, role, site, field, local_name, handle, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT (workspace_id, reference_id) DO UPDATE SET
-         role = excluded.role, site = excluded.site, field = excluded.field,
+       ON CONFLICT (workspace_id, reference_id, site) DO UPDATE SET
+         role = excluded.role, field = excluded.field,
          local_name = excluded.local_name, handle = excluded.handle`,
     ).run(
       workspaceId,
@@ -607,29 +622,35 @@ export class WorkspaceStore {
       });
   }
 
-  credentialFor(workspaceId: string, referenceId: string): CredentialBinding | null {
-    return this.listCredentials(workspaceId).find((entry) => entry.referenceId === referenceId) ?? null;
+  credentialFor(workspaceId: string, referenceId: string, site?: string): CredentialBinding | null {
+    return (
+      this.listCredentials(workspaceId).find(
+        (entry) => entry.referenceId === referenceId && (site === undefined || sameSite(entry.site, site)),
+      ) ?? null
+    );
   }
 
   /** CRED-01: a rename changes the name the owner reads, and nothing it maps to. */
-  renameCredential(workspaceId: string, referenceId: string, localName: string): void {
+  renameCredential(workspaceId: string, referenceId: string, localName: string, site?: string): void {
     const name = localName.trim();
     if (name === "") throw new Error("A saved value needs a local name.");
-    if (this.credentialFor(workspaceId, referenceId) === null) {
-      throw new Error("That saved value is not bound in this project.");
-    }
-    this.#prepare(
-      "UPDATE credential_bindings SET local_name = ? WHERE workspace_id = ? AND reference_id = ?",
-    ).run(name, workspaceId, referenceId);
+    const existing = this.credentialFor(workspaceId, referenceId, site);
+    if (existing === null) throw new Error("That saved value is not bound in this project.");
+    this.#prepare("UPDATE credential_bindings SET local_name = ? WHERE workspace_id = ? AND handle = ?").run(
+      name,
+      workspaceId,
+      existing.handle,
+    );
   }
 
   /** CRED-01: revocation removes the mapping. The stored value is erased separately. */
-  revokeCredential(workspaceId: string, referenceId: string): string | null {
-    const existing = this.credentialFor(workspaceId, referenceId);
+  revokeCredential(workspaceId: string, referenceId: string, site?: string): string | null {
+    const existing = this.credentialFor(workspaceId, referenceId, site);
     if (existing === null) return null;
-    this.#prepare(
-      "DELETE FROM credential_bindings WHERE workspace_id = ? AND reference_id = ?",
-    ).run(workspaceId, referenceId);
+    this.#prepare("DELETE FROM credential_bindings WHERE workspace_id = ? AND handle = ?").run(
+      workspaceId,
+      existing.handle,
+    );
     return existing.handle;
   }
 
@@ -2276,20 +2297,20 @@ export class ProjectView {
     return this.store.listCredentials(this.workspaceId);
   }
 
-  credentialFor(referenceId: string): CredentialBinding | null {
-    return this.store.credentialFor(this.workspaceId, referenceId);
+  credentialFor(referenceId: string, site?: string): CredentialBinding | null {
+    return this.store.credentialFor(this.workspaceId, referenceId, site);
   }
 
   bindCredential(reference: CredentialReference, binding: { localName: string; handle: string }): void {
     this.store.bindCredential(this.workspaceId, reference, binding);
   }
 
-  renameCredential(referenceId: string, localName: string): void {
-    this.store.renameCredential(this.workspaceId, referenceId, localName);
+  renameCredential(referenceId: string, localName: string, site?: string): void {
+    this.store.renameCredential(this.workspaceId, referenceId, localName, site);
   }
 
-  revokeCredential(referenceId: string): string | null {
-    return this.store.revokeCredential(this.workspaceId, referenceId);
+  revokeCredential(referenceId: string, site?: string): string | null {
+    return this.store.revokeCredential(this.workspaceId, referenceId, site);
   }
 
   ungroupedCount(): number {
