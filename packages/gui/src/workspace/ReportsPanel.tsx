@@ -11,6 +11,7 @@ export interface ReportsPanelProps {
     cases: readonly { tcid: string; folder: string; images: number }[];
   } | null;
   onExport(caseUuids: readonly string[]): void;
+  onInstructions(caseUuids: readonly string[]): void;
 }
 
 /** REPORT-02: choose cases, export one reviewed folder, see where it went. */
@@ -81,6 +82,14 @@ export function ReportsPanel(props: ReportsPanelProps): ReactNode {
           >
             Export the report folder
           </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={props.busy || chosen.length === 0}
+            onClick={() => props.onInstructions(chosen)}
+          >
+            Download Instructions.md
+          </button>
         </div>
 
         {props.progress !== null && (
@@ -117,12 +126,6 @@ export function ReportsPanel(props: ReportsPanelProps): ReactNode {
             </table>
           </div>
         )}
-
-        <p className="muted">
-          New to the workbook journey? Follow{" "}
-          <code>docs/practice-workbook-guide.md</code> — it imports two tabs, automates one
-          case and opens the exported folder offline.
-        </p>
       </section>
     </>
   );

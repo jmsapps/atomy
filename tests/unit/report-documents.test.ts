@@ -121,7 +121,7 @@ function run(over: Partial<StoredRun> = {}): StoredRun {
         stepId: "shot",
         instruction: "Capture the dashboard.",
         status: "unexecuted",
-        reason: "heading failed, so later steps did not run",
+        reason: "An earlier step failed, so this one did not run.",
         durationMs: 0,
       },
     ],
@@ -215,7 +215,7 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
     expect(document).toContain("- Case UUID: 9a7b3c21-3a65-4e51-8c82-16307b60b721");
     expect(document).toContain(`- Revision: v4 (${CONTEXT.revisionId})`);
     expect(document).toContain("- Environment: Practice");
-    expect(document).toContain("- Outcome: failed");
+    expect(document).toContain("- Outcome: Failed");
     expect(document).toContain("- Duration: 1234 ms");
   });
 
@@ -224,12 +224,12 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
     expect(document).toContain("case/verify/heading");
     expect(document).toContain("failed (assertion)");
     expect(document).toContain("| Dashboards | Dashboard |");
-    expect(document).toContain("heading failed, so later steps did not run");
+    expect(document).toContain("An earlier step failed, so this one did not run.");
   });
 
   it("links evidence relatively and explains a missing image", () => {
     const document = renderResults(definition(), run(), CONTEXT, [
-      { stepId: "shot", path: null, reason: "the step did not run" },
+      { occurrence: "case/verify/shot", stepId: "shot", path: null, reason: "the step did not run" },
     ]);
     expect(document).toContain("no image: the step did not run");
     expect(document).toContain("## Missing evidence");
@@ -238,7 +238,7 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
 
   it("uses a relative link for an image that exists", () => {
     const document = renderResults(definition(), run({ outcome: "passed", reason: null }), CONTEXT, [
-      { stepId: "shot", path: "Screenshots/01-shot.png", reason: null },
+      { occurrence: "case/verify/shot", stepId: "shot", path: "Screenshots/01-shot.png", reason: null },
     ]);
     expect(document).toContain("[image](Screenshots/01-shot.png)");
     // Every link is relative, so the folder still works after it is moved.

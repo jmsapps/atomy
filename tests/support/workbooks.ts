@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
-import { TEMPLATE_HEADERS } from "@atomy/backend";
+import { readWorkbook, snapshotOf, TEMPLATE_HEADERS, type WorkspaceStore } from "@atomy/backend";
+import { randomUUID } from "node:crypto";
 
 export interface SheetSpec {
   readonly name: string;
@@ -82,3 +83,27 @@ export const PRACTICE_SHEETS: readonly SheetSpec[] = [
     ],
   },
 ];
+
+export async function seedPracticeCases(store: WorkspaceStore, workspaceId: string, file: string): Promise<void> {
+  const groups = new Map<string, string>();
+  for (const row of (await readWorkbook(file)).rows) {
+    const uuid = store.createCase(workspaceId, row.tcid, row.name);
+    store.saveSnapshot(uuid, {
+      schemaVersion: 1,
+      kind: "case",
+      uuid,
+      id: row.tcid,
+      name: row.name,
+      revisionId: randomUUID(),
+      reqId: row.reqId,
+      ...(row.description === "" ? {} : { description: row.description }),
+      ...(row.precondition === "" ? {} : { preconditions: [row.precondition] }),
+      sections: [{ id: "imported", name: "Imported steps", steps: [
+        { id: "manual-1", kind: "manual", enabled: true, description: row.steps, expected: row.expected },
+      ] }],
+    });
+    groups.set(row.sheet, groups.get(row.sheet) ?? store.createGroup(workspaceId, row.sheet));
+    store.moveCase(workspaceId, uuid, groups.get(row.sheet)!);
+    store.setSourceSnapshot(uuid, JSON.stringify(snapshotOf(row)));
+  }
+}

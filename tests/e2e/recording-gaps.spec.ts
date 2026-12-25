@@ -1,8 +1,21 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { freezePlan, type CaseDefinition, type Step } from "@atomy/core";
-import { runCase } from "@atomy/backend";
+import { runCase, WorkspaceStore } from "@atomy/backend";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
+import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import {
+  collapseStep,
+  editCase,
+  openProject,
+  saveCase,
+  startPreparedRecording,
+  stepAction,
+  stepRows,
+} from "../support/manager.js";
 import { loginCase } from "../support/cases.js";
 
 const TARGETS = [
@@ -254,6 +267,188 @@ for (const target of TARGETS) {
       expect(stopped.steps.find((step) => step.stepId === "never")?.reason).toContain("without reaching");
       // Bounded: it gave up rather than scrolling forever.
       expect(Date.now() - began).toBeLessThan(30_000);
+    });
+  });
+}
+
+for (const target of TARGETS) {
+  test.describe(`${target.name} recovering an interrupted edit (ST-11.3, MVP-14)`, () => {
+    let editor: RunningEditor;
+    let root: string;
+    let store: WorkspaceStore;
+
+    /** A saved case whose second step opens the account menu. */
+    function settingsCase(uuid: string): CaseDefinition {
+      const base = loginCase({ uuid });
+      return {
+        ...base,
+        sections: [
+          {
+            id: "main",
+            name: "Main",
+            steps: [
+              { id: "open", kind: "action", enabled: true, action: "goto", value: `${target.url}/login` },
+              {
+                id: "email",
+                kind: "action",
+                enabled: true,
+                action: "fill",
+                target: { label: "Email" },
+                value: "{credential: qa.username}",
+              },
+              {
+                id: "password",
+                kind: "action",
+                enabled: true,
+                action: "fill",
+                target: { label: "Password" },
+                value: "{credential: qa.password}",
+              },
+              {
+                id: "sign-in",
+                kind: "action",
+                enabled: true,
+                action: "click",
+                target: { role: "button", name: "Sign in" },
+              },
+              {
+                id: "settings",
+                kind: "action",
+                enabled: true,
+                action: "click",
+                target: { role: "button", name: "Account menu" },
+              },
+            ],
+            instructions: [
+              { id: "login-step", operationIds: ["open", "email", "password", "sign-in"], text: "Sign in." },
+              { id: "settings-step", operationIds: ["settings"], text: "Open account settings." },
+            ],
+          },
+        ],
+      };
+    }
+
+    async function openCase(page: Page): Promise<void> {
+      const uuid = store.createCase(editor.workspaceId, "DASH-002", "Open account settings");
+      store.saveSnapshot(uuid, settingsCase(uuid), { expectedActiveRevisionId: null });
+      editor.recorder.setCredentials(CREDENTIALS);
+      await editor.controller.openTarget(`${target.url}/fixtures`);
+      await openProject(page, editor);
+      await editCase(page, "DASH-002");
+      await collapseStep(page, 1);
+      await expect(stepRows(page)).toHaveCount(2);
+    }
+
+    /** Record over step 2 and confirm one step, so a checkpoint is written. */
+    async function replaceAndCheckpoint(page: Page): Promise<void> {
+      await stepRows(page).nth(1).click();
+      await stepAction(page, "Record over");
+      await startPreparedRecording(page, editor);
+      await editor.controller.page!.getByRole("button", { name: "Account menu" }).click();
+      await saveStep(editor, { instruction: "Open the account menu." });
+      expect(editor.controller.desk!.panelOpen).toBe(false);
+    }
+
+    async function closeBrowser(): Promise<void> {
+      await editor.controller.page!.close();
+      await expect.poll(() => editor.controller.page).toBeNull();
+    }
+
+    async function reviewInterruptedEdit(page: Page): Promise<void> {
+      await openProject(page, editor);
+      const interrupted = page.locator(".interrupted");
+      await expect(interrupted).toContainText("A recording for DASH-002 was interrupted.");
+      await interrupted.getByRole("button", { name: "Review" }).click();
+      await expect(page.locator("#recovered-edit")).toContainText("You were recording over step 2.");
+      await collapseStep(page, 1);
+    }
+
+    test.beforeEach(async () => {
+      root = mkdtempSync(join(tmpdir(), "atomy-editrecover-"));
+      store = new WorkspaceStore(join(root, "workspace.sqlite"));
+      editor = await startEditor({ store });
+    });
+
+    test.afterEach(async () => {
+      await editor?.stop();
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    test("closing the browser mid-replacement keeps both sides, and cancelling restores the original", async ({
+      page,
+    }) => {
+      await openCase(page);
+      await replaceAndCheckpoint(page);
+
+      // The browser goes away in the middle of the replacement.
+      await closeBrowser();
+
+      // REC-04 / MVP-14: both sides were checkpointed — the position and what it
+      // would have replaced.
+      const stored = store.listRecordings(editor.workspaceId);
+      expect(stored).toHaveLength(1);
+      const payload = JSON.parse(stored[0]!.payload) as {
+        edit: { boundary: string; stepId: string; replacing: readonly string[] };
+      };
+      expect(payload.edit.boundary).toBe("replace");
+      expect(payload.edit.stepId).toBe("settings");
+      expect(payload.edit.replacing).toEqual(["settings"]);
+
+      await reviewInterruptedEdit(page);
+
+      // Review only: the position is named, the confirmed step is listed, and the
+      // case is untouched. Nothing ran and no target was opened.
+      await expect(
+        page.getByRole("list", { name: "Steps you had recorded" }).getByRole("listitem"),
+      ).toHaveText(["Open the account menu."]);
+      await expect(stepRows(page)).toHaveCount(2);
+      await expect(stepRows(page).nth(1)).toContainText("Open account settings.");
+      expect(editor.controller.page).toBeNull();
+
+      // Cancelling leaves the original case exactly as it was, with nothing waiting.
+      await page.locator("#discard-recovered").click();
+      await expect(page.locator("#recovered-edit")).toHaveCount(0);
+      await expect(page.locator("#unsaved-state")).toHaveCount(0);
+      expect(store.listRecordings(editor.workspaceId)).toEqual([]);
+      expect(store.readActive(store.listCases(editor.workspaceId)[0]!.uuid)!.sections[0]!.steps)
+        .toHaveLength(5);
+    });
+
+    test("preparing the recovered position again resumes once, with no stale operations", async ({
+      page,
+    }) => {
+      await openCase(page);
+      await replaceAndCheckpoint(page);
+      await closeBrowser();
+      await reviewInterruptedEdit(page);
+      expect(editor.controller.page).toBeNull();
+      expect(editor.recorder.mode).toBe("paused");
+      await page.locator("#prepare-recovered").click();
+
+      const setup = page.getByRole("list", { name: "Runs first" });
+      await expect(setup.getByRole("listitem")).toHaveCount(4);
+      expect(editor.controller.page).toBeNull();
+      await startPreparedRecording(page, editor);
+
+      // The interrupted attempt is gone: this recording starts with nothing in it.
+      expect(editor.recorder.steps().filter((entry) => entry.sequences.length > 0)).toHaveLength(0);
+      expect(store.listRecordings(editor.workspaceId)).toEqual([]);
+
+      const targetPage = editor.controller.page!;
+      await targetPage.getByRole("button", { name: "Account menu" }).click();
+      await editor.panel.press("Stop");
+      await page.locator("#accept-replacement").click();
+
+      // Exactly one replacement landed, and nothing from the first attempt came back.
+      await expect(stepRows(page)).toHaveCount(2);
+      // The analyst's wording survives the replacement; the operation under it is new.
+      await expect(stepRows(page).nth(1)).toContainText("Open account settings.");
+      await expect(stepRows(page).nth(1)).toHaveAttribute("data-step-id", /account-menu/);
+      await saveCase(page);
+      const saved = store.readActive(store.listCases(editor.workspaceId)[0]!.uuid)!;
+      expect(saved.sections[0]!.steps.filter((step) => step.target?.name === "Account menu"))
+        .toHaveLength(1);
     });
   });
 }

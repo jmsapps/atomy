@@ -1,4 +1,11 @@
-import { definitionToDraft, instructionRows, type CaseDefinition } from "@atomy/core";
+import {
+  definitionToDraft,
+  manualRows,
+  verdictWording,
+  type BlockResolver,
+  type CaseDefinition,
+  type DatasetDefinition,
+} from "@atomy/core";
 import type { StoredRun } from "./workspace-store.js";
 
 export interface CaseContext {
@@ -24,9 +31,12 @@ function framingSentence(caption: string, required: readonly string[]): string {
  * DOC-02: the manual instructions for one case, from exactly the revision the runner
  * would use. Observed outcomes live in Results.md, never here.
  */
-export function renderInstructions(definition: CaseDefinition, context: CaseContext): string {
+export function renderInstructions(
+  definition: CaseDefinition,
+  context: CaseContext,
+  sources: { readonly resolveBlock?: BlockResolver; readonly dataset?: DatasetDefinition | null } = {},
+): string {
   const draft = definitionToDraft(definition);
-  const rows = instructionRows(draft);
   const lines: string[] = [];
 
   lines.push(`# ${definition.id} — ${definition.name}`, "");
@@ -45,19 +55,20 @@ export function renderInstructions(definition: CaseDefinition, context: CaseCont
     for (const precondition of definition.preconditions) lines.push(`- ${precondition}`);
   }
 
-  lines.push("", "## Instructions", "");
-  lines.push("| # | Section | Instruction | Expected result | Evidence |");
-  lines.push("|---|---|---|---|---|");
-
   const checkpoints = draft.sections
     .flatMap((section) => section.steps)
     .filter((step) => step.kind === "screenshot");
 
-  for (const row of rows) {
-    const instruction = row.enabled ? row.instruction : `${row.instruction} (disabled)`;
-    lines.push(
-      `| ${row.number} | ${escapeCell(row.section)} | ${escapeCell(instruction)} | ${escapeCell(row.expected)} | ${escapeCell(row.evidence)} |`,
-    );
+  for (const data of manualRows(definition, sources.resolveBlock, sources.dataset)) {
+    lines.push("", data.rowId === null ? "## Instructions" : `## Instructions — row ${data.rowId}`, "");
+    lines.push("| # | Section | Instruction | Expected result | Evidence |");
+    lines.push("|---|---|---|---|---|");
+    for (const row of data.steps) {
+      const instruction = row.enabled ? row.instruction : `${row.instruction} (disabled)`;
+      lines.push(
+        `| ${row.number} | ${escapeCell(row.section)} | ${escapeCell(instruction)} | ${escapeCell(row.expected.join("\n"))} | ${escapeCell(row.evidence.join(", "))} |`,
+      );
+    }
   }
 
   if (checkpoints.length > 0) {
@@ -75,6 +86,7 @@ export function renderInstructions(definition: CaseDefinition, context: CaseCont
 }
 
 export interface EvidenceLink {
+  readonly occurrence: string;
   readonly stepId: string;
   /** Relative to the case folder, or null when no image exists. */
   readonly path: string | null;
@@ -110,7 +122,7 @@ export function renderResults(
   lines.push(`- Destination: ${run.baseUrl}`);
   lines.push(`- Started: ${run.startedAt}`);
   lines.push(`- Duration: ${run.durationMs} ms`);
-  lines.push(`- Outcome: ${run.outcome}`);
+  lines.push(`- Outcome: ${verdictWording(run.outcome)}`);
   if (run.reason !== null && run.reason !== "") lines.push(`- Reason: ${run.reason}`);
   if (run.stale) lines.push(`- Note: the case has changed since this run`);
 
@@ -123,9 +135,9 @@ export function renderResults(
   lines.push("| Block | Occurrence | Instruction | Expected | Observed | Result | Duration | Evidence |");
   lines.push("|---|---|---|---|---|---|---|---|");
 
-  const byStep = new Map(evidence.map((entry) => [entry.stepId, entry]));
+  const byOccurrence = new Map(evidence.map((entry) => [entry.occurrence, entry]));
   for (const step of run.steps) {
-    const link = byStep.get(step.stepId);
+    const link = byOccurrence.get(step.occurrence);
     const cell =
       link === undefined
         ? ""

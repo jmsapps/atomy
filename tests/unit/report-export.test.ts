@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
-import { exportRunFolder, type ExportSelection, type StoredRun } from "@atomy/backend";
+import { exportRunFolder, type ReportCase, type StoredRun } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
 
 let root: string;
@@ -76,6 +76,8 @@ function run(id: string, over: Partial<StoredRun> = {}): StoredRun {
   };
 }
 
+const frozen = { resolveBlock: () => null, dataset: null, history: [] };
+
 function anImage(name: string): string {
   const directory = join(root, "artifacts");
   mkdirSync(directory, { recursive: true });
@@ -87,18 +89,18 @@ function anImage(name: string): string {
 
 describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
   it("includes every selected case, even one that never ran", async () => {
-    const selections: ExportSelection[] = [
+    const selections: ReportCase[] = [
       {
         definition: definition("LOGIN-001"),
-        source: { sheet: "Login", sheetIndex: 1, row: 2, values: ["LOGIN-001", "DRS-2", "L", "", "", "s", "e"] },
-        run: run("LOGIN-001"),
-        revisionNumber: 2,
+        groupName: "Login",
+        runs: [run("LOGIN-001")],
+        revisionNumber: 2, ...frozen,
       },
       {
         definition: definition("0007"),
-        source: { sheet: "E2E", sheetIndex: 0, row: 2, values: ["0007", "DRS-1", "E", "", "", "s", "e"] },
-        run: null,
-        revisionNumber: 1,
+        groupName: "E2E",
+        runs: [],
+        revisionNumber: 1, ...frozen,
       },
     ];
 
@@ -118,11 +120,11 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
 
   it("copies images beside their case and links them relatively", async () => {
     const image = anImage("shot-1.png");
-    const selections: ExportSelection[] = [
+    const selections: ReportCase[] = [
       {
         definition: definition("LOGIN-001"),
-        source: null,
-        run: run("LOGIN-001", {
+        groupName: "Cases",
+        runs: [run("LOGIN-001", {
           steps: [
             ...run("LOGIN-001").steps,
             {
@@ -135,8 +137,8 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
               durationMs: 30,
             },
           ],
-        }),
-        revisionNumber: 1,
+        })],
+        revisionNumber: 1, ...frozen,
       },
     ];
 
@@ -144,21 +146,21 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
     const folder = join(result.folder, result.cases[0]!.folder);
 
     expect(result.cases[0]?.images).toBe(1);
-    expect(existsSync(join(folder, "Screenshots/01-shot-1.png"))).toBe(true);
+    expect(existsSync(join(folder, "Screenshots/01-shot.png"))).toBe(true);
 
     const results = readFileSync(join(folder, "Results.md"), "utf8");
-    expect(results).toContain("[image](Screenshots/01-shot-1.png)");
+    expect(results).toContain("[image](Screenshots/01-shot.png)");
     // Relative only: the folder survives being moved.
     const links = [...results.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]!);
     expect(links.every((link) => !/^[a-z]+:\/\//.test(link) && !link.startsWith("/"))).toBe(true);
   });
 
   it("explains a missing image rather than leaving a dead link", async () => {
-    const selections: ExportSelection[] = [
+    const selections: ReportCase[] = [
       {
         definition: definition("LOGIN-001"),
-        source: null,
-        run: run("LOGIN-001", {
+        groupName: "Cases",
+        runs: [run("LOGIN-001", {
           outcome: "failed",
           reason: "the capture was suppressed",
           steps: [
@@ -172,8 +174,8 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
               durationMs: 10,
             },
           ],
-        }),
-        revisionNumber: 1,
+        })],
+        revisionNumber: 1, ...frozen,
       },
     ];
 
@@ -186,12 +188,12 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
   });
 
   it("writes the workbook with the relative case path in Actual Result", async () => {
-    const selections: ExportSelection[] = [
+    const selections: ReportCase[] = [
       {
         definition: definition("LOGIN-001"),
-        source: { sheet: "Login", sheetIndex: 1, row: 2, values: ["LOGIN-001", "DRS-2", "L", "", "", "s", "e"] },
-        run: run("LOGIN-001"),
-        revisionNumber: 2,
+        groupName: "Login",
+        runs: [run("LOGIN-001")],
+        revisionNumber: 2, ...frozen,
       },
     ];
 
@@ -205,9 +207,9 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
   });
 
   it("gives similar identifiers their own folders", async () => {
-    const selections: ExportSelection[] = [
-      { definition: definition("LOGIN 001"), source: null, run: null, revisionNumber: 1 },
-      { definition: definition("login-001"), source: null, run: null, revisionNumber: 1 },
+    const selections: ReportCase[] = [
+      { definition: definition("LOGIN 001"), groupName: "Cases", runs: [], revisionNumber: 1, ...frozen },
+      { definition: definition("login-001"), groupName: "Cases", runs: [], revisionNumber: 1, ...frozen },
     ];
     const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
 
@@ -216,12 +218,12 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
   });
 
   it("aborts rather than writing a folder containing a session value", async () => {
-    const selections: ExportSelection[] = [
+    const selections: ReportCase[] = [
       {
         definition: definition("LOGIN-001", { description: "Sign in as practice-password" }),
-        source: null,
-        run: run("LOGIN-001"),
-        revisionNumber: 1,
+        groupName: "Cases",
+        runs: [run("LOGIN-001")],
+        revisionNumber: 1, ...frozen,
       },
     ];
 
@@ -231,12 +233,12 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
         runId: "r1",
         secrets: ["practice-password"],
       }),
-    ).rejects.toThrow(/contains a session value/);
+    ).rejects.toThrow(/contains a session/);
   });
 
   it("confirms the redaction check ran when secrets were supplied", async () => {
-    const selections: ExportSelection[] = [
-      { definition: definition("LOGIN-001"), source: null, run: run("LOGIN-001"), revisionNumber: 1 },
+    const selections: ReportCase[] = [
+      { definition: definition("LOGIN-001"), groupName: "Cases", runs: [run("LOGIN-001")], revisionNumber: 1, ...frozen },
     ];
     const result = await exportRunFolder(selections, {
       destination: root,
@@ -248,9 +250,9 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
 
   it("reports progress for every case", async () => {
     const seen: string[] = [];
-    const selections: ExportSelection[] = [
-      { definition: definition("A"), source: null, run: null, revisionNumber: 1 },
-      { definition: definition("B"), source: null, run: null, revisionNumber: 1 },
+    const selections: ReportCase[] = [
+      { definition: definition("A"), groupName: "Cases", runs: [], revisionNumber: 1, ...frozen },
+      { definition: definition("B"), groupName: "Cases", runs: [], revisionNumber: 1, ...frozen },
     ];
     await exportRunFolder(selections, {
       destination: root,

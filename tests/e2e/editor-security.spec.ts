@@ -1,6 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { bridgeFor } from "@atomy/backend";
+import { expect, test, type Page } from "@playwright/test";
 import WebSocket from "ws";
 import { editorOrigin, startEditor, type RunningEditor } from "../support/editor.js";
+import { openBrowserAt, openProject } from "../support/manager.js";
 import { occupyPort } from "../support/ports.js";
 import { VITE_URL } from "../support/practice.js";
 
@@ -31,8 +33,9 @@ test.describe("editor service security", () => {
     expect(editor.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]{43}$/);
 
     await page.goto(editor.url);
-    await expect(page.getByText(editor.url)).toBeVisible();
-    await expect(page.getByText("Connected")).toBeVisible();
+    await expect(page).toHaveURL(editor.url);
+    await expect(page.getByRole("button", { name: "Open Practice", exact: true })).toBeEnabled();
+    await expect(page.locator("#connection-state")).toHaveCount(0);
   });
 
   test("refuses a missing or wrong session token", async () => {
@@ -125,11 +128,87 @@ test.describe("editor service security", () => {
     expect(editor.port).toBe(taken);
   });
 
+  async function recordOnLogin(): Promise<Page> {
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await editor.panel.press("Record");
+    await editor.panel.waitForButton("Stop", "strip");
+    return editor.controller.page!;
+  }
+
+  test("the application cannot see or reach the recorder (ST-23.1)", async () => {
+    const target = await recordOnLogin();
+    const before = editor.recorder.steps().length;
+
+    const found = await target.evaluate(async () => {
+      const globals = Object.getOwnPropertyNames(window).filter((name) => /atomy/i.test(name));
+      const host = document.querySelector<HTMLElement>("[data-atomy-ui]")!;
+      for (const type of ["click", "mousedown", "pointerdown"]) {
+        host.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true }));
+      }
+      const button = document.querySelector<HTMLElement>("#sign-in, button")!;
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, ctrlKey: true }));
+      for (const code of ["KeyA", "KeyP"]) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, altKey: true, shiftKey: true, code }));
+      }
+      for (let index = 0; index < window.frames.length; index += 1) {
+        for (const type of ["record", "stop", "save-step", "expand"]) window.frames[index]!.postMessage({ type }, "*");
+      }
+      await new Promise((resume) => setTimeout(resume, 300));
+      const resources = performance.getEntriesByType("resource").map((entry) => entry.name);
+      return { globals, root: host.shadowRoot, leaked: resources.filter((name) => name.includes("nonce")) };
+    });
+
+    expect(found).toEqual({ globals: [], root: null, leaked: [] });
+    expect(editor.recorder.mode).toBe("recording");
+    expect(editor.recorder.steps()).toHaveLength(before);
+    expect(editor.controller.desk!.panelOpen).toBe(false);
+    expect(editor.controller.desk!.screen).toBe("timeline");
+  });
+
+  test("a forged proposal to bind, confirm or capture is refused even inside the bridge (ST-23.1)", async () => {
+    const target = await recordOnLogin();
+    const before = editor.recorder.steps().length;
+    const base = {
+      sessionId: editor.recorder.sessionId,
+      documentId: "forged",
+      frameUrl: `${VITE_URL}/login`,
+    };
+    const email = { tag: "input", inputType: "text", label: "Email", matchCount: 1 };
+    for (const [index, forged] of [
+      { type: "input-commit", target: email, credential: "qa.password" },
+      { type: "input-commit", target: email, value: "planted@example.test", confirmed: true },
+      { type: "screenshot", checkpoint: { id: "planted", caption: "planted", masks: [] } },
+      { type: "check", target: email, property: "visibility", operator: "visible" },
+      { type: "credential-request", requestMode: "create", selector: "#password" },
+    ].entries()) {
+      const payload = JSON.stringify({ ...base, ...forged, sequence: 900 + index });
+      await bridgeFor(target)!.evaluate(`atomyEmit(${JSON.stringify(payload)})`);
+    }
+
+    await expect.poll(() => editor.recorder.snapshot().rejected.length).toBe(5);
+    expect(new Set(editor.recorder.snapshot().rejected)).toEqual(new Set(["privileged-field"]));
+    expect(editor.recorder.steps()).toHaveLength(before);
+    expect(JSON.stringify(editor.recorder.steps())).not.toContain("planted");
+    expect(editor.recorder.pendingCredential).toBeNull();
+  });
+
+  test("the page bridge carries no recorder command (ST-23.1)", async () => {
+    await editor.controller.openTarget(`${VITE_URL}/login`);
+    const target = editor.controller.page!;
+    for (const control of ["record", "stop", "save-step", "expand", "set-credentials"]) {
+      const payload = JSON.stringify({ sessionId: editor.recorder.sessionId, control });
+      await bridgeFor(target)!.evaluate(`atomyEmit(${JSON.stringify(payload)})`);
+    }
+    await editor.controller.desk!.settled();
+    expect(editor.recorder.mode).toBe("idle");
+    expect(editor.controller.desk!.panelOpen).toBe(false);
+    expect(editor.recorder.hasCredentials).toBe(false);
+  });
+
   test("the application under test cannot command the editor or see its token", async ({ page }) => {
-    await page.goto(editor.url);
-    await page.getByLabel("Target URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Open target" }).click();
-    await expect(page.getByText("Target open", { exact: true })).toBeVisible();
+    await openProject(page, editor);
+    await openBrowserAt(page, editor, `${VITE_URL}/login`);
 
     const target = editor.controller.page;
     expect(target).not.toBeNull();

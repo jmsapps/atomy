@@ -4,9 +4,10 @@ import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
-import { exportRunFolder, WorkspaceStore } from "@atomy/backend";
+import { exportRunFolder, selectRun, WorkspaceStore } from "@atomy/backend";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
+import { expectOutcome, openProject, runCase } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -117,7 +118,9 @@ function importedCase(uuid: string, pin: { uuid: string; revisionId: string }): 
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-agree-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store, reportsRoot: join(root, "reports"), prefillUrl: `${VITE_URL}/login` });
+  editor = await startEditor({ store, reportsRoot: join(root, "reports") });
+  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+  editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
 });
 
 test.afterEach(async () => {
@@ -159,17 +162,9 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
     }),
   );
 
-  await page.goto(editor.url);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-  await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-  await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-  await page.getByRole("button", { name: "Use these credentials" }).click();
-  await page.getByRole("button", { name: "Open target" }).click();
-  await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: "Run", exact: true }).click();
-  await expect(page.locator("#run-outcome")).toContainText("Passed", { timeout: 90_000 });
+  await openProject(page, editor);
+  await runCase(page, "LOGIN-001");
+  await expectOutcome(page, "Passed");
 
   // --- 1. the UI ------------------------------------------------------------
   const uiRows = await page
@@ -202,17 +197,8 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
   expect(stored.profile).not.toBeNull();
 
   // --- 3. the Markdown ------------------------------------------------------
-  // The export is driven through the same call the Reports panel makes, so this
-  // test stays about the renderers agreeing rather than about the panel.
   const exported = await exportRunFolder(
-    [
-      {
-        definition: store.readActive(caseUuid)!,
-        source: JSON.parse(store.getCase(caseUuid)!.sourceSnapshot!) as never,
-        run: stored,
-        revisionNumber: store.getCase(caseUuid)!.activeNumber,
-      },
-    ],
+    selectRun(store, editor.workspaceId, stored.runId),
     {
       destination: join(root, "reports"),
       runId: stored.runId,
@@ -225,7 +211,7 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
   cpSync(exported.folder, moved, { recursive: true });
   rmSync(exported.folder, { recursive: true, force: true });
 
-  const results = readFileSync(join(moved, "login/login-001", "Results.md"), "utf8");
+  const results = readFileSync(join(moved, "ungrouped/login-001", "Results.md"), "utf8");
   const markdownRows = results
     .split("\n")
     .filter((line) => line.startsWith("| ") && line.includes(`${caseUuid}/imported/`))
@@ -236,21 +222,20 @@ test("UI, run events and Markdown agree on a nested case (ST-17.1, AT-16)", asyn
   expect(results).toContain("| login-1 → credentials |");
   expect(results).toContain("| login-1 |");
 
-  // --- 4. the workbook keeps the imported prose in one row ------------------
+  // --- 4. the workbook numbers the same resolved steps in one row ------------
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(join(moved, "Test-Results.xlsx"));
-  const sheet = workbook.getWorksheet("Login")!;
+  const sheet = workbook.getWorksheet("Ungrouped")!;
   expect(sheet.rowCount).toBe(2);
   expect(sheet.getRow(2).getCell(1).text).toBe("LOGIN-001");
-  expect(sheet.getRow(2).getCell(6).text).toContain("1. Open the sign-in page.");
-  expect(sheet.getRow(2).getCell(7).text).toBe("The dashboard appears.");
+  expect(sheet.getRow(2).getCell(6).text).toContain("Confirm the analyst lands on the dashboard.");
   expect(sheet.getRow(2).getCell(8).text).toContain("Passed");
 
   // --- 5. no credential value anywhere in the folder ------------------------
   const everyFile = [
     join(moved, "Test-Results.xlsx"),
-    join(moved, "login/login-001", "Results.md"),
-    join(moved, "login/login-001", "Instructions.md"),
+    join(moved, "ungrouped/login-001", "Results.md"),
+    join(moved, "ungrouped/login-001", "Instructions.md"),
   ];
   for (const file of everyFile) {
     const bytes = readFileSync(file);

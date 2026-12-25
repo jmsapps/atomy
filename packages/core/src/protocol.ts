@@ -1,3 +1,21 @@
+import type { NewStep } from "./case-draft.js";
+import {
+  CREDENTIAL_ROLES,
+  type CredentialEntry,
+  type CredentialRole,
+  type MissingBinding,
+  type VaultState,
+} from "./credentials.js";
+import {
+  BROWSER_CHANNELS,
+  type BrowserChannel,
+  type BrowserInstallation,
+  type BrowserSettings,
+  type Viewport,
+} from "./browsers.js";
+import type { SetupBoundary } from "./run-plan.js";
+import type { CollectionSelection } from "./collection-plan.js";
+
 /** GUI-07: typed commands, acknowledgements and status events over one authenticated channel. */
 
 export const PROTOCOL_VERSION = 1;
@@ -11,6 +29,98 @@ export interface OpenTargetCommand {
 
 export interface CloseTargetCommand {
   readonly type: "close-target";
+}
+
+export type RecordingKind = "case" | "block";
+
+export interface SetRecordingKindCommand {
+  readonly type: "set-recording-kind";
+  readonly kind: RecordingKind;
+}
+
+export interface OpenBrowserCommand {
+  readonly type: "open-browser";
+}
+
+export interface RefreshBrowsersCommand {
+  readonly type: "refresh-browsers";
+}
+
+export interface SelectBrowserCommand {
+  readonly type: "select-browser";
+  readonly channel: BrowserChannel;
+  readonly viewport: Viewport;
+  readonly replay: "headed" | "headless";
+}
+
+export interface ListCredentialsCommand {
+  readonly type: "list-credentials";
+}
+
+/** CRED-01: create or update a saved value, outside the target document. */
+export interface SaveCredentialCommand {
+  readonly type: "save-credential";
+  readonly referenceId: string | null;
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly field: string;
+  readonly localName: string;
+  readonly value: string;
+}
+
+/** CRED-01: map a portable reference to a value this project already holds. */
+export interface BindCredentialCommand {
+  readonly type: "bind-credential";
+  readonly referenceId: string;
+  readonly fromValueId: string;
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly field: string;
+}
+
+export interface RenameCredentialCommand {
+  readonly type: "rename-credential";
+  readonly valueId: string;
+  readonly localName: string;
+}
+
+export interface RevealCredentialCommand {
+  readonly type: "reveal-credential";
+  readonly valueId: string;
+}
+
+export interface AuthenticateCredentialCommand {
+  readonly type: "authenticate-credential";
+  readonly valueId: string;
+}
+
+export interface UpdateCredentialCommand {
+  readonly type: "update-credential";
+  readonly valueId: string;
+  readonly value: string;
+}
+
+export interface LockCredentialCommand {
+  readonly type: "lock-credential";
+}
+
+export interface UnlockVaultCommand {
+  readonly type: "unlock-vault";
+}
+
+export interface RevokeCredentialCommand {
+  readonly type: "revoke-credential";
+  readonly valueId: string;
+}
+
+/** REC-03: open, abandon or confirm the Save Step review. */
+export interface SaveStepCommand {
+  readonly type: "save-step";
+}
+
+export interface SetProjectUrlCommand {
+  readonly type: "set-project-url";
+  readonly url: string;
 }
 
 export interface PingCommand {
@@ -28,17 +138,20 @@ export interface ClearCredentialsCommand {
   readonly type: "clear-credentials";
 }
 
+export interface StartRecordingCommand {
+  readonly type: "start-recording";
+  readonly purpose: "draft" | "replacement";
+}
+
 export interface RecorderCommand {
   readonly type:
-    | "start-recording"
     | "pause-recording"
     | "resume-recording"
     | "finish-recording"
     | "cancel-recording"
     | "inspect"
     | "discover-fields"
-    | "cancel-run"
-    | "cancel-import";
+    | "cancel-run";
 }
 
 export interface LibraryCommand {
@@ -55,14 +168,30 @@ export interface ListBlocksCommand {
   readonly tag?: string;
 }
 
-/** BLK-01: turn the selected steps of the open draft into one named block. */
-export interface ExtractBlockCommand {
-  readonly type: "extract-block";
-  readonly blockId: string;
-  readonly name: string;
-  readonly stepIds: readonly string[];
-  /** The draft as it stands, so unsaved edits are not lost by the swap. */
-  readonly definition: unknown;
+/** MVP-32: let a diagnostic replay continue from the breakpoint it stopped at. */
+export interface ResumeRunCommand {
+  readonly type: "resume-run";
+}
+
+/**
+ * REC-04: put the live page where an edit will be made. Sent without `confirm` it
+ * previews the setup; with `confirm` it replays that setup with capture off and
+ * hands the same page to the recorder.
+ */
+export interface PreparePositionCommand {
+  readonly type: "prepare-position";
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId?: string;
+  readonly occurrence?: string;
+  readonly confirm?: boolean;
+}
+
+/** PROJ-05: run this block at the live page and record one reference for it. */
+export interface InsertBlockCommand {
+  readonly type: "insert-block";
+  readonly blockUuid: string;
+  readonly bindings: Readonly<Record<string, string>>;
 }
 
 /** BLK-02: replace one reference with independent steps in the open draft. */
@@ -70,6 +199,7 @@ export interface DetachBlockCommand {
   readonly type: "detach-block";
   readonly occurrenceId: string;
   readonly definition: unknown;
+  readonly newBlocks?: readonly unknown[];
 }
 
 /** BLK-03: put a different block in this occurrence's place. */
@@ -101,6 +231,7 @@ export interface ExpandOccurrenceCommand {
   readonly type: "expand-occurrence";
   readonly occurrenceId: string;
   readonly definition: unknown;
+  readonly newBlocks?: readonly unknown[];
 }
 
 /** BLK-04: move only the chosen cases onto the block's newer revision. */
@@ -109,6 +240,17 @@ export interface UpgradeBlockCommand {
   readonly blockUuid: string;
   readonly toRevisionId: string;
   readonly caseUuids: readonly string[];
+}
+
+export interface ReviewBlockCommand {
+  readonly type: "review-block";
+  readonly block: unknown;
+}
+
+export interface PublishBlockCommand {
+  readonly type: "publish-block";
+  readonly block: unknown;
+  readonly token: string;
 }
 
 /** BLK-01 / BLK-04: which cases depend on this block, and on which revision. */
@@ -132,6 +274,7 @@ export interface SaveCaseCommand {
   readonly type: "save-case";
   readonly caseUuid: string;
   readonly definition: unknown;
+  readonly newBlocks?: readonly unknown[];
   readonly expectedActiveRevisionId: string | null;
   readonly note?: string;
 }
@@ -158,11 +301,8 @@ export interface DuplicateCaseCommand {
 export interface ExportReportCommand {
   readonly type: "export-report";
   readonly caseUuids: readonly string[];
-}
-
-export interface CommitImportCommand {
-  readonly type: "commit-import";
-  readonly tcids: readonly string[];
+  readonly batchId?: string;
+  readonly runId?: string;
 }
 
 export interface CaptureCheckpointCommand {
@@ -181,6 +321,37 @@ export interface RunCaseCommand {
   /** EDIT-04: omit for a full run; supply one of these for a diagnostic range. */
   readonly throughStepId?: string;
   readonly sectionId?: string;
+}
+
+export type CollectionCommand =
+  | { readonly type: "list-collections" }
+  | { readonly type: "list-batches" }
+  | { readonly type: "preview-collection"; readonly selection: CollectionSelection }
+  | { readonly type: "launch-collection"; readonly token: string; readonly runSavedDrafts: boolean; readonly saveDrafts?: boolean }
+  | { readonly type: "approve-collection"; readonly token: string }
+  | { readonly type: "save-selection-suite"; readonly name: string; readonly caseUuids: readonly string[]; readonly suiteUuid?: string; readonly expectedRevisionId?: string };
+
+export interface CollectionsEvent {
+  readonly type: "collections";
+  readonly cases: readonly { uuid: string; tcid: string; name: string; groupId: string | null; groupName: string; archived: boolean; hasDraft: boolean; activeRevisionId: string | null }[];
+  readonly suites: readonly { uuid: string; name: string; revisionId: string; entries: readonly { caseUuid: string; revisionId: string; follow?: boolean }[] }[];
+}
+
+export interface CollectionPreviewEvent {
+  readonly type: "collection-preview";
+  readonly token: string;
+  readonly caseCount: number;
+  readonly rowCount: number;
+  readonly members: readonly { caseUuid: string; tcid: string; name: string; groupName: string; rows: number; hasDraft: boolean; blockers: readonly string[] }[];
+  readonly problems: readonly string[];
+  readonly missing: readonly MissingBinding[];
+  readonly approvals: readonly { origin: string; tcids: readonly string[] }[];
+}
+
+export interface CollectionFinishedEvent {
+  readonly type: "collection-finished";
+  readonly completed: number;
+  readonly total: number;
 }
 
 export interface OpenRunCommand {
@@ -206,8 +377,30 @@ export interface FillFieldsCommand {
 }
 
 export type CommandBody =
+  | RenameCaseCommand
+  | DescribeProjectCommand
   | OpenTargetCommand
   | CloseTargetCommand
+  | OpenBrowserCommand
+  | SetRecordingKindCommand
+  | RefreshBrowsersCommand
+  | SelectBrowserCommand
+  | SetProjectUrlCommand
+  | ListCredentialsCommand
+  | SaveCredentialCommand
+  | BindCredentialCommand
+  | RenameCredentialCommand
+  | RevealCredentialCommand
+  | AuthenticateCredentialCommand
+  | UpdateCredentialCommand
+  | LockCredentialCommand
+  | UnlockVaultCommand
+  | RevokeCredentialCommand
+  | SaveStepCommand
+  | StartRecordingCommand
+  | RecoverRecordingCommand
+  | DiscardRecordingCommand
+  | PublishRecordingCommand
   | PingCommand
   | SetCredentialsCommand
   | ClearCredentialsCommand
@@ -216,7 +409,6 @@ export type CommandBody =
   | ApplyFieldEditsCommand
   | LibraryCommand
   | ListBlocksCommand
-  | ExtractBlockCommand
   | DetachBlockCommand
   | SwapBlockCommand
   | ExpandOccurrenceCommand
@@ -224,6 +416,11 @@ export type CommandBody =
   | FindRunsCommand
   | UpgradeBlockCommand
   | BlockUsageCommand
+  | ReviewBlockCommand
+  | PublishBlockCommand
+  | InsertBlockCommand
+  | PreparePositionCommand
+  | ResumeRunCommand
   | CreateCaseCommand
   | CaseRefCommand
   | SaveCaseCommand
@@ -232,11 +429,20 @@ export type CommandBody =
   | DuplicateCaseCommand
   | SaveDraftCommand
   | RunCaseCommand
+  | CollectionCommand
   | OpenRunCommand
   | CaptureCheckpointCommand
   | RecaptureCheckpointCommand
-  | CommitImportCommand
-  | ExportReportCommand;
+  | ExportReportCommand
+  | ProjectCommand
+  | CreateProjectCommand
+  | SwitchProjectCommand
+  | RenameProjectCommand
+  | CreateGroupCommand
+  | RenameGroupCommand
+  | MoveCaseCommand
+  | ReorderGroupsCommand
+  | RemoveGroupCommand;
 
 export interface Command {
   readonly id: string;
@@ -265,6 +471,7 @@ export interface HelloEvent {
 }
 
 export interface RecorderStep {
+  readonly recorded: NewStep;
   readonly kind: string;
   readonly action?: string;
   /** REC-02: the role is carried so an inserted step keeps its semantic locator. */
@@ -274,15 +481,60 @@ export interface RecorderStep {
   readonly value?: string;
   /** FORM-04: this captured value still needs review. */
   readonly unresolved?: boolean;
+  /** NAV-01: the opening navigation suggested by where recording began. */
+  readonly provisional?: boolean;
+  /** REC-03: which confirmed step this operation belongs to, if any. */
+  readonly boundary?: number;
+  /** SHOT-01: which checkpoint this screenshot step carries, in stream order. */
+  readonly checkpointId?: string;
+  readonly caption?: string;
+  /** PROJ-05: the block an executed insertion stands for. */
+  readonly blockRef?: {
+    readonly uuid: string;
+    readonly revisionId: string;
+    readonly id?: string;
+    readonly name?: string;
+    readonly follow?: "latest" | "pinned";
+  };
+  readonly bindings?: Readonly<Record<string, string>>;
+  readonly occurrenceId?: string;
+}
+
+export interface RecorderBoundaryMessage {
+  readonly text?: string;
+  readonly expectedResult?: string;
+  readonly block?: {
+    readonly uuid: string;
+    readonly id: string;
+    readonly name: string;
+  };
 }
 
 export interface RecorderEventMessage {
   readonly type: "recorder";
+  /** REC-05: the session any checkpoint of this recording belongs to. */
+  readonly sessionId: string;
   readonly mode: "idle" | "recording" | "paused" | "stopped";
+  readonly kind: RecordingKind;
+  readonly kindLocked: boolean;
+  /** REC-03: operations captured since the last confirmed step. */
+  readonly pending: number;
+  /** REC-03: the steps confirmed so far, in order, with anything staged as a block. */
+  readonly boundaries: readonly RecorderBoundaryMessage[];
   readonly steps: readonly RecorderStep[];
   readonly gapFlagged: boolean;
   readonly pauseReason: string | null;
+  /** REC-04: setup is running at the live page and nothing is being captured yet. */
+  readonly preparing: boolean;
   readonly credentialsSet: boolean;
+  /** MVP-26: the insertion that stopped, naming its action and the page it is on. */
+  readonly insertion: {
+    readonly blockName: string;
+    readonly operationNumber: number;
+    readonly instruction: string;
+    readonly reason: string;
+    readonly url: string;
+  } | null;
 }
 
 export interface FieldCandidateMessage {
@@ -318,10 +570,59 @@ export interface RunSummaryMessage {
   readonly revisionId?: string;
   readonly datasetRowId?: string | null;
   readonly profile?: string | null;
+  readonly caseUuid?: string;
+}
+
+export interface BatchRowMessage {
+  readonly tcid: string;
+  readonly caseName: string;
+  readonly caseUuid: string;
+  readonly groupName: string;
+  readonly datasetRowId: string | null;
+  readonly state: "queued" | "active" | "completed";
+  readonly outcome: string | null;
+  readonly reason: string | null;
+  readonly runId: string | null;
+  readonly stale: boolean;
+}
+
+export interface BatchMessage {
+  readonly batchId: string;
+  readonly startedAt: string;
+  readonly finishedAt: string | null;
+  readonly status: "running" | "finished" | "cancelled" | "interrupted";
+  readonly outcome: string | null;
+  readonly rows: readonly BatchRowMessage[];
+}
+
+export interface BatchesEvent {
+  readonly type: "batches";
+  readonly batches: readonly BatchMessage[];
+}
+
+export interface BatchProgressEvent {
+  readonly type: "batch-progress";
+  readonly batchId: string;
+  readonly projectName: string;
+  readonly startedAt: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly completedCases: number;
+  readonly totalCases: number;
+  readonly outcomes: readonly string[];
+  readonly active: {
+    readonly tcid: string;
+    readonly datasetRowId: string | null;
+    readonly stepNumber: number;
+    readonly stepCount: number;
+    readonly instruction: string | null;
+  } | null;
 }
 
 export interface RunStepMessage {
+  readonly evidence?: "available" | "expired";
   readonly stepId: string;
+  readonly occurrence?: string;
   readonly instruction: string;
   readonly status: string;
   readonly expected?: string;
@@ -360,15 +661,6 @@ export interface ExportFinishedEvent {
   readonly cases: readonly { tcid: string; folder: string; images: number }[];
 }
 
-export interface ImportCommittedEvent {
-  readonly type: "import-committed";
-  readonly receipt: {
-    readonly added: readonly string[];
-    readonly skipped: readonly string[];
-    readonly unchanged: readonly string[];
-  };
-}
-
 export interface CheckpointEvent {
   readonly type: "checkpoint";
   readonly reason: "captured" | "recaptured";
@@ -377,6 +669,7 @@ export interface CheckpointEvent {
 }
 
 export interface RunOpenedEvent {
+  readonly revisionNumber?: number | null;
   readonly type: "run-opened";
   readonly summary: RunSummaryMessage;
   readonly steps: readonly RunStepMessage[];
@@ -392,11 +685,233 @@ export interface LibraryCaseRow {
   readonly activeNumber: number | null;
   readonly hasDraft: boolean;
   readonly lastRun: RunSummaryMessage | null;
+  readonly destination?: { readonly proposed: string | null };
+  readonly groupId: string | null;
+  readonly issue?: { readonly stepId: string; readonly message: string };
+}
+
+export interface LibraryGroupRow {
+  readonly id: string;
+  readonly name: string;
+  readonly cases: number;
+}
+
+export interface RevisionsEvent {
+  readonly type: "revisions";
+  readonly caseUuid: string;
+  readonly history: readonly RevisionSummary[];
+}
+
+export interface RenameCaseCommand {
+  readonly type: "rename-case";
+  readonly caseUuid: string;
+  readonly name: string;
+}
+
+export interface DescribeProjectCommand {
+  readonly type: "describe-project";
+  readonly projectId: string;
+  readonly description: string;
 }
 
 export interface LibraryEvent {
   readonly type: "library";
   readonly cases: readonly LibraryCaseRow[];
+  /** PROJ-03: the project's flat ordered groups, Ungrouped excluded. */
+  readonly groups?: readonly LibraryGroupRow[];
+  readonly ungrouped?: number;
+}
+
+export interface ProjectRow {
+  readonly id: string;
+  readonly name: string;
+  readonly current: boolean;
+  readonly startUrl: string | null;
+  readonly description: string;
+  readonly openedAt: string | null;
+  readonly cases: number;
+  readonly blocks: number;
+  readonly suites: number;
+}
+
+/** REC-05: a checkpointed recording this project can recover or discard. */
+export interface RecoverableRecording {
+  readonly sessionId: string;
+  readonly updatedAt: string;
+  readonly kind: RecordingKind;
+  readonly steps: number;
+  readonly instructions: number;
+  readonly caseUuid: string | null;
+}
+
+/** REC-05: the checkpoint the analyst chose to recover, for review only. */
+export interface RecordingRecoveredEvent {
+  readonly type: "recording-recovered";
+  readonly sessionId: string;
+  readonly payload: string;
+  readonly caseUuid: string | null;
+}
+
+export interface ShowCaseEvent {
+  readonly type: "show-case";
+  readonly caseUuid: string;
+  readonly name: string;
+}
+
+export interface RecordingsEvent {
+  readonly type: "recordings";
+  readonly recordings: readonly RecoverableRecording[];
+}
+
+/** MVP-32: diagnostic replay stopped in front of an operation marked Pause before. */
+export interface RunPausedEvent {
+  readonly type: "run-paused";
+  readonly caseUuid: string;
+  readonly stepId: string;
+  readonly instruction: string;
+  readonly index: number;
+}
+
+/** REC-04: what preparing this position would replay, before anything is opened. */
+export interface SetupPreviewEvent {
+  readonly type: "setup-preview";
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId: string | null;
+  readonly setup: readonly string[];
+  /** EDIT-04: setup actions whose replay repeats something the application did. */
+  readonly repeats: readonly string[];
+  readonly blockers: readonly { kind: string; detail: string }[];
+}
+
+/** REC-04: the setup ran and the recorder now owns the page at this position. */
+export interface PositionPreparedEvent {
+  readonly type: "position-prepared";
+  readonly caseUuid: string;
+  readonly boundary: SetupBoundary;
+  readonly stepId: string | null;
+}
+
+/** REC-05: the checkpoint could not be written; the live draft is kept for retry. */
+export interface CheckpointFailedEvent {
+  readonly type: "checkpoint-failed";
+  readonly reason: string;
+}
+
+/** REC-03: publish the reviewed recording — case, group, blocks and links at once. */
+export interface PublishRecordingCommand {
+  readonly type: "publish-recording";
+  /** REC-03: a Block recording publishes one definition and no case. */
+  readonly kind?: RecordingKind;
+  readonly tcid: string;
+  readonly name: string;
+  readonly groupId: string | null;
+  readonly newGroupName?: string;
+  readonly definition: unknown;
+  readonly blocks: readonly unknown[];
+  readonly sessionId?: string;
+}
+
+export interface RecordingPublishedEvent {
+  readonly type: "recording-published";
+  readonly caseUuid: string;
+  readonly revisionId: string;
+  readonly blocks: number;
+}
+
+export interface RecoverRecordingCommand {
+  readonly type: "recover-recording";
+  readonly sessionId: string;
+}
+
+export interface DiscardRecordingCommand {
+  readonly type: "discard-recording";
+  readonly sessionId: string;
+}
+
+/** CRED-01: what this project has bound, and what the protected store can do. */
+export interface CredentialsEvent {
+  readonly type: "credentials";
+  readonly entries: readonly CredentialEntry[];
+  readonly authenticates: boolean;
+  readonly vault: { readonly state: VaultState; readonly reason: string | null };
+}
+
+/** CRED-01: a reveal answers the one socket that asked, and is never broadcast. */
+export interface CredentialRevealedEvent {
+  readonly type: "credential-revealed";
+  readonly valueId: string;
+  readonly value: string;
+}
+
+/** CRED-01: everything a run still needs bound, gathered once with where it is used. */
+export interface CredentialsMissingEvent {
+  readonly type: "credentials-missing";
+  readonly caseUuid: string;
+  readonly missing: readonly MissingBinding[];
+}
+
+export interface BrowsersEvent {
+  readonly type: "browsers";
+  readonly installations: readonly BrowserInstallation[];
+  readonly settings: BrowserSettings;
+  readonly platform: string;
+  readonly problem: { readonly reason: string; readonly remedy: string } | null;
+}
+
+export interface ProjectsEvent {
+  readonly type: "projects";
+  readonly projects: readonly ProjectRow[];
+}
+
+/** PROJ-01: create, open, rename and switch, all inside one workspace file. */
+export interface ProjectCommand {
+  readonly type: "list-projects";
+}
+
+export interface CreateProjectCommand {
+  readonly type: "create-project";
+  readonly name: string;
+}
+
+export interface SwitchProjectCommand {
+  readonly type: "switch-project";
+  readonly projectId: string;
+}
+
+export interface RenameProjectCommand {
+  readonly type: "rename-project";
+  readonly projectId: string;
+  readonly name: string;
+}
+
+/** PROJ-03: group lifecycle and membership. */
+export interface CreateGroupCommand {
+  readonly type: "create-group";
+  readonly name: string;
+}
+
+export interface RenameGroupCommand {
+  readonly type: "rename-group";
+  readonly groupId: string;
+  readonly name: string;
+}
+
+export interface MoveCaseCommand {
+  readonly type: "move-case";
+  readonly caseUuid: string;
+  readonly groupId: string | null;
+}
+
+export interface ReorderGroupsCommand {
+  readonly type: "reorder-groups";
+  readonly groupIds: readonly string[];
+}
+
+export interface RemoveGroupCommand {
+  readonly type: "remove-group";
+  readonly groupId: string;
+  readonly destinationGroupId: string | null;
 }
 
 export interface BlockInputSummary {
@@ -418,6 +933,8 @@ export interface BlockSummary {
   /** BLK-01: the steps, so the editor can preview them with values bound. */
   readonly steps: unknown;
   readonly usedBy: number;
+  readonly definition: unknown;
+  readonly revisions: readonly { readonly revisionId: string; readonly number: number }[];
 }
 
 export interface RunsFoundEvent {
@@ -456,7 +973,15 @@ export interface DatasetsEvent {
 export interface OccurrenceExpandedEvent {
   readonly type: "occurrence-expanded";
   readonly occurrenceId: string;
-  readonly steps: readonly { occurrence: string; instruction: string; depth: number }[];
+  readonly steps: readonly {
+    occurrence: string;
+    instruction: string;
+    depth: number;
+    kind: string;
+    /** PROJ-05: the block this step belongs to, which nesting makes an inner one. */
+    blockUuid: string | null;
+    blockRevisionId: string | null;
+  }[];
   readonly error: string | null;
 }
 
@@ -470,6 +995,7 @@ export interface BlockUsageEntry {
     path: string;
     direct: boolean;
     pinnedRevisionId: string;
+    follows: boolean;
   }[];
   /** BLK-04: true when at least one occurrence is behind the active revision. */
   readonly behind: boolean;
@@ -486,6 +1012,26 @@ export interface BlockUpgradedEvent {
   readonly problems: readonly string[];
 }
 
+export interface BlockReviewCaseMessage {
+  readonly caseUuid: string;
+  readonly tcid: string;
+  readonly name: string;
+  readonly problem: string | null;
+}
+
+export interface BlockReviewEvent {
+  readonly type: "block-review";
+  readonly blockUuid: string;
+  readonly token: string;
+  readonly following: readonly BlockReviewCaseMessage[];
+  readonly pinned: readonly BlockReviewCaseMessage[];
+}
+
+export interface BlockPublishedEvent {
+  readonly type: "block-published";
+  readonly blockUuid: string;
+}
+
 export interface BlockUsageEvent {
   readonly type: "block-usage";
   readonly blockUuid: string;
@@ -495,7 +1041,7 @@ export interface BlockUsageEvent {
 /** BLK-01 to BLK-03: the draft after a block operation reshaped it. */
 export interface BlockExtractedEvent {
   readonly type: "block-extracted";
-  readonly reason: "extracted" | "detached" | "swapped";
+  readonly reason: "detached" | "swapped";
   readonly blockUuid: string;
   readonly blockId: string;
   readonly occurrenceId: string;
@@ -525,33 +1071,60 @@ export interface CaseOpenedEvent {
 }
 
 export type ServerEvent =
+  | RevisionsEvent
   | Acknowledgement
   | StatusEvent
   | HelloEvent
   | RecorderEventMessage
   | FieldsEvent
   | LibraryEvent
+  | CollectionsEvent
+  | CollectionPreviewEvent
+  | CollectionFinishedEvent
+  | BatchesEvent
+  | BatchProgressEvent
   | CaseOpenedEvent
   | RunProgressEvent
   | RunFinishedEvent
   | RunOpenedEvent
   | CheckpointEvent
-  | ImportCommittedEvent
   | ExportProgressEvent
   | BlocksEvent
   | BlockUsageEvent
+  | BlockReviewEvent
+  | BlockPublishedEvent
   | BlockUpgradedEvent
   | OccurrenceExpandedEvent
   | DatasetsEvent
   | RunsFoundEvent
   | BlockExtractedEvent
-  | ExportFinishedEvent;
+  | ExportFinishedEvent
+  | ProjectsEvent
+  | BrowsersEvent
+  | CredentialsEvent
+  | CredentialRevealedEvent
+  | CredentialsMissingEvent
+  | RecordingsEvent
+  | ShowCaseEvent
+  | RecordingRecoveredEvent
+  | RecordingPublishedEvent
+  | SetupPreviewEvent
+  | RunPausedEvent
+  | PositionPreparedEvent
+  | CheckpointFailedEvent;
 
 const SIMPLE_TYPES = new Set([
+  "list-projects",
+  "list-collections",
   "close-target",
+  "open-browser",
+  "refresh-browsers",
+  "list-credentials",
+  "lock-credential",
+  "unlock-vault",
+  "save-step",
   "ping",
   "clear-credentials",
-  "start-recording",
   "pause-recording",
   "resume-recording",
   "finish-recording",
@@ -559,7 +1132,7 @@ const SIMPLE_TYPES = new Set([
   "inspect",
   "discover-fields",
   "cancel-run",
-  "cancel-import",
+  "list-batches",
 ]);
 
 const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
@@ -577,13 +1150,227 @@ export function parseCommand(raw: unknown): Command | null {
   const type = record["type"];
   if (typeof type !== "string") return null;
 
+  const drafted = record["newBlocks"];
+  if (drafted !== undefined && !(Array.isArray(drafted) && drafted.every((block) => typeof block === "object" && block !== null))) {
+    return null;
+  }
+  const newBlocks = drafted === undefined ? {} : { newBlocks: drafted as readonly unknown[] };
+
   if (SIMPLE_TYPES.has(type)) {
     return { id, body: { type } as RecorderCommand };
+  }
+
+  if (type === "preview-collection") {
+    const selection = record["selection"];
+    if (typeof selection !== "object" || selection === null) return null;
+    const value = selection as Record<string, unknown>;
+    const kind = value["kind"];
+    if (kind === "all") return { id, body: { type, selection: { kind } } };
+    if (kind === "case" && typeof value["caseUuid"] === "string") return { id, body: { type, selection: { kind, caseUuid: value["caseUuid"] } } };
+    if (kind === "group" && (value["groupId"] === null || typeof value["groupId"] === "string")) return { id, body: { type, selection: { kind, groupId: value["groupId"] } } };
+    if (kind === "checked" && Array.isArray(value["caseUuids"]) && value["caseUuids"].every((item) => typeof item === "string")) return { id, body: { type, selection: { kind, caseUuids: value["caseUuids"] as string[] } } };
+    if (kind === "suite" && Array.isArray(value["entries"]) && value["entries"].every((item) => typeof item === "object" && item !== null && typeof item.caseUuid === "string" && (item.revisionId === undefined || typeof item.revisionId === "string"))) {
+      if (value["suiteUuid"] !== undefined && typeof value["suiteUuid"] !== "string") return null;
+      return { id, body: { type, selection: { kind, entries: value["entries"] as { caseUuid: string; revisionId?: string }[], ...(typeof value["suiteUuid"] === "string" ? { suiteUuid: value["suiteUuid"] } : {}) } } };
+    }
+    return null;
+  }
+  if (type === "launch-collection" && typeof record["token"] === "string" && typeof record["runSavedDrafts"] === "boolean") {
+    return { id, body: { type, token: record["token"], runSavedDrafts: record["runSavedDrafts"], ...(record["saveDrafts"] === true ? { saveDrafts: true } : {}) } };
+  }
+  if (type === "approve-collection" && typeof record["token"] === "string") {
+    return { id, body: { type, token: record["token"] } };
+  }
+  if (type === "save-selection-suite" && typeof record["name"] === "string" && Array.isArray(record["caseUuids"]) && record["caseUuids"].every((item) => typeof item === "string") && (record["suiteUuid"] === undefined || typeof record["suiteUuid"] === "string") && (record["expectedRevisionId"] === undefined || typeof record["expectedRevisionId"] === "string")) {
+    return { id, body: { type, name: record["name"], caseUuids: record["caseUuids"] as string[], ...(typeof record["suiteUuid"] === "string" ? { suiteUuid: record["suiteUuid"] } : {}), ...(typeof record["expectedRevisionId"] === "string" ? { expectedRevisionId: record["expectedRevisionId"] } : {}) } };
+  }
+
+  if (type === "publish-recording") {
+    for (const field of ["tcid", "name"]) {
+      if (typeof record[field] !== "string" || (record[field] as string).trim() === "") return null;
+    }
+    const group = record["groupId"];
+    if (group !== null && typeof group !== "string") return null;
+    if (record["definition"] === undefined) return null;
+    if (!Array.isArray(record["blocks"])) return null;
+    const newGroupName = record["newGroupName"];
+    if (newGroupName !== undefined && typeof newGroupName !== "string") return null;
+    const sessionId = record["sessionId"];
+    if (sessionId !== undefined && typeof sessionId !== "string") return null;
+    const kind = record["kind"];
+    if (kind !== undefined && kind !== "case" && kind !== "block") return null;
+    return {
+      id,
+      body: {
+        type: "publish-recording",
+        ...(kind === undefined ? {} : { kind }),
+        tcid: record["tcid"] as string,
+        name: record["name"] as string,
+        groupId: group,
+        definition: record["definition"],
+        blocks: record["blocks"] as readonly unknown[],
+        ...(newGroupName === undefined ? {} : { newGroupName }),
+        ...(sessionId === undefined ? {} : { sessionId }),
+      },
+    };
+  }
+
+  if (type === "recover-recording" || type === "discard-recording") {
+    if (typeof record["sessionId"] !== "string") return null;
+    return { id, body: { type, sessionId: record["sessionId"] } };
+  }
+
+  if (type === "start-recording") {
+    return { id, body: { type, purpose: record["purpose"] === "replacement" ? "replacement" : "draft" } };
+  }
+
+  if (type === "save-credential") {
+    const reference = record["referenceId"];
+    if (reference !== null && typeof reference !== "string") return null;
+    if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
+    for (const field of ["site", "field", "localName", "value"]) {
+      if (typeof record[field] !== "string") return null;
+    }
+    return {
+      id,
+      body: {
+        type: "save-credential",
+        referenceId: reference,
+        role: record["role"] as CredentialRole,
+        site: record["site"] as string,
+        field: record["field"] as string,
+        localName: record["localName"] as string,
+        value: record["value"] as string,
+      },
+    };
+  }
+
+  if (type === "bind-credential") {
+    if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
+    for (const field of ["referenceId", "fromValueId", "site", "field"]) {
+      if (typeof record[field] !== "string") return null;
+    }
+    return {
+      id,
+      body: {
+        type: "bind-credential",
+        referenceId: record["referenceId"] as string,
+        fromValueId: record["fromValueId"] as string,
+        role: record["role"] as CredentialRole,
+        site: record["site"] as string,
+        field: record["field"] as string,
+      },
+    };
+  }
+
+  if (type === "rename-credential") {
+    if (typeof record["valueId"] !== "string" || typeof record["localName"] !== "string") return null;
+    return { id, body: { type, valueId: record["valueId"], localName: record["localName"] } };
+  }
+
+  if (type === "update-credential") {
+    if (typeof record["valueId"] !== "string" || typeof record["value"] !== "string") return null;
+    return { id, body: { type, valueId: record["valueId"], value: record["value"] } };
+  }
+
+  if (type === "reveal-credential" || type === "revoke-credential" || type === "authenticate-credential") {
+    if (typeof record["valueId"] !== "string") return null;
+    return { id, body: { type, valueId: record["valueId"] } };
+  }
+
+  if (type === "set-recording-kind") {
+    const kind = record["kind"];
+    if (kind !== "case" && kind !== "block") return null;
+    return { id, body: { type: "set-recording-kind", kind } };
+  }
+
+  if (type === "set-project-url") {
+    if (typeof record["url"] !== "string") return null;
+    return { id, body: { type: "set-project-url", url: record["url"] } };
+  }
+
+  if (type === "select-browser") {
+    const channel = record["channel"];
+    const viewport = record["viewport"] as Record<string, unknown> | undefined;
+    const replay = record["replay"];
+    if (!(BROWSER_CHANNELS as readonly unknown[]).includes(channel)) return null;
+    if (typeof viewport !== "object" || viewport === null) return null;
+    if (typeof viewport["width"] !== "number" || typeof viewport["height"] !== "number") return null;
+    if (replay !== "headed" && replay !== "headless") return null;
+    return {
+      id,
+      body: {
+        type: "select-browser",
+        channel: channel as BrowserChannel,
+        viewport: { width: viewport["width"], height: viewport["height"] },
+        replay,
+      },
+    };
   }
 
   if (type === "open-target") {
     if (typeof record["url"] !== "string") return null;
     return { id, body: { type: "open-target", url: record["url"] } };
+  }
+
+  if (type === "create-project" || type === "create-group") {
+    if (typeof record["name"] !== "string") return null;
+    return { id, body: { type, name: record["name"] } as CreateProjectCommand | CreateGroupCommand };
+  }
+
+  if (type === "switch-project") {
+    if (typeof record["projectId"] !== "string") return null;
+    return { id, body: { type: "switch-project", projectId: record["projectId"] } };
+  }
+
+  if (type === "rename-case") {
+    if (typeof record["caseUuid"] !== "string" || typeof record["name"] !== "string") return null;
+    return { id, body: { type, caseUuid: record["caseUuid"], name: record["name"] } };
+  }
+
+  if (type === "describe-project") {
+    if (typeof record["projectId"] !== "string" || typeof record["description"] !== "string") return null;
+    return { id, body: { type, projectId: record["projectId"], description: record["description"] } };
+  }
+
+  if (type === "rename-project") {
+    if (typeof record["projectId"] !== "string" || typeof record["name"] !== "string") return null;
+    return {
+      id,
+      body: { type: "rename-project", projectId: record["projectId"], name: record["name"] },
+    };
+  }
+
+  if (type === "rename-group") {
+    if (typeof record["groupId"] !== "string" || typeof record["name"] !== "string") return null;
+    return { id, body: { type: "rename-group", groupId: record["groupId"], name: record["name"] } };
+  }
+
+  if (type === "move-case") {
+    const group = record["groupId"];
+    if (typeof record["caseUuid"] !== "string") return null;
+    if (group !== null && typeof group !== "string") return null;
+    return { id, body: { type: "move-case", caseUuid: record["caseUuid"], groupId: group } };
+  }
+
+  if (type === "reorder-groups") {
+    const groupIds = record["groupIds"];
+    if (!Array.isArray(groupIds) || !groupIds.every((entry) => typeof entry === "string")) return null;
+    return { id, body: { type, groupIds } };
+  }
+
+  if (type === "remove-group") {
+    const destination = record["destinationGroupId"];
+    if (typeof record["groupId"] !== "string") return null;
+    if (destination !== null && typeof destination !== "string") return null;
+    return {
+      id,
+      body: {
+        type: "remove-group",
+        groupId: record["groupId"],
+        destinationGroupId: destination,
+      },
+    };
   }
 
   if (type === "set-credentials") {
@@ -626,28 +1413,53 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body };
   }
 
-  if (type === "block-usage") {
-    if (typeof record["blockUuid"] !== "string" || record["blockUuid"] === "") return null;
-    return { id, body: { type: "block-usage", blockUuid: record["blockUuid"] } };
-  }
+  if (type === "resume-run") return { id, body: { type: "resume-run" } };
 
-  if (type === "extract-block") {
-    const stepIds = record["stepIds"];
-    if (typeof record["blockId"] !== "string" || record["blockId"] === "") return null;
-    if (typeof record["name"] !== "string" || record["name"] === "") return null;
-    if (!Array.isArray(stepIds) || stepIds.length === 0) return null;
-    if (!stepIds.every((entry) => typeof entry === "string")) return null;
-    if (typeof record["definition"] !== "object" || record["definition"] === null) return null;
+  if (type === "prepare-position") {
+    const caseUuid = record["caseUuid"];
+    const boundary = record["boundary"];
+    if (typeof caseUuid !== "string" || caseUuid === "") return null;
+    if (boundary !== "before" && boundary !== "after" && boundary !== "replace" && boundary !== "append") {
+      return null;
+    }
+    const stepId = record["stepId"];
+    const occurrence = record["occurrence"];
+    if (stepId !== undefined && (typeof stepId !== "string" || stepId === "")) return null;
+    if (occurrence !== undefined && typeof occurrence !== "string") return null;
+    if (boundary !== "append" && typeof stepId !== "string") return null;
     return {
       id,
       body: {
-        type: "extract-block",
-        blockId: record["blockId"],
-        name: record["name"],
-        stepIds: stepIds as readonly string[],
-        definition: record["definition"],
+        type: "prepare-position",
+        caseUuid,
+        boundary,
+        ...(typeof stepId === "string" ? { stepId } : {}),
+        ...(typeof occurrence === "string" && occurrence !== "" ? { occurrence } : {}),
+        ...(record["confirm"] === true ? { confirm: true } : {}),
       },
     };
+  }
+
+  if (type === "insert-block") {
+    const blockUuid = record["blockUuid"];
+    if (typeof blockUuid !== "string" || blockUuid === "") return null;
+    const bindings = record["bindings"];
+    if (typeof bindings !== "object" || bindings === null || Array.isArray(bindings)) return null;
+    const entries = Object.entries(bindings as Record<string, unknown>);
+    if (entries.some(([, value]) => typeof value !== "string")) return null;
+    return {
+      id,
+      body: {
+        type: "insert-block",
+        blockUuid,
+        bindings: Object.fromEntries(entries) as Record<string, string>,
+      },
+    };
+  }
+
+  if (type === "block-usage") {
+    if (typeof record["blockUuid"] !== "string" || record["blockUuid"] === "") return null;
+    return { id, body: { type: "block-usage", blockUuid: record["blockUuid"] } };
   }
 
   if (type === "detach-block") {
@@ -659,6 +1471,7 @@ export function parseCommand(raw: unknown): Command | null {
         type: "detach-block",
         occurrenceId: record["occurrenceId"],
         definition: record["definition"],
+        ...newBlocks,
       },
     };
   }
@@ -707,8 +1520,17 @@ export function parseCommand(raw: unknown): Command | null {
         type: "expand-occurrence",
         occurrenceId: record["occurrenceId"],
         definition: record["definition"],
+        ...newBlocks,
       },
     };
+  }
+
+  if (type === "review-block" || type === "publish-block") {
+    const block = record["block"];
+    if (typeof block !== "object" || block === null) return null;
+    if (type === "review-block") return { id, body: { type, block } };
+    const token = record["token"];
+    return typeof token === "string" ? { id, body: { type, block, token } } : null;
   }
 
   if (type === "upgrade-block") {
@@ -759,6 +1581,7 @@ export function parseCommand(raw: unknown): Command | null {
         type: "save-case",
         caseUuid: record["caseUuid"],
         definition: record["definition"],
+        ...newBlocks,
         expectedActiveRevisionId: expected,
         ...(typeof record["note"] === "string" ? { note: record["note"] } : {}),
       },
@@ -787,13 +1610,16 @@ export function parseCommand(raw: unknown): Command | null {
   if (type === "export-report") {
     const caseUuids = record["caseUuids"];
     if (!Array.isArray(caseUuids) || caseUuids.some((entry) => typeof entry !== "string")) return null;
-    return { id, body: { type: "export-report", caseUuids: caseUuids as string[] } };
-  }
-
-  if (type === "commit-import") {
-    const tcids = record["tcids"];
-    if (!Array.isArray(tcids) || tcids.some((entry) => typeof entry !== "string")) return null;
-    return { id, body: { type: "commit-import", tcids: tcids as string[] } };
+    const { batchId, runId } = record;
+    return {
+      id,
+      body: {
+        type: "export-report",
+        caseUuids: caseUuids as string[],
+        ...(typeof batchId === "string" ? { batchId } : {}),
+        ...(typeof runId === "string" ? { runId } : {}),
+      },
+    };
   }
 
   if (type === "capture-checkpoint") {

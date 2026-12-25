@@ -109,10 +109,28 @@ const BLOCK_REFERENCE = {
     revisionId: { type: "string", minLength: 36, maxLength: 36 },
     id: { type: "string" },
     name: { type: "string" },
+    follow: { enum: ["latest", "pinned"] },
   },
 } as const;
 
 const BINDINGS = { type: "object", additionalProperties: { type: "string" } } as const;
+
+const INSTRUCTIONS = {
+  type: "array",
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "operationIds"],
+    properties: {
+      id: { type: "string", minLength: 1 },
+      text: { type: "string" },
+      textBasis: { type: "string" },
+      expectedResult: { type: "string" },
+      enabled: { type: "boolean" },
+      operationIds: { type: "array", items: { type: "string", minLength: 1 } },
+    },
+  },
+} as const;
 
 export const CASE_SCHEMA = {
   $id: "https://atomy.local/schemas/case-1.json",
@@ -143,6 +161,22 @@ export const CASE_SCHEMA = {
         rows: { type: "array", items: { type: "string" } },
       },
     },
+    credentials: {
+      type: "array",
+      items: {
+        type: "object",
+        // CRED-01: a value, a vault handle or a private display name here would
+        // travel with the case, so the schema has no room for one.
+        additionalProperties: false,
+        required: ["id", "role", "site", "field"],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          role: { enum: ["username", "password", "pin", "other"] },
+          site: { type: "string", minLength: 1 },
+          field: { type: "string", minLength: 1 },
+        },
+      },
+    },
     sections: {
       type: "array",
       items: {
@@ -153,6 +187,7 @@ export const CASE_SCHEMA = {
           id: { type: "string", minLength: 1 },
           name: { type: "string" },
           enabled: { type: "boolean" },
+          instructions: INSTRUCTIONS,
           steps: {
             type: "array",
             items: {
@@ -223,6 +258,7 @@ export const BLOCK_SCHEMA = {
         },
       },
     },
+    instructions: INSTRUCTIONS,
     steps: CASE_SCHEMA.properties.sections.items.properties.steps,
   },
 } as const;
@@ -264,7 +300,7 @@ function schemaErrors(errors: readonly ErrorObject[] | null | undefined): readon
  * DATA-01: UTF-8 YAML in the JSON-compatible subset. Duplicate keys, aliases and
  * custom tags are rejected before anything is interpreted.
  */
-function readDocument(
+export function readDocument(
   source: string,
 ): { readonly ok: true; readonly value: unknown } | ParseFailure {
   let document: Document.Parsed;
@@ -388,6 +424,7 @@ export const SUITE_SCHEMA = {
         properties: {
           caseUuid: { type: "string", minLength: 1 },
           revisionId: { type: "string", minLength: 36, maxLength: 36 },
+          follow: { type: "boolean" },
           id: { type: "string" },
           independent: { type: "boolean" },
           range: {

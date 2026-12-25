@@ -8,9 +8,11 @@ import {
   type SuitePlan,
   type RunBlocker,
   type RunPlan,
+  type Verdict,
 } from "@atomy/core";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import type { Browser } from "playwright";
+import { BrowserService } from "./browser-service.js";
 import { restoreAndCapture } from "./framing-runtime.js";
 import {
   executeAction,
@@ -18,11 +20,15 @@ import {
   settle,
   StepFailure,
   type CredentialPair,
+  credentialValues,
+  type CredentialValues,
   type ExecutionContext,
 } from "./step-execution.js";
 
+const EARLIER_STEP_FAILED = "An earlier step failed, so this one did not run.";
+
 /** RUN-05 outcomes. "incomplete" ran cleanly but cannot earn a pass. */
-export type RunOutcome = "passed" | "failed" | "blocked" | "cancelled" | "incomplete";
+export type RunOutcome = Verdict;
 export type StepStatus = "passed" | "failed" | "skipped" | "unexecuted" | "manual-gap";
 export type ErrorCategory = "assertion" | "capture" | "environment" | "validation" | "cancelled";
 
@@ -38,6 +44,7 @@ export interface RunStepRecord {
   /** REPORT-01: where the captured image was written, for the report to copy. */
   readonly evidencePath?: string;
   readonly durationMs: number;
+  readonly blockRevisionIds?: readonly string[];
 }
 
 /** REPORT-01: the identity and events a run record carries. */
@@ -56,19 +63,31 @@ export interface RunRecord {
   /** REPORT-01: the row, profile and block pins this run was frozen against. */
   readonly datasetRowId: string | null;
   readonly profile: string | null;
+  readonly browser: string | null;
   readonly blockPins: readonly string[];
+  /** RUN-03: the group the case sat in when the run was dispatched. */
+  readonly groupName?: string | null;
   readonly steps: readonly RunStepRecord[];
 }
 
 export interface RunOptions {
   readonly credentials?: CredentialPair;
+  /** CRED-01: values resolved from this project's bindings, by portable reference. */
+  readonly credentialValues?: CredentialValues;
   readonly headless?: boolean;
+  readonly browsers?: BrowserService;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly valueRemoved?: AbortSignal;
   readonly startedAt?: string;
   /** Where run evidence is written. */
   readonly artifactsRoot?: string;
   onProgress?(step: RunStepRecord, index: number, total: number): void;
+  /**
+   * MVP-32: called before an operation marked Pause before, and only while a
+   * diagnostic range is being replayed interactively. The run waits for it.
+   */
+  onPause?(step: PlannedStep, index: number): Promise<void>;
 }
 
 /**
@@ -76,12 +95,13 @@ export interface RunOptions {
  * else a run record carries. They are replaced with their alias at the point the
  * record is built, not filtered later.
  */
-function redactor(credentials: CredentialPair | undefined): (value: string) => string {
-  if (credentials === undefined) return (value) => value;
-  const pairs: readonly { secret: string; alias: string }[] = [
-    { secret: credentials.password, alias: "{credential: qa.password}" },
-    { secret: credentials.username, alias: "{credential: qa.username}" },
-  ].filter((entry) => entry.secret !== "");
+function redactor(values: CredentialValues): (value: string) => string {
+  const pairs = [...values]
+    .map(([id, secret]) => ({ secret, alias: `{credential: ${id}}` }))
+    .filter((entry) => entry.secret !== "")
+    // Longest first, so a value that contains another is replaced whole.
+    .sort((left, right) => right.secret.length - left.secret.length);
+  if (pairs.length === 0) return (value) => value;
 
   return (value) => pairs.reduce((text, pair) => text.split(pair.secret).join(pair.alias), value);
 }
@@ -96,18 +116,20 @@ function redactStep(step: RunStepRecord, redact: (value: string) => string): Run
   };
 }
 
-function aliasesFor(credentials: CredentialPair | undefined): readonly string[] {
-  return credentials === undefined ? [] : ["qa.username", "qa.password"];
+function boundReferences(values: CredentialValues): readonly string[] {
+  return [...values.keys()];
 }
 
 function provenance(plan: RunPlan): {
   datasetRowId: string | null;
   profile: string | null;
+  browser: string | null;
   blockPins: readonly string[];
 } {
   return {
     datasetRowId: plan.datasetRowId,
     profile: plan.environmentLabel,
+    browser: null,
     blockPins: [
       ...new Set(
         plan.steps
@@ -116,6 +138,19 @@ function provenance(plan: RunPlan): {
       ),
     ],
   };
+}
+
+function withBlockRevisions(
+  plan: RunPlan,
+  steps: readonly RunStepRecord[],
+): readonly RunStepRecord[] {
+  const revisions = new Map(
+    plan.steps.map((planned) => [planned.occurrence, planned.blockRevisionIds]),
+  );
+  return steps.map((step) => {
+    const blockRevisionIds = revisions.get(step.occurrence);
+    return blockRevisionIds === undefined ? step : { ...step, blockRevisionIds };
+  });
 }
 
 function blockedRecord(
@@ -137,14 +172,25 @@ function blockedRecord(
     outcome: "blocked",
     reason: blockers.map((blocker) => blocker.detail).join("; "),
     // Nothing ran, so every step is unexecuted with the blocking reason.
-    steps: plan.steps.map((planned) => ({
-      occurrence: planned.occurrence,
-      stepId: planned.stepId,
-      instruction: planned.instruction,
-      status: "unexecuted" as const,
-      reason: "the run was blocked before launch",
-      durationMs: 0,
+    steps: withBlockRevisions(
+      plan,
+      plan.steps.map((planned) => unexecuted(planned, "the run was blocked before launch")),
+    ),
+  };
+}
+
+function manualRecord(plan: RunPlan, startedAt: string): RunRecord {
+  const steps = withBlockRevisions(
+    plan,
+    plan.steps.map((planned) => ({
+      ...unexecuted(planned, "this step is performed by hand"),
+      status: "manual-gap" as const,
     })),
+  );
+  return {
+    ...blockedRecord(plan, [], startedAt),
+    ...classifyRun(plan, steps),
+    steps,
   };
 }
 
@@ -167,16 +213,16 @@ export function classifyRun(
   plan: RunPlan,
   steps: readonly RunStepRecord[],
 ): { outcome: RunOutcome; reason: string | null } {
-  if (steps.some((step) => step.errorCategory === "cancelled")) {
-    return { outcome: "cancelled", reason: "the run was cancelled" };
-  }
-
   const failure = steps.find((step) => step.status === "failed");
   if (failure !== undefined) {
     return {
       outcome: "failed",
       reason: failure.reason ?? `${failure.stepId} failed`,
     };
+  }
+
+  if (steps.some((step) => step.errorCategory === "cancelled")) {
+    return { outcome: "cancelled", reason: "the run was cancelled" };
   }
 
   // A step that never ran — skipped or unexecuted — cannot be part of a pass.
@@ -199,6 +245,10 @@ export function classifyRun(
   if (plan.diagnostic) {
     // EDIT-04 / RUN-05: a partial range is diagnostic, whatever its steps did.
     return { outcome: "incomplete", reason: "this was a diagnostic range, not a full run" };
+  }
+
+  if ((plan.disabledChecks ?? 0) > 0) {
+    return { outcome: "incomplete", reason: "a required check is disabled" };
   }
 
   const behavioural = plan.steps.filter((planned) => planned.step.kind === "assert");
@@ -269,28 +319,68 @@ export async function runSuite(
 
 export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<RunRecord> {
   const startedAt = options.startedAt ?? new Date().toISOString();
-  const blockers = preflight(plan, { credentials: aliasesFor(options.credentials) });
+  // CRED-01: everything this run may fill, resolved once before anything opens.
+  const values =
+    options.credentialValues ?? credentialValues(options.credentials);
+  if (plan.steps.length > 0 && plan.steps.every((planned) => planned.step.kind === "manual")) {
+    return manualRecord(plan, startedAt);
+  }
+  const redact = redactor(values);
+  const removal = (): string | null =>
+    options.valueRemoved?.aborted === true ? (options.valueRemoved.reason as Error).message : null;
+  const removedEarly = removal();
+  if (removedEarly !== null) {
+    return blockedRecord(plan, [{ kind: "missing-credential", detail: removedEarly }], startedAt);
+  }
+  const blockers = preflight(plan, { credentials: boundReferences(values) });
   if (blockers.length > 0) return blockedRecord(plan, blockers, startedAt);
 
   const timeoutMs = options.timeoutMs ?? 10_000;
   const began = Date.now();
   const steps: RunStepRecord[] = [];
+  let blocked: string | null = null;
 
-  const headless = options.headless ?? true;
-  const browser = await chromium.launch(
-    headless ? { headless } : { headless, channel: "chrome" },
-  );
+  const browsers =
+    options.browsers ??
+    new BrowserService({ settings: { replay: options.headless === false ? "headed" : "headless" } });
+  let renderingProfile: string | null = null;
+  let browser: Browser | null = null;
+  let abort: (() => void) | null = null;
+  const cancelled = (): boolean => options.signal?.aborted === true;
+  const interrupted = (planned: PlannedStep): RunStepRecord => ({
+    ...unexecuted(planned, "the run was cancelled"),
+    errorCategory: "cancelled",
+  });
   try {
-    const context = await browser.newContext();
+    const launched = await browsers.launch("run");
+    browser = launched.browser;
+    renderingProfile = browsers.profileFor(launched.plan);
+    const context = await browser.newContext({ viewport: launched.plan.viewport });
+    abort = () => void context.close().catch(() => undefined);
+    options.signal?.addEventListener("abort", abort, { once: true });
+    options.valueRemoved?.addEventListener("abort", abort, { once: true });
     const page = await context.newPage();
     const execution: ExecutionContext = {
       page,
       baseUrl: plan.baseUrl,
-      ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
+      ...(values.size === 0 ? {} : { credentials: values }),
       timeoutMs,
     };
 
     let stopped: string | null = null;
+
+    // NAV-01: a run that lands outside the origins it was frozen against stops at
+    // once and names where it went. Credentials and capture never follow it there.
+    const unexpectedOrigin = (): string | null => {
+      if (plan.approvedOrigins.length === 0) return null;
+      let origin: string;
+      try {
+        origin = new URL(page.url()).origin;
+      } catch {
+        return null;
+      }
+      return plan.approvedOrigins.includes(origin) ? null : origin;
+    };
 
     for (const [index, planned] of plan.steps.entries()) {
       if (stopped !== null) {
@@ -299,17 +389,28 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         continue;
       }
 
-      if (options.signal?.aborted === true) {
-        // Cancellation keeps completed results and marks the rest unexecuted.
-        steps.push({
-          occurrence: planned.occurrence,
-          stepId: planned.stepId,
-          instruction: planned.instruction,
-          status: "unexecuted",
-          reason: "the run was cancelled",
-          errorCategory: "cancelled",
-          durationMs: 0,
-        });
+      // MVP-32: a breakpoint belongs to diagnostic replay alone. A full run and a
+      // suite pass straight through it.
+      if (
+        planned.step.pauseBefore === true &&
+        plan.diagnostic &&
+        options.onPause !== undefined &&
+        removal() === null &&
+        !cancelled()
+      ) {
+        await options.onPause(planned, index);
+      }
+
+      const removedReason = removal();
+      if (removedReason !== null) {
+        blocked = stopped = removedReason;
+        steps.push(unexecuted(planned, removedReason));
+        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+        continue;
+      }
+
+      if (cancelled()) {
+        steps.push(interrupted(planned));
         stopped = "the run was cancelled";
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
@@ -329,7 +430,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
             errorCategory: "validation",
             durationMs: 0,
           });
-          stopped = `${planned.stepId} failed, so later steps did not run`;
+          stopped = EARLIER_STEP_FAILED;
           options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
           continue;
         }
@@ -342,13 +443,24 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
             ...(plan.datasetRowId === null ? [] : [slugify(plan.datasetRowId)]),
             `${checkpoint.id}.png`,
           ),
-          echoes: [options.credentials?.username ?? "", options.credentials?.password ?? ""].filter(
+          echoes: [...values.values()].filter(
             (value) => value !== "",
           ),
         });
 
         // SHOT-04: a warning never fails the checkpoint; a hard failure always does.
         const failed = outcome.status === "failed" || outcome.status === "unavailable";
+        const removedDuring = removal();
+        if (failed && removedDuring !== null) {
+          blocked = stopped = removedDuring;
+          steps.push(unexecuted(planned, removedDuring));
+          continue;
+        }
+        if (failed && cancelled()) {
+          steps.push(interrupted(planned));
+          stopped = "the run was cancelled";
+          continue;
+        }
         steps.push({
           occurrence: planned.occurrence,
           stepId: planned.stepId,
@@ -361,7 +473,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           ...(failed ? { errorCategory: "capture" as const } : {}),
           durationMs: Date.now() - stepBegan,
         });
-        if (failed) stopped = `${planned.stepId} failed, so later steps did not run`;
+        if (failed) stopped = EARLIER_STEP_FAILED;
         options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
         continue;
       }
@@ -402,6 +514,17 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           });
         }
       } catch (cause) {
+        const removedDuring = removal();
+        if (removedDuring !== null) {
+          blocked = stopped = removedDuring;
+          steps.push(unexecuted(planned, removedDuring));
+          continue;
+        }
+        if (cancelled()) {
+          steps.push(interrupted(planned));
+          stopped = "the run was cancelled";
+          continue;
+        }
         const failure = cause instanceof StepFailure ? cause : null;
         const message =
           cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
@@ -417,21 +540,42 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
           errorCategory: planned.step.kind === "assert" ? "assertion" : "environment",
           durationMs: Date.now() - stepBegan,
         });
-        stopped = `${planned.stepId} failed, so later steps did not run`;
+        stopped = EARLIER_STEP_FAILED;
       }
 
       options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
+
+      if (stopped === null) {
+        const strayed = unexpectedOrigin();
+        if (strayed !== null) {
+          blocked = `the run reached ${strayed}, which is not an approved origin for this case`;
+          stopped = blocked;
+        }
+      }
     }
 
-    await settle(page, Math.min(timeoutMs, 2000));
+    if (!cancelled()) await settle(page, Math.min(timeoutMs, 2000));
     await context.close();
+  } catch {
+    if (!cancelled()) blocked = removal() ?? "the browser could not be started or stopped responding";
+    const reason = blocked ?? "the run was cancelled";
+    for (const planned of plan.steps.slice(steps.length)) {
+      steps.push(cancelled() ? interrupted(planned) : unexecuted(planned, reason));
+    }
   } finally {
-    await browser.close();
+    if (abort !== null) {
+      options.signal?.removeEventListener("abort", abort);
+      options.valueRemoved?.removeEventListener("abort", abort);
+    }
+    await browser?.close().catch(() => undefined);
   }
 
-  const redact = redactor(options.credentials);
   const sanitized = steps.map((step) => redactStep(step, redact));
-  const { outcome, reason } = classifyRun(plan, sanitized);
+  const classified = classifyRun(plan, sanitized);
+  const { outcome, reason } =
+    blocked === null || classified.outcome === "failed" || classified.outcome === "cancelled"
+      ? classified
+      : { outcome: "blocked" as const, reason: blocked };
   return {
     ...provenance(plan),
     runId: newUuid(),
@@ -444,7 +588,8 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     startedAt,
     durationMs: Date.now() - began,
     outcome,
+    browser: renderingProfile,
     reason: reason === null ? null : redact(reason),
-    steps: sanitized,
+    steps: withBlockRevisions(plan, sanitized),
   };
 }

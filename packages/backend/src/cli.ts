@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { AssetVault } from "./asset-vault.js";
 import { parseTargetUrl } from "@atomy/core";
 import { EditorServer } from "./editor-server.js";
 import { resolveGuiRoot } from "./gui-root.js";
@@ -7,10 +9,12 @@ import { join } from "node:path";
 import { RecorderSession } from "./recorder-session.js";
 import { WorkspaceStore } from "./workspace-store.js";
 import { TargetController } from "./target-controller.js";
+import { BrowserService } from "./browser-service.js";
 import { runCli } from "./cli-verbs.js";
 import { runCase, runSuite } from "./runner.js";
 import { exportRunFolder } from "./report-export.js";
 import { createInterface } from "node:readline";
+import { openLocalVault } from "./local-vault.js";
 
 /** RUN-04: prompt with echo disabled, so a secret never reaches the terminal. */
 async function promptSecret(label: string): Promise<string> {
@@ -37,6 +41,9 @@ interface Options {
   readonly workspace: string;
   /** REPORT-02: where exported report folders are written. */
   readonly reports: string | undefined;
+  readonly vault: string | undefined;
+  readonly keychain: string | undefined;
+  readonly keyFile: string | undefined;
 }
 
 function parseArgs(argv: readonly string[]): Options {
@@ -45,6 +52,9 @@ function parseArgs(argv: readonly string[]): Options {
   let headless = false;
   let workspace = join(homedir(), ".atomy", "workspace.sqlite");
   let reports: string | undefined;
+  let vault: string | undefined;
+  let keychain: string | undefined;
+  let keyFile: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -68,6 +78,21 @@ function parseArgs(argv: readonly string[]): Options {
       index += 1;
     } else if (arg?.startsWith("--reports=")) {
       reports = arg.slice("--reports=".length);
+    } else if (arg === "--vault") {
+      vault = argv[index + 1];
+      index += 1;
+    } else if (arg?.startsWith("--vault=")) {
+      vault = arg.slice("--vault=".length);
+    } else if (arg === "--keychain") {
+      keychain = argv[index + 1];
+      index += 1;
+    } else if (arg?.startsWith("--keychain=")) {
+      keychain = arg.slice("--keychain=".length);
+    } else if (arg === "--key-file") {
+      keyFile = argv[index + 1];
+      index += 1;
+    } else if (arg?.startsWith("--key-file=")) {
+      keyFile = arg.slice("--key-file=".length);
     } else if (arg === "--headless") {
       headless = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -75,9 +100,12 @@ function parseArgs(argv: readonly string[]): Options {
         [
           "Usage: atomy [serve|validate|plan|run|render] [options]  (atomy help)",
           "",
-          "  --url <address>      prefill the target field",
+          "  --url <address>      where Open browser starts when a project has no URL",
           "  --workspace <file>   open this library instead of ~/.atomy/workspace.sqlite",
           "  --reports <folder>   write report folders here instead of ~/.atomy/reports",
+          "  --vault <folder>     keep encrypted saved values here instead of ~/.atomy/vault",
+          "  --keychain <file>    keep the vault key in this macOS keychain instead of login",
+          "  --key-file <file>    keep the vault key in this file, as Windows and Linux do",
           "  --port <number>      serve on this port instead of a free one",
           "  --headless           open the target without a visible window",
         ].join("\n"),
@@ -86,7 +114,19 @@ function parseArgs(argv: readonly string[]): Options {
     }
   }
 
-  return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, reports };
+  return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, reports, vault, keychain, keyFile };
+}
+
+function openManager(url: string): void {
+  const [command, args] =
+    process.platform === "darwin"
+      ? ["open", [url]]
+      : process.platform === "win32"
+        ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+        : ["xdg-open", [url]];
+  spawn(command as string, args as string[], { detached: true, stdio: "ignore" })
+    .on("error", () => console.log(`Open the saved case at ${url}`))
+    .unref();
 }
 
 async function main(): Promise<void> {
@@ -118,17 +158,32 @@ async function main(): Promise<void> {
     }
   }
 
-  const store = new WorkspaceStore(options.workspace);
-  const workspace = store.listWorkspaces()[0] ?? store.createWorkspace("Default workspace");
+  let store: WorkspaceStore;
+  try {
+    store = new WorkspaceStore(options.workspace);
+  } catch (cause) {
+    console.error(`atomy: ${cause instanceof Error ? cause.message : String(cause)}`);
+    process.exit(2);
+  }
   const recorder = new RecorderSession();
-  const controller = new TargetController({ headless: options.headless, recorder });
+  const browsers = new BrowserService({
+    settings: options.headless === true ? { authoring: "headless", replay: "headless" } : {},
+  });
+  const controller = new TargetController({ recorder, browsers });
   const server = new EditorServer({
     guiRoot: resolveGuiRoot(),
     controller,
     recorder,
     store,
-    workspaceId: workspace.id,
+    browsers,
+    assets: new AssetVault(`${options.workspace}.files`),
     port: options.port,
+    openManager,
+    secrets: openLocalVault({
+      ...(options.vault === undefined ? {} : { folder: options.vault }),
+      ...(options.keychain === undefined ? {} : { keychain: options.keychain }),
+      ...(options.keyFile === undefined ? {} : { keyFile: options.keyFile }),
+    }),
     ...(options.reports === undefined ? {} : { reportsRoot: options.reports }),
     ...(options.url === undefined ? {} : { prefillUrl: options.url }),
   });
@@ -136,7 +191,7 @@ async function main(): Promise<void> {
   const address = await server.start();
   console.log(`Atomy is running. Open the editor at:\n\n  ${address.url}\n`);
   if (options.url !== undefined) {
-    console.log(`The target field is prefilled with ${options.url}. Choose "Open target" to open it.\n`);
+    console.log(`Open browser starts at ${options.url} in a project without its own URL.\n`);
   }
 
   let stopping = false;

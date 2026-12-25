@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { CaptureSuppressed, captureViewport } from "@atomy/backend";
+import { CaptureSuppressed, bridgeFor, captureViewport } from "@atomy/backend";
 import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +127,35 @@ for (const target of TARGETS) {
       expect(existsSync(join(root, "unsafe.png"))).toBe(false);
     });
 
+    test("masks a leaf echo of a bound value, and suppresses one it cannot mask (MVP-12)", async () => {
+      const { page } = await signedIn();
+
+      // A value echoed into a leaf is masked by locator, so the capture is safe.
+      const masked = await captureViewport(page, {
+        path: join(root, "masked-echo.png"),
+        echoes: [PRACTICE_ACCOUNT.email],
+      });
+      expect(masked.survey.maskSelectors).toContain("[data-atomy-mask]");
+      expect(masked.survey.unmaskedSensitive).toEqual([]);
+      expect(existsSync(join(root, "masked-echo.png"))).toBe(true);
+
+      // OPS-01 / MVP-12: the same value split across an element that has children
+      // of its own cannot be masked without hiding unrelated content, so the
+      // capture is suppressed rather than written.
+      await page.goto(`${target.url}/dashboard?splitAccountEcho=yes`);
+      await page.locator("#account-echo").waitFor();
+
+      await expect(
+        captureViewport(page, {
+          path: join(root, "unmaskable.png"),
+          echoes: [PRACTICE_ACCOUNT.password],
+        }),
+      ).rejects.toThrow(/could not be masked/);
+      expect(existsSync(join(root, "unmaskable.png"))).toBe(false);
+      // The markers it did place are cleaned up either way.
+      expect(await page.locator("[data-atomy-mask]").count()).toBe(0);
+    });
+
     test("restores the prior mode after a capture and after a failure", async () => {
       const { page, session } = await signedIn();
       await session.start(page);
@@ -134,7 +163,7 @@ for (const target of TARGETS) {
 
       await session.captureCheckpoint(page, { caption: "first" });
       expect(session.mode).toBe("recording");
-      expect(await page.evaluate(() => window.__atomySetMode?.("record"))).toBe("record");
+      expect(await bridgeFor(page)!.call("__atomySetMode", "record")).toBe("record");
 
       // A suppressed capture must not leave the session in another mode.
       session.setArtifactsRoot("/dev/null/not-a-directory");

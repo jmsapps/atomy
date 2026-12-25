@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorkspaceStore, type RunRecord } from "@atomy/backend";
+import { isBatchAlive, WorkspaceStore, type RunRecord } from "@atomy/backend";
 import { newUuid, type CaseDefinition } from "@atomy/core";
 
 let root: string;
@@ -260,5 +261,47 @@ describe("finding earlier results (REPORT-02, ST-17.2)", () => {
     const other = store.createWorkspace("Other").id;
     expect(store.findRuns(other)).toEqual([]);
     expect(store.findRuns(workspace)).toHaveLength(1);
+  });
+});
+
+describe("interrupted batches (ST-14.2, MVP-15)", () => {
+  const exitedPid = (): number => spawnSync(process.execPath, ["-e", ""]).pid!;
+
+  function startBatch(ownerPid: number): string {
+    const batchId = newUuid();
+    const revisionId = newUuid();
+    const planned = () => ({ ...runFor(revisionId, "not-executed", "2026-12-20T09:00:00.000Z") });
+    store.createBatch({
+      batchId,
+      workspaceId: workspace,
+      startedAt: "2026-12-20T09:00:00.000Z",
+      ownerPid,
+      frozen: "{}",
+      rows: [planned(), planned(), planned()].map((row) => ({ groupName: "Smoke", planned: row })),
+    });
+    store.completeBatchRow(batchId, 0, { ...store.listBatches(workspace)[0]!.rows[0]!.planned, outcome: "passed" });
+    store.activateBatchRow(batchId, 1);
+    return batchId;
+  }
+
+  it("keeps completed rows and explains the unfinished ones after a restart", () => {
+    startBatch(exitedPid());
+    store.close();
+    store = new WorkspaceStore(file);
+
+    expect(store.recoverInterruptedBatches(isBatchAlive)).toBe(1);
+
+    const [batch] = store.listBatches(workspace);
+    expect(batch!.status).toBe("interrupted");
+    expect(batch!.rows.map((row) => row.run?.outcome)).toEqual(["passed", "blocked", "not-executed"]);
+    expect(batch!.rows[1]!.run!.reason).toContain("Start a new run");
+    expect(store.recoverInterruptedBatches(isBatchAlive)).toBe(0);
+    expect(store.listRuns(caseUuid)).toHaveLength(3);
+  });
+
+  it("leaves a batch another live process owns alone", () => {
+    startBatch(process.ppid);
+    expect(store.recoverInterruptedBatches(isBatchAlive)).toBe(0);
+    expect(store.listBatches(workspace)[0]!.status).toBe("running");
   });
 });

@@ -1,18 +1,11 @@
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { CaseDefinition } from "@atomy/core";
+import { slugify } from "@atomy/core";
 import { renderInstructions, renderResults, type CaseContext, type EvidenceLink } from "./report-documents.js";
-import { actualResultFor, caseFolder } from "./report-text.js";
-import { writeResultsWorkbook, type ReportEntry } from "./results-workbook.js";
-import type { SourceSnapshot } from "./workbook.js";
-import type { StoredRun } from "./workspace-store.js";
-
-export interface ExportSelection {
-  readonly definition: CaseDefinition;
-  readonly source: SourceSnapshot | null;
-  readonly run: StoredRun | null;
-  readonly revisionNumber: number | null;
-}
+import { caseFolder, relativeCasePath } from "./report-text.js";
+import { writeResultsWorkbook } from "./results-workbook.js";
+import type { ReportCase } from "./report-selection.js";
 
 export interface ExportResult {
   readonly folder: string;
@@ -42,94 +35,92 @@ async function filesUnder(directory: string): Promise<string[]> {
   return found;
 }
 
+async function newFolder(destination: string, name: string): Promise<string> {
+  await mkdir(destination, { recursive: true });
+  for (let suffix = 1; ; suffix += 1) {
+    const folder = join(destination, suffix === 1 ? name : `${name}-${suffix}`);
+    if (existsSync(folder)) continue;
+    await mkdir(folder);
+    return folder;
+  }
+}
+
 /**
- * REPORT-02: write one reviewed folder per run.
+ * REPORT-02: write one reviewed folder per export.
  *
  * Every selected case gets a folder — including the ones that failed or never ran —
  * with its instructions, its results and its images. All links are relative, so the
  * folder still works after it is moved.
  */
 export async function exportRunFolder(
-  selections: readonly ExportSelection[],
+  selections: readonly ReportCase[],
   options: ExportOptions,
 ): Promise<ExportResult> {
-  const folder = join(options.destination, `QA-Report-${options.runId}`);
-  await mkdir(folder, { recursive: true });
+  const folder = await newFolder(options.destination, `QA-Report-${options.runId}`);
 
   const taken = new Set<string>();
   const cases: { tcid: string; folder: string; images: number }[] = [];
 
   for (const [index, selection] of selections.entries()) {
-    const sheet = selection.source?.sheet ?? "Cases";
-    const relative = caseFolder(sheet, selection.definition.id, taken);
+    const { definition } = selection;
+    const relative = caseFolder(selection.groupName, definition.id, taken);
     taken.add(relative);
 
     const caseDirectory = join(folder, relative);
     await mkdir(caseDirectory, { recursive: true });
 
     const context: CaseContext = {
-      tcid: selection.definition.id,
+      tcid: definition.id,
       revisionNumber: selection.revisionNumber,
-      revisionId: selection.run?.revisionId ?? selection.definition.revisionId,
+      revisionId: definition.revisionId,
       profile: options.profile ?? "desktop",
-      environmentLabel: selection.run?.environmentLabel ?? options.environmentLabel ?? "Local",
+      environmentLabel: selection.runs[0]?.environmentLabel ?? options.environmentLabel ?? "Local",
       datasetLabel: null,
     };
 
-    // Copy each captured image beside its case, and link it relatively.
-    const evidence: EvidenceLink[] = [];
     let images = 0;
-    for (const step of selection.run?.steps ?? []) {
-      if (step.instruction.startsWith("Capture") || step.evidencePath !== undefined) {
-        if (step.evidencePath === undefined) {
+    const documents: string[] = [];
+    for (const run of selection.runs.length === 0 ? [null] : selection.runs) {
+      const evidence: EvidenceLink[] = [];
+      for (const step of run?.steps ?? []) {
+        if (!step.instruction.startsWith("Capture") && step.evidencePath === undefined) continue;
+        const source = step.evidencePath;
+        if (source === undefined || !existsSync(source)) {
           evidence.push({
+            occurrence: step.occurrence,
             stepId: step.stepId,
             path: null,
-            reason: step.reason ?? "no image was captured",
+            reason: source === undefined ? (step.reason ?? "no image was captured") : "the image is no longer available",
           });
           continue;
         }
         images += 1;
-        const name = `${String(images).padStart(2, "0")}-${basename(step.evidencePath)}`;
+        const label = slugify([run!.datasetRowId, step.stepId].filter(Boolean).join("-"), "image");
+        const name = `${String(images).padStart(2, "0")}-${label}.png`;
         await mkdir(join(caseDirectory, "Screenshots"), { recursive: true });
-        await copyFile(step.evidencePath, join(caseDirectory, "Screenshots", name));
-        evidence.push({ stepId: step.stepId, path: `Screenshots/${name}`, reason: null });
+        await copyFile(source, join(caseDirectory, "Screenshots", name));
+        evidence.push({ occurrence: step.occurrence, stepId: step.stepId, path: `Screenshots/${name}`, reason: null });
       }
+      documents.push(renderResults(definition, run, context, evidence));
     }
 
     await writeFile(
       join(caseDirectory, "Instructions.md"),
-      renderInstructions(selection.definition, context),
+      renderInstructions(definition, context, { resolveBlock: selection.resolveBlock, dataset: selection.dataset }),
       "utf8",
     );
-    await writeFile(
-      join(caseDirectory, "Results.md"),
-      renderResults(selection.definition, selection.run, context, evidence),
-      "utf8",
-    );
+    await writeFile(join(caseDirectory, "Results.md"), documents.join("\n"), "utf8");
 
-    cases.push({ tcid: selection.definition.id, folder: relative, images });
-    options.onProgress?.(index + 1, selections.length, selection.definition.id);
+    cases.push({ tcid: definition.id, folder: relative, images });
+    options.onProgress?.(index + 1, selections.length, definition.id);
   }
 
-  // LIB-05: one fresh workbook, with the relative case path in Actual Result.
-  const entries: ReportEntry[] = selections.map((selection) => {
-    const row = cases.find((entry) => entry.tcid === selection.definition.id);
-    if (selection.run === null) return { ...selection, run: null };
-    return {
-      definition: selection.definition,
-      source: selection.source,
-      run: {
-        ...selection.run,
-        reason:
-          row === undefined
-            ? selection.run.reason
-            : `${actualResultFor(selection.run).replace(/^[^—]*— ?/, "")}; see ${row.folder}/Results.md`,
-      },
-    };
-  });
   const workbook = join(folder, "Test-Results.xlsx");
-  await writeResultsWorkbook(workbook, entries);
+  await writeResultsWorkbook(
+    workbook,
+    selections.map((selection, index) => ({ ...selection, resultsPath: relativeCasePath(cases[index]!.folder) })),
+    options.secrets,
+  );
 
   // OPS-01: nothing written may carry a session value.
   const secrets = (options.secrets ?? []).filter((secret) => secret !== "");

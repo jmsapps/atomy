@@ -67,7 +67,7 @@ it("rejects duplicate central directory names", async () => {
 
 it("rejects oversized declared output before expanding it", async () => {
   const zip = new JSZip();
-  zip.file("manifest.json", "x".repeat(65_537));
+  zip.file("manifest.json", "x".repeat(2_000_001));
   await expect(readCasePackage(await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })))
     .rejects.toThrow(/size limit/);
 });
@@ -189,6 +189,20 @@ describe("a package carries the blocks its case pins (PKG-02)", () => {
     expect(manifest.requirements.blocks).toEqual([
       { uuid: blockUuid, revisionId: blockRevision },
     ]);
+  });
+
+  it("carries the published revision a following use resolves to (ST-12.2)", async () => {
+    const following = {
+      ...referencing,
+      sections: referencing.sections.map((section) => ({
+        ...section,
+        steps: section.steps.map((step) => ({ ...step, blockRef: { ...step.blockRef, follow: "latest" as const } })),
+      })),
+    };
+    const published = { ...block, revisionId: randomUUID() };
+    const read = await readCasePackage(await writeCasePackage(following, () => published));
+    expect(read.definition).toEqual(following);
+    expect(read.blocks).toEqual([published]);
   });
 
   it("refuses to export a pin it cannot read", async () => {

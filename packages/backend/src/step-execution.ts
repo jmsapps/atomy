@@ -1,11 +1,15 @@
 import {
   applyTextOptions,
+  compareOptions,
+  describeOptionDifference,
+  optionLabels,
   isCredentialTarget,
   isPageProperty,
   textOptions,
   validateAssertion,
   type AssertProperty,
 } from "@atomy/core";
+import { credentialReferenceId, siteOf } from "@atomy/core";
 import type { Step, StepTarget } from "@atomy/core";
 import type { Locator, Page } from "playwright";
 
@@ -14,7 +18,22 @@ export interface CredentialPair {
   readonly password: string;
 }
 
-const CREDENTIAL_PATTERN = /^\{credential:\s*(qa\.username|qa\.password)\}$/;
+/**
+ * CRED-01: the values this run may fill, by portable reference. They are resolved
+ * once from the project's bindings before anything opens, so no step reaches the
+ * vault and no run prompts.
+ */
+export type CredentialValues = ReadonlyMap<string, string>;
+
+export function credentialValues(pair: CredentialPair | undefined): CredentialValues {
+  // §8.2: the POC's two session aliases are references like any other.
+  return pair === undefined
+    ? new Map()
+    : new Map([
+        ["qa.username", pair.username],
+        ["qa.password", pair.password],
+      ]);
+}
 
 export class StepFailure extends Error {
   readonly expected: string | undefined;
@@ -46,17 +65,20 @@ export function locatorFor(page: Page, target: StepTarget | undefined, scope?: S
   throw new StepFailure("the step's target cannot be resolved");
 }
 
-/** FORM-05: credential values exist only in memory, resolved at execution. */
-export function resolveValue(value: string | undefined, credentials: CredentialPair | undefined): string {
+/** FORM-05 / CRED-02: credential values exist only in memory, resolved at execution. */
+export function resolveValue(value: string | undefined, credentials: CredentialValues | undefined): string {
   if (value === undefined) return "";
-  const match = CREDENTIAL_PATTERN.exec(value);
-  if (match === null) return value;
-  if (credentials === undefined) throw new StepFailure(`${value} is required but no credentials are set`);
-  return match[1] === "qa.username" ? credentials.username : credentials.password;
+  const id = credentialReferenceId(value);
+  if (id === null) return value;
+  const resolved = credentials?.get(id);
+  if (resolved === undefined) {
+    throw new StepFailure(`${value} is required but is not bound in this project`);
+  }
+  return resolved;
 }
 
 export function isCredentialReference(value: string | undefined): boolean {
-  return value !== undefined && CREDENTIAL_PATTERN.test(value);
+  return credentialReferenceId(value) !== null;
 }
 
 export const ALLOWED_ACTIONS = new Set([
@@ -73,8 +95,29 @@ export const ALLOWED_ACTIONS = new Set([
 export interface ExecutionContext {
   readonly page: Page;
   readonly baseUrl: string;
-  readonly credentials?: CredentialPair;
+  readonly credentials?: CredentialValues;
   readonly timeoutMs: number;
+}
+
+async function fillCredential(context: ExecutionContext, step: Step): Promise<void> {
+  const { page } = context;
+  const planned = siteOf(context.baseUrl);
+  const deadline = Date.now() + context.timeoutMs;
+  for (;;) {
+    const timeout = Math.max(1, deadline - Date.now());
+    const control = await locatorFor(page, step.target, step.scope).elementHandle({ timeout });
+    const current = siteOf((await control?.ownerFrame())?.url() ?? page.url());
+    if (control === null || current !== planned) {
+      throw new StepFailure(`refusing to fill a credential on ${current}; this case runs against ${planned}`);
+    }
+    try {
+      await control.fill(resolveValue(step.value, context.credentials), { timeout });
+      return;
+    } catch (cause) {
+      const replaced = cause instanceof Error && /not attached to the DOM/.test(cause.message);
+      if (!replaced || Date.now() >= deadline) throw cause;
+    }
+  }
 }
 
 /** RUN-01: an allowlisted handler per operation. No definition ever supplies code. */
@@ -96,13 +139,8 @@ export async function executeAction(context: ExecutionContext, step: Step): Prom
     case "fill": {
       // FORM-05 / AT-21: a credential is applied only on the plan's own origin.
       if (isCredentialReference(step.value)) {
-        const planned = new URL(context.baseUrl).origin;
-        const current = new URL(page.url()).origin;
-        if (current !== planned) {
-          throw new StepFailure(
-            `refusing to fill a credential on ${current}; this case runs against ${planned}`,
-          );
-        }
+        await fillCredential(context, step);
+        return;
       }
       await locatorFor(page, step.target, step.scope).fill(resolveValue(step.value, context.credentials), { timeout });
       return;
@@ -286,6 +324,31 @@ async function readGeometry(locator: Locator, page: Page, step: Step): Promise<R
   return { observed: relation, satisfied: relation === step.operator };
 }
 
+/**
+ * CHECK-01: compare the dropdown's whole option list, by label and count, without
+ * touching what is selected.
+ */
+async function readOptions(locator: Locator, step: Step): Promise<Reading> {
+  if ((await locator.count()) === 0) return { observed: "no matching element", satisfied: false };
+
+  const observed = await locator.first().evaluate((node) => {
+    const element = node as HTMLSelectElement;
+    if (element.tagName !== "SELECT") return null;
+    return [...element.options].map((option) => (option.label || option.textContent || "").trim());
+  });
+  if (observed === null) return { observed: "not a dropdown", satisfied: false };
+
+  const expected = optionLabels(step.expected);
+  const difference = compareOptions(expected, observed, step.requireOrder === true);
+  const satisfied =
+    difference.missing.length === 0 && difference.unexpected.length === 0 && !difference.misordered;
+
+  return {
+    observed: satisfied ? observed.join(", ") : describeOptionDifference(difference),
+    satisfied,
+  };
+}
+
 async function read(context: ExecutionContext, step: Step): Promise<Reading> {
   const property = (step.property ?? "visibility") as AssertProperty;
   if (isPageProperty(property)) return readUrl(context.page, step);
@@ -304,6 +367,8 @@ async function read(context: ExecutionContext, step: Step): Promise<Reading> {
       return await readCount(locator, step);
     case "geometry":
       return await readGeometry(locator, context.page, step);
+    case "options":
+      return await readOptions(locator, step);
     default:
       return { observed: "", satisfied: false };
   }
@@ -322,6 +387,8 @@ function expectationOf(step: Step): string {
       return `more than ${step.expected ?? ""} matches`;
     case "lessThan":
       return `fewer than ${step.expected ?? ""} matches`;
+    case "containsExactly":
+      return `exactly ${optionLabels(step.expected).join(", ")}${step.requireOrder === true ? ", in that order" : ""}`;
     case "checked":
       return "ticked";
     case "unchecked":

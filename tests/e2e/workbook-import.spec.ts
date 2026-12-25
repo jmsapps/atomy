@@ -1,165 +1,133 @@
+import { defaultCheckpoint } from "@atomy/core";
 import { expect, test, type Page } from "@playwright/test";
-import { WorkspaceStore } from "@atomy/backend";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
-import { PRACTICE_SHEETS, writeWorkbook, type SheetSpec } from "../support/workbooks.js";
+import { startEditor } from "../support/editor.js";
+import {
+  caseRow,
+  expectOutcome,
+  goBack,
+  openExchange,
+  runCase,
+} from "../support/manager.js";
+import { SPEC_YAML, workbookBytes } from "../support/executable-workbook.js";
+import { VITE_URL } from "../support/practice.js";
 
-let editor: RunningEditor;
 let root: string;
-let store: WorkspaceStore;
 
-async function openLibrary(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
-}
+test.beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "atomy-workbook-e2e-"));
+});
 
-async function upload(page: Page, sheets: readonly SheetSpec[], name: string): Promise<void> {
-  const file = await writeWorkbook(join(root, name), sheets);
+test.afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+async function upload(page: Page, bytes: Buffer): Promise<void> {
+  const file = join(root, `${randomUUID()}.xlsx`);
+  writeFileSync(file, bytes);
   await page.getByLabel("Workbook (.xlsx)").setInputFiles(file);
 }
 
-test.beforeEach(async () => {
-  root = mkdtempSync(join(tmpdir(), "atomy-import-e2e-"));
-  store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store });
+async function download(page: Page): Promise<string> {
+  const waiting = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export project workbook" }).click();
+  return (await (await waiting).path())!;
+}
+
+test("imports the specification's YAML-only row after review (XLSX-02, ST-17.3)", async ({ page }) => {
+  const editor = await startEditor();
+  try {
+    await openExchange(page, editor);
+    await upload(page, await workbookBytes([{ name: "Login", rows: [[SPEC_YAML]] }]));
+    await expect(page.getByText("Sheet Login, row 2. Goes into Login.")).toBeVisible();
+    expect(editor.store.listCases(editor.workspaceId)).toEqual([]);
+
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText("Case package imported: 0007 added.")).toBeVisible();
+    await goBack(page);
+    await expect(caseRow(page, "0007")).toBeVisible();
+  } finally {
+    await editor.stop();
+  }
 });
 
-test.afterEach(async () => {
-  await editor?.stop();
-  store.close();
-  rmSync(root, { recursive: true, force: true });
-});
-
-test.describe("workbook intake through the editor (ST-10.3, AT-01)", () => {
-  test("previews both tabs, then commits only the new cases", async ({ page }) => {
-    await page.goto(editor.url);
-    await openLibrary(page);
-    await upload(page, PRACTICE_SHEETS, "book.xlsx");
-
-    await expect(page.locator("#import-counts")).toContainText("3 new, 0 unchanged, 0 conflicts");
-    const sheetRows = page.getByRole("table", { name: "Worksheets" }).getByRole("row");
-    await expect(sheetRows).toHaveCount(3);
-    await expect(sheetRows.nth(1)).toContainText("E2E");
-    await expect(sheetRows.nth(2)).toContainText("Login");
-
-    // Nothing is written until it is confirmed.
-    expect(store.listCases(editor.workspaceId)).toEqual([]);
-
-    await page.getByRole("button", { name: "Import the new cases" }).click();
-    await expect(page.locator("#import-preview")).toHaveCount(0);
-    await expect(page.getByRole("cell", { name: "LOGIN-001", exact: true })).toBeVisible();
-    expect(store.listCases(editor.workspaceId).map((row) => row.tcid)).toEqual([
-      "0007",
-      "0008",
-      "LOGIN-001",
-    ]);
-  });
-
-  test("cancelling the preview writes nothing", async ({ page }) => {
-    await page.goto(editor.url);
-    await openLibrary(page);
-    await upload(page, PRACTICE_SHEETS, "book.xlsx");
-    await expect(page.locator("#import-preview")).toBeVisible();
-
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(page.locator("#import-preview")).toHaveCount(0);
-    expect(store.listCases(editor.workspaceId)).toEqual([]);
-  });
-
-  test("shows cell diagnostics and refuses to import an invalid workbook", async ({ page }) => {
-    const broken: SheetSpec[] = [
-      {
-        name: "Login",
-        rows: [["LOGIN-001", "DRS-1", "Successful login", "", "", "Sign in.", "", ""]],
-      },
-    ];
-    await page.goto(editor.url);
-    await openLibrary(page);
-    await upload(page, broken, "broken.xlsx");
-
+test("reports every bad row and writes nothing (ST-17.3)", async ({ page }) => {
+  const editor = await startEditor();
+  try {
+    await openExchange(page, editor);
+    await upload(page, await workbookBytes([{
+      name: "Login",
+      headers: ["TCID", "Description", "YAML"],
+      rows: [["0007", "", SPEC_YAML], ["0007", "", SPEC_YAML], ["0008", "", ""], ["0009", { formula: "1+1" }, SPEC_YAML],
+        ["0010", "", "formatVersion: ["]],
+    }]));
     const problems = page.getByRole("table", { name: "Workbook problems" });
-    await expect(problems).toBeVisible();
-    await expect(problems).toContainText("Expected is required");
-    await expect(problems.getByRole("row").nth(1)).toContainText("Login");
-    await expect(page.getByRole("button", { name: "Import the new cases" })).toBeDisabled();
-    expect(store.listCases(editor.workspaceId)).toEqual([]);
-  });
+    await expect(problems).toContainText("0007 already appears on Login row 2");
+    await expect(problems).toContainText("the YAML is missing");
+    await expect(problems).toContainText("a formula is not allowed");
+    await expect(problems.getByRole("row", { name: /^Login 6 YAML/ }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Confirm import" })).toHaveCount(0);
+    expect(editor.store.listCases(editor.workspaceId)).toEqual([]);
+  } finally {
+    await editor.stop();
+  }
+});
 
-  test("a reimport that changes only Actual Result adds no revision (AT-01)", async ({ page }) => {
-    await page.goto(editor.url);
-    await openLibrary(page);
-    await upload(page, PRACTICE_SHEETS, "first.xlsx");
-    await page.getByRole("button", { name: "Import the new cases" }).click();
-    await expect(page.getByRole("cell", { name: "LOGIN-001", exact: true })).toBeVisible();
+test("exchanges two groups between stores, reruns and refuses a rollback (ST-17.3, MVP-19)", async ({ page }) => {
+  const source = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+  const target = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+  try {
+    const create = (tcid: string, group: string) => {
+      const uuid = source.store.createCase(source.workspaceId, tcid, tcid);
+      source.store.moveCase(source.workspaceId, uuid, source.store.createGroup(source.workspaceId, group));
+      source.store.saveSnapshot(uuid, {
+        schemaVersion: 2, kind: "case", uuid, id: tcid, name: tcid, revisionId: randomUUID(),
+        sections: [{ id: "main", name: "Main", steps: [
+          { id: "open", kind: "action", action: "goto", enabled: true, value: `${VITE_URL}/login` },
+          { id: "heading", kind: "assert", enabled: true, property: "visibility", operator: "visible",
+            target: { role: "heading", name: "Sign in" } },
+          { id: "shot", kind: "screenshot", enabled: true, caption: "Sign-in page", after: "heading",
+            checkpoint: { ...defaultCheckpoint("shot", "Sign-in page"), viewport: { width: 1280, height: 720 },
+              recordedScroll: { x: 0, y: 0 }, landmarks: [{ target: { role: "heading", name: "Sign in" },
+                bounds: { x: 40, y: 220, width: 220, height: 40 }, visibility: "full" as const,
+                containers: [], fixed: false, required: true, removed: false }] } },
+        ] }],
+      });
+      return uuid;
+    };
+    const login = create("LOGIN-001", "Login");
+    create("CUST-001", "Customers");
 
-    const login = store.findByTcid(editor.workspaceId, "LOGIN-001")!;
-    const before = store.history(login.uuid);
-    expect(before).toHaveLength(1);
+    await openExchange(page, source);
+    const original = await download(page);
 
-    // A local automation edit on top of the imported case.
-    await page.getByRole("button", { name: "Open LOGIN-001" }).click();
-    await page.getByRole("button", { name: "Add action" }).click();
-    await page.getByLabel("Target element").fill("Sign in");
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-    const afterAutomation = store.history(login.uuid);
-    expect(afterAutomation).toHaveLength(2);
-
-    // Reimport with only Actual Result changed.
-    const withResults = PRACTICE_SHEETS.map((sheet) => ({
-      ...sheet,
-      rows: sheet.rows.map((row) => [...row.slice(0, 7), "Passed on this build"]),
-    }));
-    await openLibrary(page);
-    await upload(page, withResults, "second.xlsx");
-
-    await expect(page.locator("#import-counts")).toContainText("0 new, 3 unchanged, 0 conflicts");
-    await expect(page.getByRole("button", { name: "Import the new cases" })).toBeDisabled();
-
-    // Zero new revisions, and both the imported prose and the automation survive.
-    expect(store.history(login.uuid)).toEqual(afterAutomation);
-    const steps = store.readActive(login.uuid)!.sections.flatMap((section) => section.steps);
-    expect(steps.filter((step) => step.kind === "manual")).toHaveLength(1);
-    expect(steps.filter((step) => step.kind === "action")).toHaveLength(1);
-  });
-
-  test("changed business wording appears as a conflict and changes nothing", async ({ page }) => {
-    await page.goto(editor.url);
-    await openLibrary(page);
-    await upload(page, PRACTICE_SHEETS, "first.xlsx");
-    await page.getByRole("button", { name: "Import the new cases" }).click();
-    await expect(page.getByRole("cell", { name: "LOGIN-001", exact: true })).toBeVisible();
-
-    const login = store.findByTcid(editor.workspaceId, "LOGIN-001")!;
-    const before = store.history(login.uuid);
-
-    const edited = PRACTICE_SHEETS.map((sheet) => ({
-      ...sheet,
-      rows: sheet.rows.map((row) => [...row.slice(0, 6), `${row[6]} Amended.`, ""]),
-    }));
-    await upload(page, edited, "second.xlsx");
-
-    await expect(page.locator("#import-counts")).toContainText("0 new, 0 unchanged, 3 conflicts");
-    const rows = page.getByRole("table", { name: "Rows to import" });
-    await expect(rows).toContainText("has changed in the workbook");
-    await expect(page.getByRole("button", { name: "Import the new cases" })).toBeDisabled();
-    expect(store.history(login.uuid)).toEqual(before);
-  });
-
-  test("rejects a file that is not a workbook", async ({ page }) => {
-    await page.goto(editor.url);
-    await openLibrary(page);
-
+    await openExchange(page, target);
     await page.getByLabel("Workbook (.xlsx)").setInputFiles({
-      name: "notes.xlsx",
-      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      buffer: Buffer.from("this is not a workbook"),
+      name: "cases.xlsx", mimeType: "application/octet-stream", buffer: readFileSync(original),
     });
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText(/Case package imported:/)).toBeVisible();
+    expect(target.store.listGroups(target.workspaceId).map((group) => group.name)).toEqual(["Login", "Customers"]);
+    expect(target.store.readActive(login)).toEqual(source.store.readActive(login));
 
-    await expect(page.locator("#import-error")).toBeVisible();
-    await expect(page.locator("#import-preview")).toHaveCount(0);
-    expect(store.listCases(editor.workspaceId)).toEqual([]);
-  });
+    await goBack(page);
+    await runCase(page, "LOGIN-001");
+    const approval = page.getByRole("dialog", { name: "Run imported case LOGIN-001?" });
+    await expect(approval).toContainText(`It will run against ${VITE_URL}.`);
+    await approval.getByRole("button", { name: "Approve and run" }).click();
+    await expectOutcome(page, "Passed");
+
+    target.store.saveSnapshot(login, { ...target.store.readActive(login)!, name: "Newer here" });
+    await openExchange(page, target);
+    await page.getByLabel("Workbook (.xlsx)").setInputFiles({
+      name: "cases.xlsx", mimeType: "application/octet-stream", buffer: readFileSync(original),
+    });
+    await expect(page.getByText("Older than yours")).toBeVisible();
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByText("Case package reviewed. Nothing changed.")).toBeVisible();
+    expect(target.store.readActive(login)!.name).toBe("Newer here");
+  } finally {
+    await Promise.all([source.stop(), target.stop()]);
+  }
 });

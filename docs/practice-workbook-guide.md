@@ -1,101 +1,57 @@
-# Practice guide: two tabs, one automated case, an offline folder
+# Practice guide: a workbook and an offline report
 
-Thirty minutes. Import a two-tab workbook, automate one of its cases, run a mixed
-selection, and open the exported folder with everything disconnected.
+Twenty minutes. Export a project as a workbook, edit it, import it into another library,
+run a mixed selection and open the exported report with everything disconnected.
 
-Start the practice apps and the editor as in the
-[LOGIN-001 quickstart](quickstart-login-001.md).
+Start the practice app as in the [LOGIN-001 quickstart](quickstart-login-001.md) and create
+the practice library:
 
-## 1. Build a two-tab workbook
-
-Any `.xlsx` with these **exact eight headers in row 1**, in this order:
-
-```
-TCID | Req ID | Test case name | Description | Pre-condition | Test steps | Expected | Actual Result
+```sh
+node practice/m7/seed-practice-library.mjs ./workbook-practice.sqlite
+node server/cli.js --workspace ./workbook-practice.sqlite --reports ./reports
 ```
 
-Make two tabs. An **E2E** tab with `0007` and `0008`, and a **Login** tab with
-`LOGIN-001`. Leave *Actual Result* blank — anything already there is ignored on
-import. Keep `0007` formatted as text so its leading zero survives.
+From a source checkout, use `fixtures/m7` instead of `practice/m7` and `npm start --`
+instead of `node server/cli.js`.
 
-Rules worth knowing before you start:
+## 1. Export the workbook
 
-- A sheet whose headers do not match is **excluded**, and the editor names the column.
-- A formula in any imported field is **rejected**, never evaluated.
-- The same TCID on two tabs is **rejected**, naming both places.
-- An empty row is ignored.
+Open **Customer Portal**, then **Project ▸ Import and export**, and choose
+**Export project workbook**. Each group is a tab and each case is a row. Eight columns are
+for reading. The ninth, **YAML**, is the definition Atomy runs.
 
-## 2. Import it
+## 2. Import it somewhere else
 
-**Library** → **Import a workbook** → choose the file.
+Start Atomy with a new library, create a project and open **Project ▸ Import and export**.
+Choose the file under **Workbook (.xlsx)**.
 
-The preview shows each tab with its row count, every problem by sheet, row and
-column, and what each row would do. Nothing is written yet. Choose
-**Import the new cases**, or **Cancel** to walk away.
+The review shows what each case would do, and any problem by sheet, row and column. Nothing
+is written until you choose **Confirm import**.
 
-Each imported case arrives as one manual step holding the original prose and its
-expectation.
+- Only the YAML column is imported. Editing the readable columns changes nothing.
+- A sheet without a YAML column is refused, and Atomy names it.
+- A formula in any of the nine columns is refused, never evaluated.
 
-## 3. Automate LOGIN-001
+## 3. Run a mixed selection
 
-Open `LOGIN-001`. Set the session credentials, open the target, then select the
-imported manual step and choose **Record over this step**.
+In **Cases**, select all three cases and choose **Run selected**. Approve the destination and
+save the two values it asks for, using `qa@example.test` and `practice-password`. The first
+row of `CUS-001` fails on purpose.
 
-Record the sign-in as usual. When you press **Finish**, the original prose appears
-beside the proposed actions. **Accept the replacement** keeps the recording;
-**Cancel** leaves the case exactly as it was.
+## 4. Export the results
 
-Add a check — *Target element* `Dashboard`, *Property* `visibility` — and a
-one-click **Screenshot**. Save.
+On the results page, choose **Export these results**. To report on cases without running
+them, or to get only their instructions, use **Project ▸ Import and export ▸ Reports**.
 
-## 4. Run a mixed selection
+`Test-Results.xlsx` has one tab per group. *Actual Result* begins with the outcome, says what
+was observed and points at the case's folder. Exporting again never overwrites an earlier
+folder.
 
-Run `LOGIN-001`. Leave `0007` and `0008` alone: they are still manual-only, and a
-manual-only case cannot pass. That mix is the point — a real report contains cases
-that passed, cases that did not, and cases nobody ran.
+## 5. Take it offline
 
-## 5. Export
+Move the whole folder somewhere else. With the practice app stopped and Atomy closed:
 
-**Reports** → tick all three cases → **Export the report folder**.
+- open `Test-Results.xlsx` and check there is one row per case
+- open a case's `Results.md` and follow its links, which are all relative
 
-You get:
-
-```
-QA-Report-<run-id>/
-  Test-Results.xlsx
-  login/login-001/
-    Instructions.md
-    Results.md
-    Screenshots/01-shot-1.png
-  e2e/0007/
-    Instructions.md
-    Results.md
-```
-
-`Test-Results.xlsx` keeps your tab names, tab order and row order. Each row carries
-the **original imported wording**, not a regenerated version, and an *Actual Result*
-that begins with the outcome and says what was actually observed.
-
-## 6. Take it offline
-
-Move the whole folder somewhere else — another directory, a USB stick, a colleague's
-machine. Then, with the practice apps **stopped** and the editor **closed**:
-
-- open `Test-Results.xlsx` and check the eight headers and one row per TCID
-- open `login/login-001/Results.md` and follow its screenshot link
-- confirm `0007` still reads `0007`, not `7`
-
-Everything resolves, because every link inside the folder is relative.
-
-## 7. Check what is not there
-
-Search the folder for your practice password and for the account email. Neither
-should appear anywhere — not in the workbook, not in a Results.md, not in an image.
-The export refuses to finish if it finds one.
-
-## What you should have
-
-- Two tabs imported, with their wording intact
-- One case automated over its imported prose, with the original revision still readable
-- A report folder containing **every** selected case, including the ones that never ran
-- A workbook that opens offline with its identifiers intact
+Search the folder for the practice password and the account email. Neither should appear.

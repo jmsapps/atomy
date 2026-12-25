@@ -2,6 +2,7 @@ import { MAX_LANDMARKS, type Landmark, type Rect, type StepTarget } from "@atomy
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Page } from "playwright";
+import { bridgeFor } from "./page-bridge.js";
 
 export class CaptureSuppressed extends Error {
   constructor(message: string) {
@@ -69,10 +70,23 @@ export async function surveyPage(page: Page, echoes: readonly string[]): Promise
       }
       for (const secret of secrets) {
         if (secret === "") continue;
+        let masked = false;
+        let shown = false;
         for (const node of document.querySelectorAll("body *")) {
+          if (!(node.textContent ?? "").includes(secret)) continue;
+          shown = true;
+          // CRED-02 / MVP-12: only a leaf can be masked by locator without hiding
+          // unrelated content with it. A value echoed into an element that has
+          // children of its own cannot be masked, and suppresses the capture.
           if (node.children.length > 0) continue;
-          if ((node.textContent ?? "").includes(secret)) mark(node);
+          mark(node);
+          masked = true;
         }
+        // An input holding the value is already masked as a credential control.
+        for (const node of document.querySelectorAll("input, textarea")) {
+          if ((node as HTMLInputElement).value === secret) masked = true;
+        }
+        if (shown && !masked) unmaskedSensitive.push("a saved value shown on this page");
       }
       const maskSelectors = marked > 0 ? ["[data-atomy-mask]"] : [];
 
@@ -229,8 +243,16 @@ export interface CaptureOptions {
 export async function captureViewport(page: Page, options: CaptureOptions): Promise<CaptureResult> {
   const budget = options.timeoutMs ?? 10_000;
 
-  // GUI-05: suspend highlighting before measuring or capturing.
-  await page.evaluate(() => window.__atomySetMode?.("idle")).catch(() => undefined);
+  const recorder = bridgeFor(page);
+  await recorder?.call("__atomyChromeVisible", false);
+  try {
+    return await captureConcealed(page, options, budget);
+  } finally {
+    await recorder?.call("__atomyChromeVisible", true);
+  }
+}
+
+async function captureConcealed(page: Page, options: CaptureOptions, budget: number): Promise<CaptureResult> {
   await waitForStableLayout(page, Math.min(budget, 3000));
 
   const before = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));

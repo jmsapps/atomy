@@ -144,6 +144,17 @@ describe("parsing the command line (RUN-04, ST-18.1)", () => {
   });
 });
 
+describe("full case row planning", () => {
+  it("plans every selected row in table order using the case destination", async () => {
+    const uuid = store.createCase(workspace, "ROWS", "Rows");
+    const table = store.createDataset(workspace, "DATA", "Rows");
+    const data = store.saveDataset(table, { schemaVersion: 1, kind: "dataset", uuid: table, id: "DATA", name: "Rows", revisionId: randomUUID(), columns: [{ name: "value", type: "text", required: true }], rows: [{ id: "first", values: { value: "One" } }, { id: "second", values: { value: "Two" } }] });
+    store.saveSnapshot(uuid, { ...plainCase(uuid, "ROWS"), sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value: "http://127.0.0.1:5174/login" }] }], dataset: { uuid: table, revisionId: data.revisionId, rows: ["first", "second"] } });
+    expect(await runCli(["plan", "--workspace", file, "--case", "ROWS"], io(), deps())).toBe(EXIT_PASS);
+    expect(JSON.parse(out[0]!).plans.map((plan: { datasetRowId: string }) => plan.datasetRowId)).toEqual(["first", "second"]);
+  });
+});
+
 describe("validate and plan (ST-18.1)", () => {
   function seed(): string {
     const caseUuid = store.createCase(workspace, "LOGIN-001", "Successful login");
@@ -419,5 +430,141 @@ describe("rendering and refusals (ST-18.1)", () => {
     );
     expect(code).toBe(EXIT_BLOCKED);
     expect(err[0]).toContain("No run");
+  });
+});
+
+describe("naming a project when the workspace holds several (ST-4.1)", () => {
+  function seed(projectName: string, tcid: string, name: string): { id: string; uuid: string } {
+    const id = store.createWorkspace(projectName).id;
+    const uuid = store.createCase(id, tcid, name);
+    const definition = { ...plainCase(uuid, tcid), name };
+    store.saveSnapshot(uuid, definition, { expectedActiveRevisionId: null });
+    return { id, uuid };
+  }
+
+  it("keeps working without --project when the workspace holds one", async () => {
+    const uuid = store.createCase(workspace, "0007", "The only seven");
+    store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--case", "0007", "--profile", "http://127.0.0.1:5174"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_PASS);
+    expect(err.join(" ")).not.toContain("--project");
+  });
+
+  it("refuses to guess once a second project exists, and names the choices", async () => {
+    const uuid = store.createCase(workspace, "0007", "The first seven");
+    store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
+    seed("Bob", "0007", "Bob's seven");
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--case", "0007", "--profile", "http://127.0.0.1:5174"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(err.join(" ")).toContain("--project");
+    expect(err.join(" ")).toContain("Bob");
+  });
+
+  it("plans the named project's own 0007, not the other one", async () => {
+    const mine = store.createCase(workspace, "0007", "The first seven");
+    store.saveSnapshot(mine, plainCase(mine, "0007"), { expectedActiveRevisionId: null });
+    const bob = seed("Bob", "0007", "Bob's seven");
+
+    const code = await runCli(
+      [
+        "plan",
+        "--workspace",
+        file,
+        "--project",
+        "Bob",
+        "--case",
+        "0007",
+        "--profile",
+        "http://127.0.0.1:5174",
+        "--json",
+      ],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_PASS);
+
+    const printed = out.join("\n");
+    expect(printed).toContain(bob.uuid);
+    expect(printed).not.toContain(mine);
+  });
+
+  it("reports a project that is not in this workspace", async () => {
+    const uuid = store.createCase(workspace, "0007", "The only seven");
+    store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--project", "Nowhere", "--case", "0007"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(err.join(" ")).toContain("No project Nowhere");
+  });
+
+  it("refuses a project name shared by two projects and asks for the id", async () => {
+    seed("Shared", "0001", "One");
+    seed("Shared", "0002", "Two");
+
+    const code = await runCli(
+      ["plan", "--workspace", file, "--project", "Shared", "--case", "0001"],
+      io(),
+      deps(),
+    );
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(err.join(" ")).toContain("project id");
+  });
+});
+
+describe("a CLI batch (ST-14.1, MVP-15)", () => {
+  it("continues after a row that cannot run and stores every outcome", async () => {
+    const entries = ["A-001", "B-001"].map((id) => {
+      const uuid = store.createCase(workspace, id, id);
+      const revision = store.saveSnapshot(uuid, plainCase(uuid, id));
+      return { caseUuid: uuid, revisionId: revision.revisionId, id };
+    });
+    const suiteUuid = store.createSuite(workspace, "SUITE-001", "Both");
+    store.saveSuite(suiteUuid, {
+      schemaVersion: 1,
+      kind: "suite",
+      uuid: suiteUuid,
+      id: "SUITE-001",
+      name: "Both",
+      revisionId: randomUUID(),
+      entries,
+    });
+    const passing = deps().runCase;
+    const failingFirst = deps({
+      runCase: (async (plan, options) => {
+        if (plan.tcid === "A-001") throw new Error("launch failed");
+        return passing(plan, options);
+      }) as CliDeps["runCase"],
+    });
+
+    const code = await runCli(
+      ["run", "--workspace", file, "--suite", "SUITE-001", "--profile", "http://127.0.0.1:5174"],
+      io(),
+      failingFirst,
+    );
+
+    const output = JSON.parse(out[0]!);
+    expect(code).toBe(EXIT_BLOCKED);
+    expect(output.outcome).toBe("blocked");
+    expect(output.counts).toMatchObject({ blocked: 1, passed: 1 });
+    const [batch] = store.listBatches(workspace);
+    expect(batch!.status).toBe("finished");
+    expect(batch!.rows.map((row) => [row.state, row.run?.outcome])).toEqual([
+      ["completed", "blocked"],
+      ["completed", "passed"],
+    ]);
   });
 });

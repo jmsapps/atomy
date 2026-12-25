@@ -4,6 +4,7 @@ import {
   APP_VERSION,
   PACKAGE_FORMAT,
   SCHEMA_VERSION,
+  SUPPORTED_SCHEMA_VERSIONS,
   checkVersions,
   newUuid,
   type EntityDefinition,
@@ -17,7 +18,11 @@ import { readCasePackage } from "./case-package.js";
 import { toCaseYaml } from "./definition-io.js";
 import {
   decodePayload,
+  groupsOf,
+  isGraphFormat,
+  verifyComplete,
   kindForPath,
+  historyOf,
   manifestRoots,
   parsePayload,
   verifyGraphArchive,
@@ -120,6 +125,8 @@ interface StagedPayloads {
   readonly payloads: readonly RawPayload[];
   readonly roots: readonly GraphRoot[];
   readonly assets: readonly { assetId: string; bytes: Buffer }[];
+  readonly history?: readonly unknown[];
+  readonly groups?: ReadonlyMap<string, string>;
 }
 
 function describeRaw(raw: Record<string, unknown>): string {
@@ -129,7 +136,7 @@ function describeRaw(raw: Record<string, unknown>): string {
 
 /** PKG-02 → format 2: one case and the blocks it pins, as a graph, dependencies first. */
 async function liftCasePackage(bytes: Buffer): Promise<StagedPayloads> {
-  const { definition, blocks } = await readCasePackage(bytes);
+  const { definition, blocks, history } = await readCasePackage(bytes);
   const asRaw = (value: EntityDefinition): Record<string, unknown> =>
     JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
   return {
@@ -139,6 +146,7 @@ async function liftCasePackage(bytes: Buffer): Promise<StagedPayloads> {
     ],
     roots: [{ kind: "case", revisionId: definition.revisionId }],
     assets: [],
+    ...(history === undefined ? {} : { history }),
   };
 }
 
@@ -148,7 +156,7 @@ async function liftCasePackage(bytes: Buffer): Promise<StagedPayloads> {
  * at an older schema is one this build's validator would reject outright.
  */
 async function stageGraphPayloads(bytes: Buffer): Promise<StagedPayloads> {
-  const { manifest, staged, paths } = await verifyGraphArchive(bytes, (found) => found === PACKAGE_FORMAT);
+  const { manifest, staged, paths } = await verifyGraphArchive(bytes, isGraphFormat);
 
   const payloads: RawPayload[] = [];
   const assets: { assetId: string; bytes: Buffer }[] = [];
@@ -172,7 +180,13 @@ async function stageGraphPayloads(bytes: Buffer): Promise<StagedPayloads> {
     payloads.push({ kind, raw });
   }
 
-  return { payloads, roots: manifestRoots(manifest, (revisionId) => carried.has(revisionId)), assets };
+  return {
+    payloads,
+    roots: manifestRoots(manifest, (revisionId) => carried.has(revisionId)),
+    assets,
+    ...historyOf(manifest),
+    ...groupsOf(manifest),
+  };
 }
 
 const FOLDER_OF: Record<EntityKind, string> = {
@@ -192,12 +206,17 @@ function revalidate(kind: EntityKind, definition: EntityDefinition): string | nu
   }
 }
 
+/**
+ * §8.2: an older schema this build reads natively needs no step at all. Its content
+ * is left exactly as it arrived, keeping its revision identity, and it moves to the
+ * current schema when the analyst next edits and publishes it.
+ */
 function pathTo(schemaVersion: number, migrations: readonly SchemaMigration[]): SchemaMigration[] | null {
   const path: SchemaMigration[] = [];
   let at = schemaVersion;
   while (at < SCHEMA_VERSION) {
     const next = migrations.find((migration) => migration.from === at);
-    if (next === undefined) return null;
+    if (next === undefined) return SUPPORTED_SCHEMA_VERSIONS.includes(at) ? path : null;
     path.push(next);
     at = next.to;
   }
@@ -263,7 +282,7 @@ export async function stageMigration(
 
   let staged: StagedPayloads;
   try {
-    if (versions.package.verdict === "migratable") {
+    if (versions.package.found === 1) {
       steps.push({
         line: "package",
         from: versions.package.found,
@@ -272,6 +291,14 @@ export async function stageMigration(
       });
       staged = await liftCasePackage(original.bytes);
     } else {
+      if (versions.package.verdict === "migratable") {
+        steps.push({
+          line: "package",
+          from: versions.package.found,
+          to: PACKAGE_FORMAT,
+          describe: "read the earlier graph package as it was written",
+        });
+      }
       staged = await stageGraphPayloads(original.bytes);
     }
   } catch (cause) {
@@ -332,7 +359,11 @@ export async function stageMigration(
       definition = parsePayload(entry.kind, stringify(raw));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      problems.push(`${describeRaw(entry.raw)} is not valid after migration: ${message}`);
+      problems.push(
+        path.length > 0
+          ? `${describeRaw(entry.raw)} is not valid after migration: ${message}`
+          : `${describeRaw(entry.raw)} is not valid: ${message}`,
+      );
       continue;
     }
 
@@ -371,6 +402,14 @@ export async function stageMigration(
     return moved === undefined ? root : { kind: root.kind, revisionId: moved.revisionId };
   });
 
+  if (problems.length === 0) {
+    try {
+      verifyComplete(roots, entities.map((entry) => entry.definition), staged.assets);
+    } catch (cause) {
+      problems.push(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
   const ok = problems.length === 0;
   const summary: MigrationSummary = {
     ok,
@@ -387,7 +426,22 @@ export async function stageMigration(
     original,
   };
 
-  return { summary, migrated: ok ? { roots, entities, assets: staged.assets } : null };
+  const history = regeneratedPins.length === 0 ? staged.history : undefined;
+  const groups = staged.groups && new Map([...staged.groups].map(
+    ([revisionId, group]) => [substitutions.get(revisionId)?.revisionId ?? revisionId, group] as const,
+  ));
+  return {
+    summary,
+    migrated: ok
+      ? {
+          roots,
+          entities,
+          assets: staged.assets,
+          ...(history === undefined ? {} : { history }),
+          ...(groups === undefined ? {} : { groups }),
+        }
+      : null,
+  };
 }
 
 /** OPS-03: the migration happens here, and only after a person has seen the summary. */

@@ -302,7 +302,7 @@ describe("a case that ran over several dataset rows (REPORT-03, ST-17.1)", () =>
 
   it("a blocked row also prevents the aggregate pass", () => {
     const blocked = actualResultForRows([row("ada", "passed"), row("bruno", "blocked")]);
-    expect(blocked).toContain("Failed — 2 rows");
+    expect(blocked).toContain("Blocked — 2 rows");
     expect(blocked).toContain("1 blocked");
   });
 

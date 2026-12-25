@@ -1,4 +1,6 @@
-import type { ActionName, NewStep, StepTarget } from "./case-draft.js";
+import type { ActionName, AssertOperator, NewStep, StepTarget } from "./case-draft.js";
+import type { BlockBinding } from "./blocks.js";
+import { ASSERT_PROPERTIES, OPERATORS_BY_PROPERTY, type AssertProperty } from "./assertions.js";
 import type { ScreenshotCheckpoint } from "./screenshots.js";
 
 export type RecorderEventType =
@@ -13,7 +15,13 @@ export type RecorderEventType =
   /** REC-03: a reviewed gap that becomes a manual step in the case. */
   | "manual-gap"
   /** SHOT-01: a one-click evidence checkpoint. */
-  | "screenshot";
+  | "screenshot"
+  /** CRED-01: the analyst asked for a saved value at a control. */
+  | "credential-request"
+  /** CHECK-01: a check the analyst confirmed in the element menu. */
+  | "check"
+  /** PROJ-05: a block the controller executed at the live page and recorded once. */
+  | "block-insert";
 
 export interface SerializedTarget {
   readonly role?: string;
@@ -24,6 +32,16 @@ export interface SerializedTarget {
   /** How many elements the proposed locator matches right now (REC-02). */
   readonly matchCount: number;
   readonly fragile?: boolean;
+  readonly within?: readonly StepTarget[];
+}
+
+export interface PickObservation {
+  readonly text: string;
+  readonly selector?: string;
+  readonly fillable: boolean;
+  readonly sensitive: boolean;
+  readonly options?: readonly string[];
+  readonly state?: "checked" | "unchecked" | "enabled" | "disabled";
 }
 
 /**
@@ -44,8 +62,15 @@ export interface RecorderEvent {
   readonly url?: string;
   /** True when the source control holds a credential; no value is ever attached. */
   readonly sensitive?: boolean;
-  /** The confirmed FORM-05 alias this fill binds to, when the controller applied it. */
-  readonly credential?: "qa.username" | "qa.password";
+  /** The confirmed reference this fill binds to, when the controller applied it. */
+  readonly credential?: string;
+  /**
+   * CRED-01: the analyst asked for a saved value at this control. It is a selection,
+   * never a binding: the page proposes where, and the prompt that follows lives in
+   * the manager, outside the target document.
+   */
+  readonly requestMode?: "use" | "create";
+  readonly selector?: string;
   /** True when the controller applied this edit, so its value is already confirmed. */
   readonly confirmed?: boolean;
   /**
@@ -56,6 +81,24 @@ export interface RecorderEvent {
   readonly navigationKind?: "initial" | "caused" | "deliberate";
   /** Present on a screenshot event. */
   readonly checkpoint?: ScreenshotCheckpoint;
+  /** CHECK-01: present on a confirmed check. */
+  readonly operator?: AssertOperator;
+  readonly property?: AssertProperty;
+  readonly expected?: string;
+  /** CHECK-01: compare a dropdown's options in the order they are offered. */
+  readonly requireOrder?: boolean;
+  readonly scope?: StepTarget;
+  readonly timeoutMs?: number;
+  readonly observed?: PickObservation;
+  /**
+   * PROJ-05: the block this operation stands for. Only the controller writes it,
+   * after the block ran at the live page, so a document can never claim one.
+   */
+  readonly block?: BlockBinding;
+  readonly bindings?: Readonly<Record<string, string>>;
+  readonly occurrenceId?: string;
+  /** PROJ-05: the wording saved with the block, offered at Save Step. */
+  readonly wording?: string;
 }
 
 export type RejectionReason =
@@ -64,7 +107,20 @@ export type RejectionReason =
   | "stale-document"
   | "duplicate"
   | "out-of-order"
-  | "unapproved-origin";
+  | "unapproved-origin"
+  | "forged-frame"
+  | "privileged-field";
+
+/**
+ * CRED-02: what the controller observed about the delivery itself. These facts come
+ * from Playwright, never from the payload, so a page cannot describe itself.
+ */
+export interface EventSource {
+  readonly frameUrl: string;
+  readonly mainFrame: boolean;
+  /** False once the controller has moved on from the page that sent this. */
+  readonly current: boolean;
+}
 
 export interface Accepted {
   readonly ok: true;
@@ -78,13 +134,18 @@ export interface Rejected {
 
 export type Admission = Accepted | Rejected;
 
+const CHECK_OPERATORS = new Set<string>(Object.values(OPERATORS_BY_PROPERTY).flat());
+const CHECK_PROPERTIES = new Set<string>(ASSERT_PROPERTIES);
+
 const EVENT_TYPES = new Set<string>([
+  "check",
   "click",
   "input-commit",
   "change",
   "key-commit",
   "navigate",
   "pick",
+  "credential-request",
   "gap",
   "manual-gap",
   "screenshot",
@@ -94,6 +155,26 @@ function isTarget(raw: unknown): raw is SerializedTarget {
   if (typeof raw !== "object" || raw === null) return false;
   const record = raw as Record<string, unknown>;
   return typeof record["tag"] === "string" && typeof record["matchCount"] === "number";
+}
+
+function parseObservation(raw: unknown): PickObservation | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  const sensitive = record["sensitive"] === true;
+  const options = record["options"];
+  const state = record["state"];
+  return {
+    text: sensitive || typeof record["text"] !== "string" ? "" : record["text"].slice(0, 500),
+    fillable: record["fillable"] === true,
+    sensitive,
+    ...(typeof record["selector"] === "string" ? { selector: record["selector"] } : {}),
+    ...(Array.isArray(options)
+      ? { options: options.filter((option): option is string => typeof option === "string").slice(0, 500) }
+      : {}),
+    ...(state === "checked" || state === "unchecked" || state === "enabled" || state === "disabled"
+      ? { state }
+      : {}),
+  };
 }
 
 /** Validates the narrow binding payload before anything else sees it (GUI-07). */
@@ -116,7 +197,32 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
 
   const sensitive = record["sensitive"] === true;
   const value = record["value"];
+  const operator = record["operator"];
+  const property = record["property"];
 
+  if (operator !== undefined && !CHECK_OPERATORS.has(operator as string)) return null;
+  if (property !== undefined && !CHECK_PROPERTIES.has(property as string)) return null;
+
+  const requestMode = record["requestMode"];
+  const selector = record["selector"];
+  if (requestMode !== undefined && requestMode !== "use" && requestMode !== "create") return null;
+  if (selector !== undefined && typeof selector !== "string") return null;
+  if (type === "credential-request" && (requestMode === undefined || selector === undefined)) {
+    return null;
+  }
+
+  // CRED-02: a binding, a confirmation and a checkpoint are the controller's to
+  // record. A page claiming any of them is proposing a privileged edit, not an
+  // interaction, so the whole delivery is refused rather than quietly stripped.
+  if (
+    record["credential"] !== undefined ||
+    record["confirmed"] !== undefined ||
+    record["checkpoint"] !== undefined
+  ) {
+    return null;
+  }
+
+  const observed = type === "pick" ? parseObservation(record["observed"]) : undefined;
   const event: RecorderEvent = {
     sessionId,
     documentId,
@@ -127,16 +233,16 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     // A sensitive source never carries a value, whatever the page claimed to send.
     ...(sensitive || typeof value !== "string" ? {} : { value }),
     ...(typeof record["checked"] === "boolean" ? { checked: record["checked"] } : {}),
+    ...(requestMode === undefined ? {} : { requestMode }),
+    ...(selector === undefined ? {} : { selector: selector as string }),
     ...(typeof record["key"] === "string" ? { key: record["key"] } : {}),
     ...(typeof record["url"] === "string" ? { url: record["url"] } : {}),
+    ...(operator === undefined ? {} : { operator: operator as AssertOperator }),
+    ...(property === undefined ? {} : { property: property as AssertProperty }),
+    ...(typeof record["expected"] === "string" ? { expected: record["expected"] } : {}),
+    ...(record["requireOrder"] === true ? { requireOrder: true } : {}),
     ...(sensitive ? { sensitive: true } : {}),
-    ...(record["confirmed"] === true ? { confirmed: true } : {}),
-    ...(typeof record["checkpoint"] === "object" && record["checkpoint"] !== null
-      ? { checkpoint: record["checkpoint"] as ScreenshotCheckpoint }
-      : {}),
-    ...(record["credential"] === "qa.username" || record["credential"] === "qa.password"
-      ? { credential: record["credential"] }
-      : {}),
+    ...(observed === undefined ? {} : { observed }),
     ...(record["navigationKind"] === "initial" ||
     record["navigationKind"] === "caused" ||
     record["navigationKind"] === "deliberate"
@@ -160,19 +266,42 @@ export function createAdmissionState(
   return { sessionId, approvedOrigins, seen: new Map() };
 }
 
-/** GUI-07: deduplicate on reconnect, and reject stale or unapproved deliveries. */
-export function admit(state: AdmissionState, raw: unknown): Admission {
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GUI-07 / CRED-02: deduplicate on reconnect and reject stale or unapproved
+ * deliveries. When the controller supplies what it actually observed, that is what
+ * decides: the payload's own account of its frame has to agree with it.
+ */
+export function admit(state: AdmissionState, raw: unknown, source?: EventSource): Admission {
+  const privileged =
+    typeof raw === "object" &&
+    raw !== null &&
+    ((raw as Record<string, unknown>)["credential"] !== undefined ||
+      (raw as Record<string, unknown>)["confirmed"] !== undefined ||
+      (raw as Record<string, unknown>)["checkpoint"] !== undefined);
+
   const event = parseRecorderEvent(raw);
-  if (event === null) return { ok: false, reason: "malformed" };
+  if (event === null) return { ok: false, reason: privileged ? "privileged-field" : "malformed" };
   if (event.sessionId !== state.sessionId) return { ok: false, reason: "stale-session" };
 
-  let origin: string;
-  try {
-    origin = new URL(event.frameUrl).origin;
-  } catch {
-    return { ok: false, reason: "malformed" };
-  }
+  if (source !== undefined && !source.current) return { ok: false, reason: "stale-document" };
+
+  const claimed = originOf(event.frameUrl);
+  if (claimed === null) return { ok: false, reason: "malformed" };
+
+  const origin = source === undefined ? claimed : originOf(source.frameUrl);
+  if (origin === null) return { ok: false, reason: "malformed" };
   if (!state.approvedOrigins.includes(origin)) return { ok: false, reason: "unapproved-origin" };
+  if (source !== undefined && (claimed !== origin || !source.mainFrame)) {
+    return { ok: false, reason: "forged-frame" };
+  }
 
   const highest = state.seen.get(event.documentId);
   if (highest !== undefined && event.sequence <= highest) {
@@ -262,6 +391,32 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
         kind: "manual",
         description: `Performed by hand: ${event.value ?? "capture was paused"}`,
       };
+    // CHECK-01: a check the analyst confirmed in the element menu. It names a
+    // target, an operator and an expectation, and carries nothing privileged.
+    case "check":
+      return {
+        kind: "assert",
+        ...(target === undefined ? {} : { target }),
+        ...(event.target !== undefined && event.target.matchCount > 1 && event.property !== "count"
+          ? { ambiguous: true }
+          : {}),
+        ...(event.scope === undefined ? {} : { scope: event.scope }),
+        ...(event.timeoutMs === undefined ? {} : { timeoutMs: event.timeoutMs }),
+        operator: event.operator ?? "visible",
+        property: event.property ?? "visibility",
+        ...(event.expected === undefined ? {} : { expected: event.expected }),
+        ...(event.requireOrder === true ? { requireOrder: true } : {}),
+      };
+    // PROJ-05: one reference stands for everything the block did, bound as it ran.
+    case "block-insert":
+      return event.block === undefined
+        ? null
+        : {
+            kind: "block",
+            blockRef: event.block,
+            ...(event.bindings === undefined ? {} : { bindings: event.bindings }),
+            ...(event.occurrenceId === undefined ? {} : { occurrenceId: event.occurrenceId }),
+          };
     case "pick":
     case "gap":
       return null;

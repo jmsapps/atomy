@@ -1,7 +1,19 @@
 import { instructionFor, type Step } from "./case-draft.js";
+import {
+  replaceOperations,
+  resolveInstructions,
+  validateInstructionBoundaries,
+  type Instruction,
+} from "./instructions.js";
 import type { CaseDefinition, SectionDefinition, ValidationError } from "./definition.js";
-import { CREDENTIAL_ALIASES } from "./definition.js";
-import { SCHEMA_VERSION } from "./definition.js";
+import {
+  canonicalCredentialId,
+  credentialReferenceId,
+  credentialValue,
+  isCredentialId,
+  lockedCredentialId,
+} from "./credentials.js";
+import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
 export const BLOCK_INPUT_TYPES = ["text", "number", "choice", "credential"] as const;
 export type BlockInputType = (typeof BLOCK_INPUT_TYPES)[number];
@@ -30,6 +42,7 @@ export interface BlockDefinition {
   readonly tags?: readonly string[];
   readonly inputs: readonly BlockInput[];
   readonly steps: readonly Step[];
+  readonly instructions?: readonly Instruction[];
 }
 
 /** BLK-02: how one case insertion points at one exact block revision. */
@@ -38,9 +51,37 @@ export interface BlockBinding {
   readonly revisionId: string;
   readonly id?: string;
   readonly name?: string;
+  /**
+   * PROJ-05: Follow latest is the default for a new reference, so it resolves the
+   * project's active revision. §8.2 keeps an existing POC reference pinned, which
+   * is what the absence of this field means.
+   */
+  readonly follow?: "latest" | "pinned";
+}
+
+/** PROJ-05: whether this reference takes the block's newest published revision. */
+export function followsLatest(binding: BlockBinding): boolean {
+  return binding.follow === "latest";
 }
 
 export type BlockResolver = (binding: BlockBinding) => BlockDefinition | null;
+
+export function withNewBlocks(resolve: BlockResolver, blocks: readonly BlockDefinition[]): BlockResolver {
+  return (binding) => resolve(binding) ?? blocks.find((block) => block.uuid === binding.uuid) ?? null;
+}
+
+export function usedNewBlocks(
+  steps: readonly Step[],
+  blocks: readonly BlockDefinition[],
+): readonly BlockDefinition[] {
+  const referenced = new Set(steps.map((step) => step.blockRef?.uuid));
+  const used = [...blocks].reverse().filter((block) => {
+    if (!referenced.has(block.uuid)) return false;
+    block.steps.forEach((step) => referenced.add(step.blockRef?.uuid));
+    return true;
+  });
+  return used.reverse();
+}
 
 const INPUT_REFERENCE = /\{input:\s*([^}]+)\}/g;
 const SENSITIVE_INPUT = /pass|secret|token|otp/i;
@@ -69,7 +110,7 @@ export function validateBlock(block: BlockDefinition): readonly ValidationError[
   const entity = `block ${block.id}`;
   const names = new Set<string>();
 
-  if (block.schemaVersion !== SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(block.schemaVersion)) {
     errors.push({
       entity,
       path: "schemaVersion",
@@ -118,6 +159,10 @@ export function validateBlock(block: BlockDefinition): readonly ValidationError[
   const stepIds = new Set<string>();
   const occurrenceIds = new Set<string>();
 
+  errors.push(
+    ...validateInstructionBoundaries(entity, `block ${block.id}`, "", block, new Set<string>()),
+  );
+
   for (const [index, step] of block.steps.entries()) {
     const path = `steps[${index}]`;
     // DATA-04: an expanded step is keyed by its leaf ID, so two cannot share one.
@@ -153,6 +198,15 @@ export interface BindingProblem {
   readonly reason: string;
 }
 
+function boundValue(input: BlockInput, bindings: Readonly<Record<string, string>>): string | undefined {
+  const bound = bindings[input.name] ?? input.default;
+  if (input.type !== "credential") return bound;
+  const id = credentialReferenceId(bound);
+  if (id !== null) return credentialValue(canonicalCredentialId(id));
+  const locked = bound === undefined || bound === "" ? lockedCredentialId(input.name) : null;
+  return locked === null ? bound : credentialValue(locked);
+}
+
 /** BLK-03: every required input bound, every bound value one the block accepts. */
 export function validateBinding(
   block: BlockDefinition,
@@ -164,7 +218,7 @@ export function validateBinding(
   const declared = new Map(block.inputs.map((input) => [input.name, input]));
 
   for (const input of block.inputs) {
-    const bound = bindings[input.name] ?? input.default;
+    const bound = boundValue(input, bindings);
     if (bound === undefined || bound === "") {
       if (input.required) {
         problems.push({ occurrenceId, input: input.name, reason: `${input.name} is required` });
@@ -202,7 +256,7 @@ export function validateBinding(
 function isCredentialAlias(value: string): boolean {
   const match = /^\{credential:\s*([^}]+)\}$/.exec(value);
   if (match === null) return false;
-  return (CREDENTIAL_ALIASES as readonly string[]).includes(match[1]?.trim() ?? "");
+  return isCredentialId(match[1]?.trim() ?? "");
 }
 
 function substitute(value: string | undefined, values: ReadonlyMap<string, string>): string | undefined {
@@ -231,7 +285,7 @@ function boundValues(block: BlockDefinition, step: Step): ReadonlyMap<string, st
   const bindings = step.bindings ?? {};
   const values = new Map<string, string>();
   for (const input of block.inputs) {
-    const bound = bindings[input.name] ?? input.default;
+    const bound = boundValue(input, bindings);
     // An empty binding is not a binding: the reference stays visible rather than
     // quietly becoming an empty value.
     if (bound !== undefined && bound !== "") values.set(input.name, bound);
@@ -242,12 +296,14 @@ function boundValues(block: BlockDefinition, step: Step): ReadonlyMap<string, st
 export interface ExpandedStep {
   readonly step: Step;
   readonly sectionId: string;
+  readonly instructionId: string | null;
   /** DATA-04: case UUID, section, the chain of occurrence IDs, then the leaf step. */
   readonly occurrence: string;
   /** The occurrence this step came from, or null for a step written in the case. */
   readonly occurrenceId: string | null;
   readonly blockUuid: string | null;
   readonly blockRevisionId: string | null;
+  readonly blockRevisionIds: readonly string[];
   /** BLK-02: an expanded reference is read-only inside the case. */
   readonly readOnly: boolean;
 }
@@ -269,6 +325,8 @@ interface ExpansionContext {
   readonly definition: CaseDefinition;
   readonly resolve: BlockResolver;
   readonly sectionId: string;
+  readonly owners: ReadonlyMap<string, string>;
+  readonly instructionId: string | null;
   /** DATA-04: the chain of occurrence IDs this step sits under. */
   readonly chain: readonly string[];
   /** The block UUIDs already open above this point, for cycle detection. */
@@ -279,6 +337,7 @@ interface ExpansionContext {
   readonly insideBlock: boolean;
   readonly blockUuid: string | null;
   readonly blockRevisionId: string | null;
+  readonly blockRevisionIds: readonly string[];
   readonly counter: { total: number };
 }
 
@@ -298,11 +357,17 @@ export function expandCase(definition: CaseDefinition, resolve: BlockResolver): 
   const counter = { total: 0 };
 
   for (const section of definition.sections) {
+    const owners = new Map<string, string>();
+    for (const instruction of resolveInstructions(section)) {
+      for (const operationId of instruction.operationIds) owners.set(operationId, instruction.id);
+    }
     out.push(
       ...expandSteps(section.steps, {
         definition,
         resolve,
         sectionId: section.id,
+        owners,
+        instructionId: null,
         chain: [],
         ancestors: [],
         trail: [],
@@ -310,12 +375,17 @@ export function expandCase(definition: CaseDefinition, resolve: BlockResolver): 
         insideBlock: false,
         blockUuid: null,
         blockRevisionId: null,
+        blockRevisionIds: [],
         counter,
       }),
     );
   }
 
   return out;
+}
+
+function instructionUnder(step: Step, context: ExpansionContext): string | null {
+  return context.insideBlock ? context.instructionId : (context.owners.get(step.id) ?? null);
 }
 
 function expandSteps(steps: readonly Step[], context: ExpansionContext): ExpandedStep[] {
@@ -325,7 +395,7 @@ function expandSteps(steps: readonly Step[], context: ExpansionContext): Expande
     if (step.kind === "block") {
       // DATA-04: a disabled link takes its whole subtree with it.
       if (step.enabled === false) continue;
-      out.push(...expandReference(step, context));
+      out.push(...expandReference(step, { ...context, instructionId: instructionUnder(step, context) }));
       continue;
     }
     // A step the case itself disabled is dropped by the plan, not here; a step the
@@ -343,6 +413,7 @@ function expandSteps(steps: readonly Step[], context: ExpansionContext): Expande
     out.push({
       step: context.insideBlock ? applyValues(step, context.values) : step,
       sectionId: context.sectionId,
+      instructionId: instructionUnder(step, context),
       occurrence: [
         context.definition.uuid,
         context.sectionId,
@@ -352,6 +423,7 @@ function expandSteps(steps: readonly Step[], context: ExpansionContext): Expande
       occurrenceId: context.chain.at(-1) ?? null,
       blockUuid: context.blockUuid,
       blockRevisionId: context.blockRevisionId,
+      blockRevisionIds: context.blockRevisionIds,
       readOnly: context.insideBlock,
     });
   }
@@ -411,7 +483,127 @@ function expandReference(step: Step, context: ExpansionContext): ExpandedStep[] 
     insideBlock: true,
     blockUuid: block.uuid,
     blockRevisionId: block.revisionId,
+    blockRevisionIds: [...context.blockRevisionIds, block.revisionId],
   });
+}
+
+export interface BlockUse {
+  readonly occurrenceId: string;
+  readonly path: string;
+  readonly direct: boolean;
+  readonly pinnedRevisionId: string;
+  readonly follows: boolean;
+}
+
+export function blockUses(
+  definition: CaseDefinition,
+  blockUuid: string,
+  resolve: BlockResolver,
+): readonly BlockUse[] {
+  const uses: BlockUse[] = [];
+  let visited = 0;
+
+  const walk = (steps: readonly Step[], chain: readonly string[], open: readonly string[]): void => {
+    for (const step of steps) {
+      const binding = step.blockRef;
+      if (step.kind !== "block" || step.enabled === false || binding === undefined) continue;
+      visited += 1;
+      if (visited > MAX_EXPANDED_STEPS) return;
+
+      const occurrenceId = step.occurrenceId ?? step.id;
+      const path = [...chain, occurrenceId];
+      const block = resolve(binding);
+      if (binding.uuid === blockUuid) {
+        uses.push({
+          occurrenceId,
+          path: path.join(" → "),
+          direct: chain.length === 0,
+          pinnedRevisionId: block?.revisionId ?? binding.revisionId,
+          follows: followsLatest(binding),
+        });
+      }
+      if (block === null || open.includes(block.uuid) || path.length >= MAX_BLOCK_DEPTH) continue;
+      walk(block.steps, path, [...open, block.uuid]);
+    }
+  };
+
+  for (const section of definition.sections) walk(section.steps, [], []);
+  return uses;
+}
+
+export function setBlockPolicy(
+  definition: CaseDefinition,
+  occurrenceId: string,
+  block: BlockDefinition,
+  follow: "latest" | "pinned",
+): { readonly definition: CaseDefinition; readonly problems: readonly BindingProblem[] } {
+  let found = false;
+  const problems: BindingProblem[] = [];
+
+  const sections = definition.sections.map((section) => ({
+    ...section,
+    steps: section.steps.map((step) => {
+      if (step.kind !== "block" || (step.occurrenceId ?? step.id) !== occurrenceId) return step;
+      if (step.blockRef?.uuid !== block.uuid) return step;
+      found = true;
+      problems.push(...validateBinding(block, step));
+      return { ...step, blockRef: { ...step.blockRef, revisionId: block.revisionId, name: block.name, follow } };
+    }),
+  }));
+
+  if (!found) {
+    problems.push({ occurrenceId, input: "", reason: `no use of ${block.id} at ${occurrenceId}` });
+  }
+  return { definition: problems.length > 0 ? definition : { ...definition, sections }, problems };
+}
+
+/** PROJ-05: one expanded step and the nested number it reads under in the case. */
+export interface OutlineEntry {
+  readonly occurrence: string;
+  /** The number the list shows, such as 2.1 or 2.1.1. */
+  readonly number: string;
+  /** How deep below the reference this step sits; a direct child is 1. */
+  readonly depth: number;
+}
+
+/**
+ * PROJ-05: number the expansion of one reference in place. Children of the step
+ * numbered 2 read as 2.1 and 2.2, and a nested block carries on from its own
+ * parent, so 2.2.1 belongs to the block 2.2 stands for.
+ */
+export function occurrenceOutline(
+  occurrences: readonly string[],
+  stepNumber: number | string,
+): readonly OutlineEntry[] {
+  const first = occurrences[0];
+  if (first === undefined) return [];
+  // The case, the section and the occurrence this expansion belongs to.
+  const root = first.split("/").slice(0, 3).join("/");
+  const numbers = new Map<string, string>([[root, `${stepNumber}`]]);
+  const children = new Map<string, number>();
+
+  const numberOf = (key: string): string => {
+    const known = numbers.get(key);
+    if (known !== undefined) return known;
+    const parent = key.split("/").slice(0, -1).join("/");
+    const parentNumber = numberOf(parent);
+    const next = (children.get(parent) ?? 0) + 1;
+    children.set(parent, next);
+    const number = `${parentNumber}.${next}`;
+    numbers.set(key, number);
+    return number;
+  };
+
+  return occurrences.map((occurrence) => ({
+    occurrence,
+    number: numberOf(occurrence),
+    depth: occurrence.split("/").length - 3,
+  }));
+}
+
+/** The occurrence key a step's own sibling would have, inside the same block use. */
+function siblingOccurrence(occurrence: string, stepId: string): string {
+  return [...occurrence.split("/").slice(0, -1), stepId].join("/");
 }
 
 /**
@@ -425,14 +617,18 @@ export function detachOccurrence(
 ): CaseDefinition {
   return {
     ...definition,
-    sections: definition.sections.map((section) => ({
-      ...section,
-      steps: section.steps.flatMap((step) => {
+    sections: definition.sections.map((section) => {
+      const detached: string[] = [];
+      let replaced: string | null = null;
+
+      const steps = section.steps.flatMap((step) => {
         if (step.kind !== "block" || (step.occurrenceId ?? step.id) !== occurrenceId) return [step];
         const expanded = expandSteps([step], {
           definition,
           resolve,
           sectionId: section.id,
+          owners: new Map(),
+          instructionId: null,
           chain: [],
           ancestors: [],
           trail: [],
@@ -440,20 +636,61 @@ export function detachOccurrence(
           insideBlock: false,
           blockUuid: null,
           blockRevisionId: null,
+          blockRevisionIds: [],
           counter: { total: 0 },
         });
-        return expanded.map((entry, index) => ({
-          ...entry.step,
-          id: `${occurrenceId}-${index + 1}`,
-          enabled: entry.step.enabled !== false,
-          detachedFrom: {
-            uuid: entry.blockUuid!,
-            revisionId: entry.blockRevisionId!,
-            ...(step.blockRef?.id === undefined ? {} : { id: step.blockRef.id }),
-          },
-        }));
-      }),
-    })),
+        replaced = step.id;
+
+        // PROJ-05: a link inside the copy has to follow the copy. The same block
+        // used twice inside this occurrence produces two copies of the same step,
+        // so a link is keyed by the occurrence chain it sits in, not by step ID.
+        const copiedIds = new Map<string, string>();
+        for (const [index, entry] of expanded.entries()) {
+          copiedIds.set(entry.occurrence, `${occurrenceId}-${index + 1}`);
+        }
+
+        return expanded.map((entry, index) => {
+          const id = `${occurrenceId}-${index + 1}`;
+          detached.push(id);
+          // A link that pointed outside the copy is left as it was, so the editor
+          // asks for it to be repaired rather than silently dropping the evidence.
+          const after =
+            entry.step.after === undefined
+              ? undefined
+              : copiedIds.get(siblingOccurrence(entry.occurrence, entry.step.after));
+          return {
+            ...entry.step,
+            id,
+            enabled: entry.step.enabled !== false,
+            ...(after === undefined ? {} : { after }),
+            detachedFrom: {
+              uuid: entry.blockUuid!,
+              revisionId: entry.blockRevisionId!,
+              ...(step.blockRef?.id === undefined ? {} : { id: step.blockRef.id }),
+            },
+          };
+        });
+      });
+
+      if (replaced === null) return { ...section, steps };
+
+      // PROJ-05: a whole block row becomes the copied steps, each numbered in its
+      // own right. A reference inside a larger step leaves that step intact, so its
+      // surrounding operations keep the instruction they were written under.
+      const owner = resolveInstructions(section).find((instruction) =>
+        instruction.operationIds.includes(replaced!),
+      );
+      const instructions =
+        owner !== undefined && owner.operationIds.length === 1
+          ? (section.instructions ?? []).filter((instruction) => instruction.id !== owner.id)
+          : replaceOperations(section.instructions, [replaced], detached);
+
+      return {
+        ...section,
+        steps,
+        ...(instructions === undefined ? {} : { instructions }),
+      };
+    }),
   };
 }
 
@@ -597,8 +834,8 @@ export function remapPins(
       steps: section.steps.map((step) =>
         step.kind === "block" &&
         step.blockRef?.uuid === from.uuid &&
-        step.blockRef.revisionId === from.revisionId
-          ? { ...step, blockRef: to }
+        (followsLatest(step.blockRef) || step.blockRef.revisionId === from.revisionId)
+          ? { ...step, blockRef: { ...to, ...(step.blockRef.follow === undefined ? {} : { follow: step.blockRef.follow }) } }
           : step,
       ),
     })),
@@ -659,6 +896,7 @@ export function swapOccurrence(
           revisionId: target.revisionId,
           id: target.id,
           name: target.name,
+          follow: "latest",
         },
         bindings,
       };
@@ -692,15 +930,26 @@ export function swapOccurrence(
  * named after one of the session aliases offers that alias; everything else offers
  * the block's own default.
  */
+export function unlockedInputs<Input extends Pick<BlockInput, "name"> & { readonly type: string }>(
+  inputs: readonly Input[],
+): readonly Input[] {
+  return inputs.filter(({ name, type }) => type !== "credential" || lockedReference(name) === null);
+}
+
+function lockedReference(inputName: string): string | null {
+  const id = lockedCredentialId(inputName) ?? inputName.replace(/[-_]/g, ".");
+  return isCredentialId(id) ? id : null;
+}
+
 export function suggestedBindings(
   inputs: readonly BlockInput[],
 ): Record<string, string> {
   const suggestion: Record<string, string> = {};
   for (const input of inputs) {
     if (input.type === "credential") {
-      const alias = input.name.replace(/[-_]/g, ".");
-      if ((CREDENTIAL_ALIASES as readonly string[]).includes(alias)) {
-        suggestion[input.name] = `{credential: ${alias}}`;
+      const locked = lockedReference(input.name);
+      if (locked !== null) {
+        suggestion[input.name] = credentialValue(locked);
         continue;
       }
     }
@@ -717,9 +966,66 @@ export interface ExtractionResult {
 
 /**
  * BLK-01: turn the selected steps into one named block and leave a reference in
- * their place. A credential a step already bound becomes a credential input, so the
- * block carries the shape of the secret and never the secret.
+ * their place. A saved value stays locked to the block by its reference alone, so
+ * the block never carries the secret and every use shares one value.
  */
+export interface StagedBlock {
+  readonly block: BlockDefinition;
+  readonly reference: Step;
+  readonly occurrenceId: string;
+}
+
+/**
+ * PROJ-05 / REC-03: turn a run of operations into a reusable definition and the
+ * single reference that stands in its place. Nothing is published here: the
+ * definition is staged until the case it belongs to is saved.
+ */
+export function stageBlock(
+  steps: readonly Step[],
+  selection: readonly string[],
+  identity: { uuid: string; id: string; name: string; revisionId: string },
+  options: { wording?: string } = {},
+): StagedBlock {
+  const chosen = new Set(selection);
+  const body = steps.filter((step) => chosen.has(step.id));
+  if (body.length === 0) throw new Error("a block needs at least one operation");
+
+  const occurrenceId = `${identity.id}-1`;
+  return {
+    occurrenceId,
+    reference: {
+      id: occurrenceId,
+      kind: "block",
+      enabled: true,
+      occurrenceId,
+      blockRef: {
+        uuid: identity.uuid,
+        revisionId: identity.revisionId,
+        id: identity.id,
+        name: identity.name,
+        // PROJ-05: a new reference follows the block's latest published revision.
+        follow: "latest",
+      },
+      bindings: {},
+    },
+    block: {
+      schemaVersion: SCHEMA_VERSION,
+      kind: "block",
+      uuid: identity.uuid,
+      id: identity.id,
+      name: identity.name,
+      revisionId: identity.revisionId,
+      // PROJ-05: the wording confirmed for this step travels with the block, so a
+      // case that uses it later is offered the same sentence.
+      ...(options.wording === undefined || options.wording.trim() === ""
+        ? {}
+        : { description: options.wording.trim() }),
+      inputs: [],
+      steps: body,
+    },
+  };
+}
+
 export function extractBlock(
   definition: CaseDefinition,
   selection: readonly string[],
@@ -731,17 +1037,17 @@ export function extractBlock(
   );
   if (section === undefined) throw new Error("none of the selected steps are in this case");
 
-  const taken = section.steps.filter((step) => chosen.has(step.id));
-  const inputs: BlockInput[] = [];
-  const steps = taken.map((step) => {
-    const alias = /^\{credential:\s*([^}]+)\}$/.exec(step.value ?? "");
-    if (alias === null) return step;
-    const name = (alias[1] ?? "").trim().replace(/[^a-z0-9]+/gi, "-");
-    if (!inputs.some((input) => input.name === name)) {
-      inputs.push({ name, label: name, type: "credential", required: true });
-    }
-    return { ...step, value: `{input: ${name}}` };
-  });
+  const steps = section.steps.filter((step) => chosen.has(step.id));
+  const chosenIds = section.steps.filter((step) => chosen.has(step.id)).map((step) => step.id);
+  const blockInstructions =
+    section.instructions === undefined
+      ? undefined
+      : resolveInstructions(section)
+          .map((instruction) => ({
+            ...instruction,
+            operationIds: instruction.operationIds.filter((id) => chosen.has(id)),
+          }))
+          .filter((instruction) => instruction.operationIds.length > 0);
 
   const occurrenceId = `${identity.id}-1`;
   const reference: Step = {
@@ -749,10 +1055,14 @@ export function extractBlock(
     kind: "block",
     enabled: true,
     occurrenceId,
-    blockRef: { uuid: identity.uuid, revisionId: identity.revisionId, id: identity.id, name: identity.name },
-    bindings: Object.fromEntries(
-      inputs.map((input) => [input.name, `{credential: ${input.name.replace(/-/g, ".")}}`]),
-    ),
+    blockRef: {
+      uuid: identity.uuid,
+      revisionId: identity.revisionId,
+      id: identity.id,
+      name: identity.name,
+      follow: "latest",
+    },
+    bindings: {},
   };
 
   const first = section.steps.findIndex((step) => chosen.has(step.id));
@@ -766,25 +1076,40 @@ export function extractBlock(
       id: identity.id,
       name: identity.name,
       revisionId: identity.revisionId,
-      inputs,
+      inputs: [],
       steps,
+      ...(blockInstructions === undefined ? {} : { instructions: blockInstructions }),
     },
     definition: {
       ...definition,
-      sections: definition.sections.map((entry) =>
-        entry.id !== section.id
-          ? entry
-          : {
-              ...entry,
-              steps: [
-                ...entry.steps.slice(0, first).filter((step) => !chosen.has(step.id)),
-                reference,
-                ...entry.steps.slice(first).filter((step) => !chosen.has(step.id)),
-              ],
-            },
-      ),
+      sections: definition.sections.map((entry) => {
+        if (entry.id !== section.id) return entry;
+        const instructions = replaceOperations(entry.instructions, chosenIds, [occurrenceId]);
+        return {
+          ...entry,
+          steps: [
+            ...entry.steps.slice(0, first).filter((step) => !chosen.has(step.id)),
+            reference,
+            ...entry.steps.slice(first).filter((step) => !chosen.has(step.id)),
+          ],
+          ...(instructions === undefined ? {} : { instructions }),
+        };
+      }),
     },
   };
+}
+
+/**
+ * PROJ-05: the wording saved with the block, offered when a case uses it. A block
+ * built from one confirmed step carries that step's instruction; one recorded on
+ * its own carries whatever its single instruction says.
+ */
+export function blockWording(block: BlockDefinition): string | undefined {
+  const described = (block.description ?? "").trim();
+  if (described !== "") return described;
+  const instructions = block.instructions ?? [];
+  const only = instructions.length === 1 ? (instructions[0]?.text ?? "").trim() : "";
+  return only === "" ? undefined : only;
 }
 
 /** BLK-01: what an analyst reads before binding — the steps with the values filled in. */
@@ -793,5 +1118,10 @@ export function previewBlock(
   bindings: Readonly<Record<string, string>>,
 ): readonly Step[] {
   const values = boundValues(block, { id: "preview", kind: "block", enabled: true, bindings });
+  return block.steps.map((step) => applyValues(step, values));
+}
+
+export function bindBlockSteps(block: BlockDefinition, reference: Step): readonly Step[] {
+  const values = boundValues(block, reference);
   return block.steps.map((step) => applyValues(step, values));
 }

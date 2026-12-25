@@ -5,17 +5,26 @@
  * directory with no checkout of the practice application present (GUI-01).
  */
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 
 const OUT = "dist/atomy";
 
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 
-await cp("packages/backend/dist", join(OUT, "server"), { recursive: true });
+function compiledFrom(sources) {
+  return (path) => {
+    if (statSync(path).isDirectory()) return true;
+    const name = basename(path).replace(/(\.d\.ts|\.js)(\.map)?$/, "");
+    return !name.endsWith(".test") && existsSync(join(sources, `${name}.ts`));
+  };
+}
+
+await cp("packages/backend/dist", join(OUT, "server"), { recursive: true, filter: compiledFrom("packages/backend/src") });
 // @atomy/core ships inside the install as a local package, declared as a file:
 // dependency so it survives `npm install` in the install directory.
-await cp("packages/core/dist", join(OUT, "core", "dist"), { recursive: true });
+await cp("packages/core/dist", join(OUT, "core", "dist"), { recursive: true, filter: compiledFrom("packages/core/src") });
 await writeFile(
   join(OUT, "core", "package.json"),
   `${JSON.stringify(
@@ -66,8 +75,10 @@ await cp("fixtures/shared", join(OUT, "practice", "shared"), { recursive: true }
 await cp("fixtures/vite-react-app", join(OUT, "practice", "vite-react-app"), {
   recursive: true,
   filter: (path) =>
-    !path.includes("node_modules") && !path.includes("/dist") && !path.endsWith(".test.ts"),
+    !path.includes("node_modules") && basename(path) !== "dist" && !path.endsWith(".test.ts"),
 });
+
+await cp("fixtures/m7", join(OUT, "practice", "m7"), { recursive: true });
 
 // Its tsconfig extends one that only exists in the checkout, so the kit carries a
 // self-contained copy with the same compiler settings.
@@ -117,7 +128,7 @@ await writeFile(
 await writeFile(
   join(OUT, "README.md"),
   [
-    "# Atomy practice kit (early build)",
+    "# Atomy practice kit",
     "",
     "Everything the editor serves is in this folder. Nothing here depends on a",
     "checkout of the application under test.",
@@ -138,14 +149,16 @@ await writeFile(
     "",
     "## Launch",
     "",
-    "    node ./server/cli.js --url http://127.0.0.1:5174/login",
+    "    node ./server/cli.js",
+    "",
+    "No address or workbook is needed. Set where Open browser starts under Project details.",
     "",
     "The editor prints its own address, including the session token for this run.",
     "It serves on loopback only and mints a new token every time it starts.",
     "",
     "Options:",
     "",
-    "    --url <address>      prefill the target field",
+    "    --url <address>      where Open browser starts for a project without its own URL",
     "    --workspace <file>   open this library (default ~/.atomy/workspace.sqlite)",
     "    --reports <folder>   write report folders here (default ~/.atomy/reports)",
     "    --port <number>      serve on this port instead of a free one",
@@ -180,10 +193,11 @@ await writeFile(
     "",
     "## Guides",
     "",
+    "- `docs/mvp-practice.md` — the acceptance walkthrough, practice data and resets",
     "- `docs/practice-apps.md` — the practice application and what it is for",
     "- `docs/quickstart-login-001.md` — the first case, start to finish",
     "- `docs/walkthrough-customer-evidence.md` — recording, framing and evidence",
-    "- `docs/practice-workbook-guide.md` — importing a workbook",
+    "- `docs/practice-workbook-guide.md` — workbooks and an offline report",
     "- `docs/case-exchange.md` — sending a case to a colleague and getting it back",
     "",
     "After installing, authoring, reviewing and exchanging all work offline.",
