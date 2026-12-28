@@ -1,4 +1,4 @@
-import type { CollectionSelection, LibraryCaseRow, LibraryGroupRow } from "@atomy/core";
+import type { CollectionsEvent, CollectionSelection, LibraryCaseRow, LibraryGroupRow } from "@atomy/core";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "../recorder/Icon.js";
 import { VerdictBadge } from "../ui/Badge.js";
@@ -29,6 +29,7 @@ export type Refusal = string | null;
 export interface CasesPageProps {
   readonly cases: readonly LibraryCaseRow[];
   readonly groups: readonly LibraryGroupRow[];
+  readonly suites: CollectionsEvent["suites"];
   readonly loaded: boolean;
   readonly view: CasesView;
   readonly selected: readonly string[];
@@ -43,14 +44,17 @@ export interface CasesPageProps {
   onEdit(caseUuid: string, stepId?: string): void;
   onRename(caseUuid: string, name: string): Promise<Refusal>;
   onMove(caseUuid: string, groupId: string | null): Promise<Refusal>;
+  onMoveToNewGroup(caseUuid: string, name: string): Promise<Refusal>;
   onDuplicate(row: LibraryCaseRow, tcid: string): void;
   onArchive(row: LibraryCaseRow): void;
+  onDelete(row: LibraryCaseRow): Promise<Refusal>;
   onRevisions(row: LibraryCaseRow): void;
   onHistory(row: LibraryCaseRow): void;
   onCreateGroup(name: string): Promise<Refusal>;
   onRenameGroup(groupId: string, name: string): Promise<Refusal>;
   onReorderGroups(groupIds: readonly string[]): void;
-  onRemoveGroup(groupId: string, destination: string | null): void;
+  onReorderCases(caseUuids: readonly string[]): void;
+  onRemoveGroup(groupId: string, destination: string | null): Promise<Refusal>;
 }
 
 interface Shelf {
@@ -65,9 +69,11 @@ type Asking =
   | { readonly kind: "remove-group"; readonly group: LibraryGroupRow }
   | { readonly kind: "rename"; readonly row: LibraryCaseRow }
   | { readonly kind: "move"; readonly row: LibraryCaseRow }
+  | { readonly kind: "delete"; readonly row: LibraryCaseRow }
   | { readonly kind: "suite" };
 
 const UNGROUPED = "ungrouped";
+const NEW_GROUP = "new";
 
 export function matches(row: Pick<LibraryCaseRow, "tcid" | "name">, query: string): boolean {
   return `${row.tcid} ${row.name}`.toLowerCase().includes(query.trim().toLowerCase());
@@ -155,7 +161,17 @@ export function CasesPage(props: CasesPageProps): ReactNode {
 
   const checked: CollectionSelection = { kind: "checked", caseUuids: chosen.map((row) => row.uuid) };
 
-  const caseRow = (row: LibraryCaseRow): ReactNode => {
+  const shiftCase = (row: LibraryCaseRow, siblings: readonly LibraryCaseRow[], offset: -1 | 1): void => {
+    const neighbour = siblings[siblings.indexOf(row) + offset];
+    if (neighbour === undefined) return;
+    const ids = props.cases
+      .filter((entry) => entry.groupId === row.groupId && entry !== row)
+      .map((entry) => entry.uuid);
+    ids.splice(ids.indexOf(neighbour.uuid) + (offset === 1 ? 1 : 0), 0, row.uuid);
+    props.onReorderCases(ids);
+  };
+
+  const caseRow = (row: LibraryCaseRow, siblings: readonly LibraryCaseRow[]): ReactNode => {
     const open = view.expanded === row.uuid;
     const ticked = selected.includes(row.uuid);
     return (
@@ -166,6 +182,7 @@ export function CasesPage(props: CasesPageProps): ReactNode {
       >
         <div className="row">
           <input
+            name="select-case"
             type="checkbox"
             data-column="select"
             aria-label={`Select ${row.tcid}`}
@@ -179,7 +196,11 @@ export function CasesPage(props: CasesPageProps): ReactNode {
           <strong className="grow">{row.name}</strong>
           <Readiness row={row} onFix={(stepId) => props.onEdit(row.uuid, stepId)} />
           <span className="result">
-            <VerdictBadge outcome={row.lastRun?.outcome ?? null} stale={row.lastRun?.stale === true} />
+            <VerdictBadge
+              outcome={row.lastRun?.outcome ?? null}
+              stale={row.lastRun?.stale === true}
+              explanation={row.lastRun?.explanation ?? null}
+            />
           </span>
           <button
             type="button"
@@ -224,6 +245,22 @@ export function CasesPage(props: CasesPageProps): ReactNode {
             <button
               type="button"
               className="ghost compact"
+              disabled={siblings[0] === row}
+              onClick={() => shiftCase(row, siblings, -1)}
+            >
+              Move up
+            </button>
+            <button
+              type="button"
+              className="ghost compact"
+              disabled={siblings.at(-1) === row}
+              onClick={() => shiftCase(row, siblings, 1)}
+            >
+              Move down
+            </button>
+            <button
+              type="button"
+              className="ghost compact"
               disabled={props.busy || row.activeNumber === null}
               onClick={() => props.onDuplicate(row, copyId(row.tcid, new Set(props.cases.map((entry) => entry.tcid))))}
             >
@@ -231,6 +268,14 @@ export function CasesPage(props: CasesPageProps): ReactNode {
             </button>
             <button type="button" className="ghost compact" disabled={props.busy} onClick={() => props.onArchive(row)}>
               {row.archived ? "Unarchive" : "Archive"}
+            </button>
+            <button
+              type="button"
+              className="ghost compact danger"
+              disabled={props.busy || props.running}
+              onClick={() => setAsking({ kind: "delete", row })}
+            >
+              Delete
             </button>
             <span className="grow" />
             <button type="button" className="link" onClick={() => props.onRevisions(row)}>Revisions</button>
@@ -293,7 +338,7 @@ export function CasesPage(props: CasesPageProps): ReactNode {
           </button>
         </div>
         {!folded && shelf.rows.length === 0 && <p className="row small">No cases in this group.</p>}
-        {!folded && shelf.rows.length > 0 && <ul className="rows">{shelf.rows.map(caseRow)}</ul>}
+        {!folded && shelf.rows.length > 0 && <ul className="rows">{shelf.rows.map((row) => caseRow(row, shelf.rows))}</ul>}
       </section>
     );
   };
@@ -307,6 +352,7 @@ export function CasesPage(props: CasesPageProps): ReactNode {
     >
       <div className="split toolbar">
         <input
+          name="search-cases"
           type="search"
           className="search"
           aria-label="Search cases"
@@ -413,6 +459,14 @@ export function CasesPage(props: CasesPageProps): ReactNode {
           onSave={(name) => props.onRename(asking.row.uuid, name)}
         />
       )}
+      {asking?.kind === "delete" && (
+        <DeleteDialog
+          row={asking.row}
+          suites={props.suites}
+          onClose={stop}
+          onDelete={() => props.onDelete(asking.row)}
+        />
+      )}
       {asking?.kind === "move" && (
         <GroupDialog
           title={`Move ${asking.row.tcid}`}
@@ -421,7 +475,8 @@ export function CasesPage(props: CasesPageProps): ReactNode {
           groups={props.groups}
           groupId={asking.row.groupId}
           onClose={stop}
-          onChoose={(groupId) => void props.onMove(asking.row.uuid, groupId)}
+          onChoose={(groupId) => props.onMove(asking.row.uuid, groupId)}
+          onCreate={(name) => props.onMoveToNewGroup(asking.row.uuid, name)}
         />
       )}
       {asking?.kind === "remove-group" && (
@@ -504,7 +559,7 @@ function NameDialog({ title, label, name, action, onClose, onSave }: {
       >
         <label>
           {label}
-          <input type="text" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} />
+          <input name="new-name" type="text" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} />
         </label>
         {error !== null && <p className="error" role="alert">{error}</p>}
         <div className="split">
@@ -516,7 +571,56 @@ function NameDialog({ title, label, name, action, onClose, onSave }: {
   );
 }
 
-function GroupDialog({ title, note, label, action, groups, groupId, onClose, onChoose }: {
+function DeleteDialog({ row, suites, onClose, onDelete }: {
+  row: LibraryCaseRow;
+  suites: CollectionsEvent["suites"];
+  onClose(): void;
+  onDelete(): Promise<Refusal>;
+}): ReactNode {
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<Refusal>(null);
+  const holding = suites.filter((suite) => suite.entries.some((entry) => entry.caseUuid === row.uuid));
+  const emptied = holding.filter((suite) => suite.entries.every((entry) => entry.caseUuid === row.uuid));
+  const kept = holding.filter((suite) => !emptied.includes(suite));
+  const names = (listed: CollectionsEvent["suites"]): string => listed.map((suite) => `“${suite.name}”`).join(", ");
+  return (
+    <Dialog title={`Delete ${row.tcid}?`} onClose={onClose}>
+      <div className="stack">
+        <p>
+          “{row.name}”, its revisions, run history and run screenshots will be deleted. This can’t be undone.
+        </p>
+        {kept.length > 0 && <p>It will be removed from {names(kept)}.</p>}
+        {emptied.length > 0 && (
+          <p>
+            {names(emptied)} {emptied.length === 1 ? "has" : "have"} no other cases, so{" "}
+            {emptied.length === 1 ? "that suite" : "those suites"} will be deleted too.
+          </p>
+        )}
+        {error !== null && <p className="error" role="alert">{error}</p>}
+        <div className="split">
+          <button type="button" className="ghost" data-autofocus onClick={onClose}>Cancel</button>
+          <button
+            type="button"
+            className="destructive"
+            disabled={deleting}
+            onClick={() => {
+              setDeleting(true);
+              void onDelete().then((refusal) => {
+                setDeleting(false);
+                if (refusal === null) onClose();
+                else setError(refusal);
+              });
+            }}
+          >
+            Delete case
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+function GroupDialog({ title, note, label, action, groups, groupId, onClose, onChoose, onCreate }: {
   title: string;
   note?: string;
   label: string;
@@ -524,30 +628,50 @@ function GroupDialog({ title, note, label, action, groups, groupId, onClose, onC
   groups: readonly LibraryGroupRow[];
   groupId: string | null;
   onClose(): void;
-  onChoose(groupId: string | null): void;
+  onChoose(groupId: string | null): Promise<Refusal>;
+  onCreate?(name: string): Promise<Refusal>;
 }): ReactNode {
   const [value, setValue] = useState(groupId ?? "");
+  const [newName, setNewName] = useState("");
+  const [error, setError] = useState<Refusal>(null);
+  const creating = onCreate !== undefined && value === NEW_GROUP;
+  const submit = (): Promise<Refusal> =>
+    creating ? onCreate(newName.trim()) : onChoose(value === "" ? null : value);
   return (
     <Dialog title={title} onClose={onClose}>
       <form
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
-          onChoose(value === "" ? null : value);
-          onClose();
+          void submit().then((refusal) => (refusal === null ? onClose() : setError(refusal)));
         }}
       >
         {note !== undefined && <p>{note}</p>}
         <label>
           {label}
-          <select value={value} onChange={(event) => setValue(event.target.value)}>
+          <select name="group" value={value} onChange={(event) => setValue(event.target.value)}>
             {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             <option value="">Ungrouped</option>
+            {onCreate !== undefined && <option value={NEW_GROUP}>New group</option>}
           </select>
         </label>
+        {creating && (
+          <label>
+            New group
+            <input
+              name="new-group"
+              type="text"
+              autoComplete="off"
+              autoFocus
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+            />
+          </label>
+        )}
+        {error !== null && <p className="error" role="alert">{error}</p>}
         <div className="split">
           <button type="button" className="ghost" onClick={onClose}>Cancel</button>
-          <button type="submit">{action}</button>
+          <button type="submit" disabled={creating && newName.trim() === ""}>{action}</button>
         </div>
       </form>
     </Dialog>

@@ -3,9 +3,9 @@ import { lastFocused } from "./focus.js";
 
 const FOCUSABLE = "a[href], button:enabled, input:enabled, select:enabled, textarea:enabled, summary";
 
-export function Dialog({ title, wide = false, onClose, children }: {
+export function Dialog({ title, size = "normal", onClose, children }: {
   title: string;
-  wide?: boolean;
+  size?: "normal" | "wide" | "picture";
   onClose(): void;
   children: ReactNode;
 }): ReactNode {
@@ -28,7 +28,7 @@ export function Dialog({ title, wide = false, onClose, children }: {
     <div className="shade">
       <section
         ref={box}
-        className={`sheet dialog${wide ? " wide" : ""}`}
+        className={`sheet dialog ${size}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={heading}

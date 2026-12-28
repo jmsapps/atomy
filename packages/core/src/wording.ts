@@ -121,7 +121,6 @@ export function suggestedInstruction(step: NewStep): string {
       ? `Check the available options in ${namedTarget(step.target)}.`
       : `Check that ${assertionClause(step)}.`;
   }
-  if (step.kind === "screenshot") return "Take a screenshot.";
   if (step.kind === "block") return `Run ${step.blockRef?.name ?? step.blockRef?.id ?? "the block"}.`;
   if (step.kind === "manual") return step.description ?? "Perform this step by hand.";
   const name = targetName(step.target) || `the ${roleNoun(step.target)}`;
@@ -175,7 +174,7 @@ export function operationCounts(steps: readonly NewStep[]): string {
     ...counted(of("block"), "block"),
     ...counted(of("manual"), "manual step"),
     ...counted(of("assert"), "check"),
-    ...counted(of("screenshot"), "screenshot"),
+    ...counted(steps.filter((step) => step.screenshot !== undefined).length, "screenshot"),
   ].join(" · ");
 }
 

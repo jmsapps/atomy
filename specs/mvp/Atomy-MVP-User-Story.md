@@ -24,7 +24,7 @@ I choose **Case** and click **Record**. The selector stays visible but is disabl
 [Case]   [Stop]   [Take Screenshot]   [Save Step]
 ```
 
-Atomy captures actions, checks and screenshots in order. I decide which ones belong together as a numbered test step. **Save Step** becomes available once I have something to include.
+Atomy captures actions and checks in order. A check can take a screenshot. I decide which ones belong together as a numbered test step. **Save Step** becomes available once I have something to include.
 
 I use the separate chevron at the edge of the strip or the keyboard to open one Atomy side panel to see the timeline, **Insert**, **Pause** and **Cancel recording**. I can collapse the panel without losing my place. After a successful action it gets out of my way. While paused, **Take Screenshot** and **Save Step** disappear and I can resume or stop.
 
@@ -56,7 +56,9 @@ When I run the test tomorrow, Atomy uses my saved values for the approved site w
 
 I hold Ctrl and move the pointer over **Dashboard**. Atomy outlines the element under the pointer and shows its type and name. I can tell when I've reached the heading instead of the surrounding panel.
 
-I Ctrl+click the heading. I choose **Text → Equals**, review the suggested text *Dashboard* and click **Add check**. I click **Take Screenshot** on the strip. The thumbnail shows the dashboard with Atomy's controls and highlight hidden.
+I Ctrl+click the heading. I choose **Text → Equals**, review the suggested text *Dashboard*, tick **Take a screenshot** and click **Add check**. The thumbnail shows the dashboard with Atomy's controls and highlight hidden. Every run will do this check, scroll the heading into view and take its own picture.
+
+If I only want a picture, I click **Take Screenshot** on the strip and click what the picture must show. Atomy adds a check that it is visible, with the box already ticked.
 
 I click **Save Step**. Capture pauses while I review this step in the browser panel. I see suggested instructions for each action and for the step as a whole. I can accept them together or change any line here. I change “Select Sign in” to “Sign in to the portal”. I can inspect the check and screenshot without switching windows.
 
@@ -71,7 +73,7 @@ Action instructions
 
 Instruction       [Sign in with an administrator account.  ]
 Expected result   [The heading reads “Dashboard”.          ]
-Evidence caption  [Dashboard after sign-in                 ]
+Screenshot caption [Dashboard after sign-in                ]
 
 ☑ Save as Block
 Block name        [Login                                   ]
@@ -82,7 +84,7 @@ Start             [Open the recorded login page ▾          ]
 
 Atomy suggests wording I can edit for the person who will read the test. The executable check still compares the heading text with *Dashboard*. If I want to change what Atomy tests, I edit the check itself.
 
-I check **Save as Block** because I'll reuse this step. That reveals the block name. I enter *Login* and click **Save Step**. The block holds only what I did, and my case keeps the page it opens first. If the name is taken, I can fix it here. If I cancel the dialog, all six operations stay in the current step and I can keep recording.
+I check **Save as Block** because I'll reuse this step. That reveals the block name. I enter *Login* and click **Save Step**. The block holds only what I did, and my case keeps the page it opens first. If the name is taken, I can fix it here. If I cancel the dialog, all five operations stay in the current step and I can keep recording.
 
 The dialog closes and I'm still signed in on the dashboard. The minimal strip returns. I can click Account settings immediately without pressing Resume. The timeline shows **Step 1 · Sign in with an administrator account · Pending**, linked to the pending *Login* block. Saving the step never runs the login again.
 
@@ -97,13 +99,14 @@ Comparison    [Contains exactly ▾]
               ☑ Administrator
               ☑ Standard user
               ☐ Require matching order
+              ☑ Take a screenshot
 
 [Cancel]                    [Add check]
 ```
 
 I want exactly those two labels, in either order. If a third option appears or one goes missing, I want the result to tell me which label changed. Checking the options leaves the current selection alone.
 
-I take a screenshot and click **Save Step**. This time the dialog contains only what I recorded since Step 1. I enter *Open account settings and check the available account types*. I leave **Save as Block** unchecked and save the step.
+I tick **Take a screenshot**, click **Add check** and then **Save Step**. This time the dialog contains only what I recorded since Step 1. I enter *Open account settings and check the available account types*. I leave **Save as Block** unchecked and save the step.
 
 I click **Stop**. Still in the browser, the panel asks for the case details before anything is published. The review shows how the steps will read in the workbook.
 
@@ -112,7 +115,7 @@ I click **Stop**. Still in the browser, the panel asks for the case details befo
 | 1 | Sign in with an administrator account. | The heading reads “Dashboard”. | Dashboard after sign-in |
 | 2 | Open account settings and check the available account types. | The only options are Administrator and Standard user. | Account type options |
 
-I can expand either step to inspect its actions, checks and screenshots. If the login check fails later, Atomy can show me the exact failed check within Step 1.
+I can expand either step to inspect its actions and checks. If the login check fails later, Atomy can show me the exact failed check within Step 1.
 
 I name the case *Check account types*. Atomy suggests a case ID I can edit. In **Group**, I choose **New group** and type *Accounts*. I can also leave it in *Ungrouped*.
 
@@ -176,13 +179,13 @@ Steps                                      Properties
 ▾ 2  Check account types                   [Open account settings and…]
      Click Account settings                Expected result
      Check available options               [The only options are…     ]
-     Screenshot                            Evidence caption
+                                           Screenshot caption
                                            [Account type options      ]
 
-[Insert step ▾] [Move up] [Move down] [Step actions ▾]
+[Insert ▾] [Move up] [Move down] [Step actions ▾]
 ```
 
-I can tell at a glance that Step 1 uses the shared *Login* block. I expand it to read *Sign in with an administrator account* and inspect the actions, check and screenshot. I can collapse it again to see the rest of the case.
+I can tell at a glance that Step 1 uses the shared *Login* block. I expand it to read *Sign in with an administrator account* and inspect the actions and the check. I can collapse it again to see the rest of the case.
 
 Step 2 belongs to this case. I select it and clarify the instruction. I select **Check available options** inside the step to inspect the dropdown and the two labels Atomy actually checks. I can change either the wording or the check here and save without opening the test site. If changing a check makes my custom instruction stale, I see the new suggestion beside it. I can keep mine, edit and confirm it or reset to the suggestion. The warning clears immediately and stays cleared when I reopen the case.
 
@@ -190,10 +193,10 @@ I decide whether to reuse anything. Selecting a step opens its properties. I onl
 
 ## 8. I insert a step by recording in the browser
 
-I want to verify the administrator badge on the dashboard before opening account settings. I select Step 2 and open **Insert step**.
+I want to verify the administrator badge on the dashboard before opening account settings. I select Step 2 and open **Insert**.
 
 ```text
-Insert step           Before Step 2      After Step 2
+Insert                Before Step 2      After Step 2
 In browser            [Record before]    [Record after]
 In editor             [Add before]       [Add after]
 ```
@@ -202,26 +205,26 @@ I choose **Record before**. I could reach the same spot by selecting Step 1 and 
 
 Atomy shows me the preceding steps and asks me to confirm any submissions I would repeat. It opens the browser and replays those steps in order with capture off. Here, only Step 1 runs. Once *Login* succeeds, recording starts on the dashboard, right before the click that opens account settings.
 
-I Ctrl+click the badge, check that its text equals *Administrator* and take a screenshot. I click **Save Step**, enter *Verify the administrator badge* and leave **Save as Block** unchecked. If I check it, I can name a reusable block here just as I did for *Login*.
+I Ctrl+click the badge, check that its text equals *Administrator* and tick **Take a screenshot**. I click **Save Step**, enter *Verify the administrator badge* and leave **Save as Block** unchecked. If I check it, I can name a reusable block here just as I did for *Login*.
 
-I click **Stop** and return to the editor. Atomy selects one new, standalone step containing the badge check and its screenshot. *Login* still appears once and the original settings step is now Step 3. The insertion stays pending until I click **Save**. If I chose to create a block, that same save publishes it and links the new step to it.
+I click **Stop** and return to the editor. Atomy selects one new, standalone step containing the badge check with its screenshot. *Login* still appears once and the original settings step is now Step 3. The insertion stays pending until I click **Save**. If I chose to create a block, that same save publishes it and links the new step to it.
 
-If setup fails, Atomy shows the error and leaves my draft intact. I can correct the page myself with capture paused and resume when ready. If I cancel the insertion, I return to my draft without adding a step or block.
+The replay does each check but saves no pictures. If setup fails, Atomy names the step that stopped and what went wrong and leaves my draft intact. I can correct the page myself with capture paused and resume when ready. If I cancel the insertion, I return to my draft without adding a step or block.
 
 ## 9. I insert and reorder steps entirely in the editor
 
-I also want to check that the *Account settings* link is visible on the dashboard. I select Step 3, open **Insert step** and choose **Add before** in the editor.
+I also want to check that the *Account settings* link is visible on the dashboard. I select Step 3, open **Insert** and choose **Add before** in the editor.
 
-I choose **Add check**, set the target role to *Link*, the name to *Account settings* and the check to *Visible*. I can also use **Add action**, **Add screenshot** or **Insert block** to build a step here. I enter the instruction and expected result, then click **Save Step**. The same **Save as Block** option is available. Nothing runs while I edit.
+I choose **Add check**, set the target role to *Link*, the name to *Account settings* and the check to *Visible*. I can also use **Add action** or **Insert block**, and any check can take a screenshot, to build a step here. I enter the instruction and expected result, then click **Save Step**. The same **Save as Block** option is available. Nothing runs while I edit.
 
-I want to check the link before the badge, so I select the new step and click **Move up** once. I can also use **Move down** or Alt+↑ and Alt+↓. Each move carries the whole step, including its checks, screenshots and any block reference. Atomy renumbers the list immediately.
+I want to check the link before the badge, so I select the new step and click **Move up** once. I can also use **Move down** or Alt+↑ and Alt+↓. Each move carries the whole step, including its checks and any block reference. Atomy renumbers the list immediately.
 
 | Step | What will run |
 |---|---|
 | 1 | Sign in using *Login*. |
 | 2 | Check that the Account settings link is visible. |
-| 3 | Verify the administrator badge and take a screenshot. |
-| 4 | Open account settings, check the available account types and take a screenshot. |
+| 3 | Verify the administrator badge, with a screenshot. |
+| 4 | Open account settings, check the available account types, with a screenshot. |
 
 If I move a step too far, I can **Undo** or **Redo** the change. I click **Save**, then **Run** beside the case to check the new order.
 
@@ -304,7 +307,7 @@ My teammate imports the workbook into their project. The references for Email an
 
 The first time my teammate clicks **Run**, Atomy lists the missing values together, with the site, field labels and where they're used. My teammate can pick existing local values or create their own, confirm the destination and continue the run. A shared Login block used by ten cases needs only one set of bindings. Two values with the same display name never get linked by name alone.
 
-While my teammate adds a check to *Check account types*, I add a screenshot to the same case. When their workbook comes back, Atomy flags **Both edited**. I compare our changes, keep both, choose their order and save. We can each trace the combined case back to the version we worked on.
+While my teammate adds a check to *Check account types*, I add a check with a screenshot to the same case. When their workbook comes back, Atomy flags **Both edited**. I compare our changes, keep both, choose their order and save. We can each trace the combined case back to the version we worked on.
 
 ## Decisions to review before updating the MVP spec
 

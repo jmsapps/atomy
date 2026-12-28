@@ -108,7 +108,7 @@ export async function insertStep(
   page: Page,
   item: "Add step at the end" | "Add before" | "Add after" | "Record before" | "Record after" | "Add step",
 ): Promise<void> {
-  await chooseFromMenu(page, "Insert step", item);
+  await chooseFromMenu(page, "Insert", item);
 }
 
 export async function stepAction(page: Page, item: string): Promise<void> {

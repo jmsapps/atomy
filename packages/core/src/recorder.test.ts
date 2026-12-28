@@ -203,12 +203,12 @@ describe("admitting only what the controller saw (ST-2.1)", () => {
     });
   });
 
-  it("refuses a page proposal carrying a screenshot checkpoint", () => {
+  it("refuses a page proposal that ticks a screenshot", () => {
     const state = createAdmissionState("s1", [APPROVED]);
     const proposal = {
       ...BASE,
-      type: "screenshot" as const,
-      checkpoint: { id: "shot-1", caption: "planted", masks: [] },
+      type: "check" as const,
+      screenshot: { area: "viewport", caption: "planted" },
     };
 
     expect(admit(state, proposal, inTheMainFrame)).toEqual({

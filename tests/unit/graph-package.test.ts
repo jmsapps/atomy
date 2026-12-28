@@ -138,24 +138,13 @@ function caseUsing(
           },
           {
             id: "evidence",
-            kind: "screenshot",
+            kind: "assert",
             enabled: true,
-            caption: "the filtered list",
-            checkpoint: {
-              id: "shot-1",
+            target: { role: "table", name: "Customers" },
+            operator: "visible",
+            screenshot: {
+              area: "viewport",
               caption: "the filtered list",
-              purpose: "visual",
-              framing: "automatic",
-              scope: "viewport",
-              profile: "desktop",
-              viewport: { width: 1280, height: 720 },
-              landmarks: [],
-              required: [],
-              masks: [],
-              onFailure: "warn",
-              mustAlreadyBeInFrame: false,
-              timeoutMs: 5000,
-              recordedScroll: { x: 0, y: 0 },
               ...(withBaseline
                 ? { baseline: { assetId: "shot-1", sha256: IMAGE_SHA, approved: true } }
                 : {}),
@@ -250,7 +239,7 @@ describe("walking a dependency graph (PKG-02, ST-15.1)", () => {
     ]);
     // Dependencies come before the things that need them.
     expect(graph.entities.at(-1)?.kind).toBe("case");
-    expect(graph.assets).toEqual([{ assetId: "shot-1", sha256: IMAGE_SHA, checkpointId: "shot-1" }]);
+    expect(graph.assets).toEqual([{ assetId: "shot-1", sha256: IMAGE_SHA, stepId: "evidence" }]);
     expect(graph.credentials).toEqual(["qa.username"]);
   });
 
@@ -318,11 +307,11 @@ describe("walking a dependency graph (PKG-02, ST-15.1)", () => {
       sections: current.sections.map((section) => ({
         ...section,
         steps: section.steps.map((step) =>
-          step.kind === "screenshot"
+          step.screenshot !== undefined
             ? {
                 ...step,
-                checkpoint: {
-                  ...step.checkpoint!,
+                screenshot: {
+                  ...step.screenshot,
                   baseline: { assetId: "shot-1", sha256: IMAGE_SHA, approved: false },
                 },
               }
@@ -804,7 +793,7 @@ describe("recovering an interrupted import (STORE-03, AT-14)", () => {
       ...current,
       sections: current.sections.map((section) => ({
         ...section,
-        steps: section.steps.filter((step) => step.kind !== "screenshot"),
+        steps: section.steps.filter((step) => step.screenshot === undefined),
       })),
     });
 

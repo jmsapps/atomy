@@ -1,6 +1,8 @@
 import type { CommandBody, LibraryCaseRow, MissingBinding } from "@atomy/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CaseEditor, type EditorFocus } from "./editor/CaseEditor.js";
+import type { Address } from "./manager/addresses.js";
+import { useAddress } from "./manager/useAddress.js";
 import { useCaseEditing } from "./manager/useCaseEditing.js";
 import { useCaseReveal } from "./manager/useCaseReveal.js";
 import { useNavigation, type Place } from "./manager/useNavigation.js";
@@ -12,6 +14,7 @@ import { BrowserSettings } from "./project/BrowserSettings.js";
 import { CasesPage, type Refusal } from "./project/CasesPage.js";
 import { ProjectDetails } from "./project/ProjectDetails.js";
 import { ProjectShell, type Collection } from "./project/ProjectShell.js";
+import { ReportFolder } from "./project/ReportFolder.js";
 import { ProjectsPage } from "./project/ProjectsPage.js";
 import { RevisionsPage } from "./project/RevisionsPage.js";
 import { RunPage } from "./project/RunPage.js";
@@ -53,8 +56,8 @@ function isCollection(place: Place): place is Collection {
   return COLLECTIONS.has(place);
 }
 
-async function downloadInstructions(token: string, caseUuids: readonly string[]): Promise<Refusal> {
-  const query = new URLSearchParams([["token", token], ...caseUuids.map((id) => ["case", id])]);
+async function downloadInstructions(caseUuids: readonly string[]): Promise<Refusal> {
+  const query = new URLSearchParams(caseUuids.map((id) => ["case", id]));
   const response = await fetch(`/case-package/instructions?${query}`);
   if (!response.ok) {
     return ((await response.json()) as { error?: string }).error ?? "The instructions could not be written.";
@@ -68,11 +71,11 @@ async function downloadInstructions(token: string, caseUuids: readonly string[])
   return null;
 }
 
-export function EditorApp({ token }: { token: string }): ReactNode {
-  const server = useServer(token);
+export function EditorApp(): ReactNode {
+  const server = useServer();
   const project = useProject(server);
   const workspace = useWorkspace();
-  const { place, previous, main, go, back } = useNavigation();
+  const { place, previous, main, wanted, seek, go, back } = useNavigation();
   const projectId = project.current?.id ?? null;
   const editing = useCaseEditing(server, workspace, projectId, back);
   const cases = useCaseReveal(projectId, project.cases, project.loaded);
@@ -94,6 +97,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     go(next, options);
   };
 
+  const openFolder = (folder: string): void => void send({ type: "open-report-folder", folder });
+
   const goBack = async (): Promise<void> => {
     if (place === "editor" && !(await editing.keepDraft())) return;
     setError("");
@@ -103,7 +108,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   };
 
   const runs = useRuns(server, {
-    token,
     projectId,
     showing: place,
     cases: project.cases,
@@ -188,6 +192,109 @@ export function EditorApp({ token }: { token: string }): ReactNode {
     />
   );
 
+  const showing = (): Address => {
+    if (place === "settings") return { page: "settings", projectId: previous === "projects" ? null : projectId, id: null };
+    if (place === "projects") return { page: "projects", projectId: null, id: null };
+    if (place === "editor" && editing.openCase === null) {
+      return { page: "block", projectId, id: editing.shared?.block.uuid ?? null };
+    }
+    const ids: Partial<Record<Place, string | null>> = {
+      editor: editing.openCase?.uuid ?? null,
+      history: subject,
+      revisions: subject,
+      run: run?.kind === "case" ? (run.summary?.runId ?? null) : null,
+      batch: batchId,
+    };
+    return { page: place, projectId, id: ids[place] ?? null };
+  };
+
+  useAddress(showing(), wanted, seek, async () => {
+    if (place === "editor") {
+      if (editing.shared !== null && workspace.draft.dirty) {
+        setError("Save or discard your changes to this block before leaving it.");
+        return false;
+      }
+      if (!(await editing.keepDraft())) return false;
+      if (editing.shared !== null) editing.closeBlock();
+    }
+    setError("");
+    project.clearExport();
+    return true;
+  });
+
+  const showItem = async (page: Address["page"], id: string): Promise<boolean> => {
+    const underCases = { from: ["projects", "cases"] } as const;
+    const listed = project.cases.some((row) => row.uuid === id);
+    switch (page) {
+      case "editor":
+        if (!listed || !(await editing.open(id))) return false;
+        setFocus(null);
+        go("editor", underCases);
+        return true;
+      case "block": {
+        const summary = project.blocks.find((entry) => entry.uuid === id);
+        if (summary === undefined) return false;
+        editing.editBlock(summary, null);
+        go("editor", { from: ["projects", "blocks"] });
+        return true;
+      }
+      case "history":
+      case "revisions":
+        if (!listed) return false;
+        setSubject(id);
+        if (page === "revisions") void send({ type: "list-history", caseUuid: id });
+        go(page, underCases);
+        return true;
+      case "run":
+        if ((run?.kind !== "case" || run.summary?.runId !== id) && !(await sendQuietly({ type: "open-run", runId: id })).ok) {
+          return false;
+        }
+        go("run", underCases);
+        return true;
+      case "batch":
+        if (!project.batches.some((batch) => batch.batchId === id)) return false;
+        runs.returnToBatch(id);
+        go("batch", underCases);
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const showAddress = async ({ page, id }: Address): Promise<void> => {
+    if (id !== null) {
+      if (await showItem(page, id)) return;
+      setError("That page is no longer in this project.");
+      go("cases", { from: ["projects"] });
+    } else if (page !== "block") {
+      go(page, { from: isCollection(page) ? ["projects"] : ["projects", "cases"] });
+    }
+  };
+
+  const switchingFor = useRef<Address | null>(null);
+  const showingFor = useRef<Address | null>(null);
+
+  useEffect(() => {
+    if (wanted === null || !connected || project.projects === null) return;
+    if (wanted.projectId === null) {
+      go(wanted.page === "settings" ? "settings" : "projects", { from: wanted.page === "settings" ? ["projects"] : [] });
+      return;
+    }
+    if (wanted.projectId !== projectId) {
+      if (switchingFor.current === wanted) return;
+      switchingFor.current = wanted;
+      void attempt({ type: "switch-project", projectId: wanted.projectId }).then((refusal) => {
+        if (refusal === null) return;
+        setError(refusal);
+        go("projects", { from: [] });
+      });
+      return;
+    }
+    if (!project.complete || showingFor.current === wanted) return;
+    showingFor.current = wanted;
+    void showAddress(wanted);
+  }, [wanted, connected, project.projects, projectId, project.complete]);
+
   const { current } = project;
   const subjectRow = project.cases.find((row) => row.uuid === subject);
   const about = (row: LibraryCaseRow, next: "history" | "revisions"): void => {
@@ -229,6 +336,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
       <CasesPage
         cases={project.cases}
         groups={project.groups}
+        suites={project.suites}
         loaded={project.loaded}
         view={cases.view}
         selected={selected}
@@ -243,6 +351,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         onEdit={(caseUuid, stepId) => void openEditor(caseUuid, stepId === undefined ? undefined : { stepId })}
         onRename={(caseUuid, name) => attempt({ type: "rename-case", caseUuid, name })}
         onMove={(caseUuid, groupId) => attempt({ type: "move-case", caseUuid, groupId })}
+        onMoveToNewGroup={(caseUuid, name) => attempt({ type: "move-case-to-new-group", caseUuid, name })}
         onDuplicate={(row, tcid) =>
           void send({ type: "duplicate-case", caseUuid: row.uuid, tcid, name: `${row.name} (copy)` })
         }
@@ -250,13 +359,22 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           setSelected((held) => held.filter((uuid) => uuid !== row.uuid));
           void send({ type: "archive-case", caseUuid: row.uuid, archived: !row.archived });
         }}
+        onDelete={async (row) => {
+          const refusal = await attempt({ type: "delete-case", caseUuid: row.uuid });
+          if (refusal === null) {
+            setSelected((held) => held.filter((uuid) => uuid !== row.uuid));
+            editing.forget(row.uuid);
+          }
+          return refusal;
+        }}
         onRevisions={(row) => about(row, "revisions")}
         onHistory={(row) => about(row, "history")}
         onCreateGroup={(name) => attempt({ type: "create-group", name })}
         onRenameGroup={(groupId, name) => attempt({ type: "rename-group", groupId, name })}
         onReorderGroups={(groupIds) => void send({ type: "reorder-groups", groupIds })}
+        onReorderCases={(caseUuids) => void send({ type: "reorder-cases", caseUuids })}
         onRemoveGroup={(groupId, destinationGroupId) =>
-          void send({ type: "remove-group", groupId, destinationGroupId })
+          attempt({ type: "remove-group", groupId, destinationGroupId })
         }
       />
     </>
@@ -340,6 +458,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         ),
       });
     }
+    if (place === "projects" && wanted !== null) return <p className="container" role="status">Opening…</p>;
     if (place === "projects" || current === null) {
       return (
         <ProjectsPage
@@ -454,7 +573,6 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           children: (
             <>
               <CasePackagePanel
-                token={token}
                 cases={project.cases}
                 onImported={() => void sendQuietly({ type: "list-cases" })}
               />
@@ -463,12 +581,13 @@ export function EditorApp({ token }: { token: string }): ReactNode {
                 busy={busy}
                 progress={project.exporting}
                 result={project.exported}
+                onOpenFolder={openFolder}
                 onExport={(caseUuids) => {
                   project.clearExport();
                   void send({ type: "export-report", caseUuids });
                 }}
                 onInstructions={(caseUuids) =>
-                  void downloadInstructions(token, caseUuids).then((refusal) => setError(refusal ?? ""))
+                  void downloadInstructions(caseUuids).then((refusal) => setError(refusal ?? ""))
                 }
               />
             </>
@@ -541,7 +660,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
           ),
           children: (
             <div className="stack">
-              {project.exported !== null && <p role="status">Report folder: <code>{project.exported.folder}</code></p>}
+              {project.exported !== null && <ReportFolder folder={project.exported.folder} busy={busy} onOpen={openFolder} />}
               <BatchPanel
                 batch={batch}
                 progress={live ? project.progress : null}
@@ -573,6 +692,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             onExport={(runId) =>
               void send({ type: "export-report", runId, caseUuids: [run.target.caseUuid] })
             }
+            onOpenFolder={openFolder}
           />
         );
       case "editor": {
@@ -584,10 +704,8 @@ export function EditorApp({ token }: { token: string }): ReactNode {
             editing={editing}
             blocks={project.blocks}
             values={project.values}
-            token={token}
             groupName={project.groups.find((group) => group.id === row?.groupId)?.name ?? "Ungrouped"}
             back={BACK_TO[previous]}
-            windowOpen={project.windowOpen}
             running={runs.running}
             focus={focus}
             onFocused={() => setFocus(null)}
@@ -607,10 +725,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
   return (
     <>
       <header className="app-header">
-        <span className="brand">
-          <Icon name="logo" />
-          Atomy
-        </span>
+        <img className="brand" src="/atomy-logo.svg" alt="Atomy" />
         <span className="grow" />
         {server.state !== "open" && (
           <span className="badge warn" role="status" id="connection-state">
@@ -619,7 +734,7 @@ export function EditorApp({ token }: { token: string }): ReactNode {
         )}
         {place !== "settings" && (
           <button type="button" className="ghost" onClick={() => void navigate("settings")}>
-            <Icon name="gear" />
+            <img src="/settings.svg" alt="" width="19" height="19" />
             Settings
           </button>
         )}

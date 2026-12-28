@@ -336,7 +336,7 @@ function declaredDigest(graph: GraphPackage, assetId: string): string | null {
           ? entity.definition.steps
           : [];
     for (const step of steps) {
-      const baseline = step.checkpoint?.baseline;
+      const baseline = step.screenshot?.baseline;
       if (baseline?.assetId === assetId) return baseline.sha256;
     }
   }
@@ -358,7 +358,7 @@ export function referencedAssets(store: WorkspaceStore, workspaceId: string): Re
               ? definition.steps
               : [];
         for (const step of steps) {
-          const baseline = step.checkpoint?.baseline;
+          const baseline = step.screenshot?.baseline;
           if (baseline !== undefined) referenced.add(baseline.assetId);
         }
       }

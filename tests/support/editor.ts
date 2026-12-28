@@ -16,6 +16,7 @@ export interface RunningEditor {
   readonly url: string;
   readonly port: number;
   readonly token: string;
+  readonly cookie: string;
   readonly controller: TargetController;
   readonly recorder: RecorderSession;
   readonly panel: RecorderPanel;
@@ -30,6 +31,7 @@ export interface RunningEditor {
 export interface StartEditorOptions {
   readonly prefillUrl?: string;
   readonly openManager?: (url: string) => void;
+  readonly openFolder?: (folder: string) => Promise<void>;
   readonly port?: number;
   /** Supply a persistent store to survive an editor restart in a test. */
   readonly store?: WorkspaceStore;
@@ -72,6 +74,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     ...(workspace === undefined ? {} : { workspaceId: workspace.id }),
     runHeadless: true,
     ...(options.openManager === undefined ? {} : { openManager: options.openManager }),
+    ...(options.openFolder === undefined ? {} : { openFolder: options.openFolder }),
     ...(options.assets === undefined ? {} : { assets: options.assets }),
     ...(options.reportsRoot === undefined ? {} : { reportsRoot: options.reportsRoot }),
     ...(options.port === undefined ? {} : { port: options.port }),
@@ -82,6 +85,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     url: address.url,
     port: address.port,
     token: address.token,
+    cookie: sessionCookie(address.port, address.token),
     controller,
     recorder,
     panel: new RecorderPanel(controller),
@@ -94,6 +98,10 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
       await server.stop();
     },
   };
+}
+
+export function sessionCookie(port: number, token: string): string {
+  return `atomy_session_${port}=${token}`;
 }
 
 export function editorOrigin(editor: RunningEditor): string {

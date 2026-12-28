@@ -36,11 +36,11 @@ export function ProjectDetails({ project, onSave }: {
     >
       <label>
         Project name
-        <input type="text" autoComplete="off" value={name} onChange={(event) => edited(() => setName(event.target.value))} />
+        <input name="project-name" type="text" autoComplete="off" value={name} onChange={(event) => edited(() => setName(event.target.value))} />
       </label>
       <label>
         Description
-        <textarea rows={2} value={description} onChange={(event) => edited(() => setDescription(event.target.value))} />
+        <textarea name="project-description" rows={2} value={description} onChange={(event) => edited(() => setDescription(event.target.value))} />
       </label>
       <label>
         Project URL

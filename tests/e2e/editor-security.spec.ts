@@ -1,7 +1,7 @@
 import { bridgeFor } from "@atomy/backend";
 import { expect, test, type Page } from "@playwright/test";
 import WebSocket from "ws";
-import { editorOrigin, startEditor, type RunningEditor } from "../support/editor.js";
+import { editorOrigin, sessionCookie, startEditor, type RunningEditor } from "../support/editor.js";
 import { openBrowserAt, openProject } from "../support/manager.js";
 import { occupyPort } from "../support/ports.js";
 import { VITE_URL } from "../support/practice.js";
@@ -21,6 +21,8 @@ function upgradeStatus(url: string, headers: Record<string, string> = {}): Promi
 test.describe("editor service security", () => {
   let editor: RunningEditor;
 
+  const channel = (): string => `ws://127.0.0.1:${editor.port}/ws`;
+
   test.beforeEach(async () => {
     editor = await startEditor();
   });
@@ -33,7 +35,7 @@ test.describe("editor service security", () => {
     expect(editor.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]{43}$/);
 
     await page.goto(editor.url);
-    await expect(page).toHaveURL(editor.url);
+    await expect(page).toHaveURL(`${editorOrigin(editor)}/`);
     await expect(page.getByRole("button", { name: "Open Practice", exact: true })).toBeEnabled();
     await expect(page.locator("#connection-state")).toHaveCount(0);
   });
@@ -42,38 +44,72 @@ test.describe("editor service security", () => {
     const origin = editorOrigin(editor);
 
     expect((await fetch(`${origin}/session`)).status).toBe(401);
-    expect((await fetch(`${origin}/session?token=`)).status).toBe(401);
-    expect((await fetch(`${origin}/session?token=not-the-token`)).status).toBe(401);
-    expect((await fetch(`${origin}/session?token=${editor.token}x`)).status).toBe(401);
-    expect((await fetch(`${origin}/session?token=${editor.token}`)).status).toBe(200);
+    for (const refused of ["", "not-the-token", `${editor.token}x`]) {
+      const cookie = sessionCookie(editor.port, refused);
+      expect((await fetch(`${origin}/session`, { headers: { cookie } })).status).toBe(401);
+      expect(await upgradeStatus(channel(), { cookie })).toBe(401);
+    }
+    expect((await fetch(`${origin}/session?token=${editor.token}`)).status).toBe(401);
+    expect(await upgradeStatus(`${channel()}?token=${editor.token}`)).toBe(401);
 
-    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/ws`)).toBe(401);
-    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/ws?token=wrong`)).toBe(401);
-    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`)).toBe("open");
+    const session = await fetch(`${origin}/session`, { headers: { cookie: editor.cookie } });
+    expect(session.status).toBe(200);
+    expect(await session.text()).not.toContain(editor.token);
+    expect(await upgradeStatus(channel(), { cookie: editor.cookie })).toBe("open");
+  });
+
+  test("trades the link's token for a cookie scripts cannot read", async ({ page, context }) => {
+    const origin = editorOrigin(editor);
+    await page.goto(`${origin}/`);
+    await expect(page.getByRole("alert")).toContainText("not signed in");
+
+    await page.goto(`${origin}/?token=wrong`);
+    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page.getByRole("alert")).toContainText("not signed in");
+    expect(await context.cookies()).toEqual([]);
+
+    await page.goto(`${origin}/${editor.workspaceId}/suites?token=${editor.token}`);
+    await expect(page).toHaveURL(`${origin}/${editor.workspaceId}/suites`);
+    await expect(page.getByRole("heading", { name: "Practice", level: 1 })).toBeVisible();
+    expect(await context.cookies()).toMatchObject([
+      { name: `atomy_session_${editor.port}`, value: editor.token, httpOnly: true, sameSite: "Strict" },
+    ]);
+    expect(await page.evaluate(() => document.cookie)).toBe("");
+
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Practice", level: 1 })).toBeVisible();
+  });
+
+  test("refuses another local site that the browser sends the cookie for", async ({ request }) => {
+    const statusFrom = async (site: string): Promise<number> => {
+      const headers = { cookie: editor.cookie, "sec-fetch-site": site };
+      return (await request.get(`${editorOrigin(editor)}/session`, { headers })).status();
+    };
+    expect(await statusFrom("same-origin")).toBe(200);
+    expect(await statusFrom("same-site")).toBe(401);
+    expect(await statusFrom("cross-site")).toBe(401);
   });
 
   test("refuses a request or upgrade from another origin", async () => {
     const origin = editorOrigin(editor);
 
-    const foreign = await fetch(`${origin}/session?token=${editor.token}`, {
-      headers: { origin: VITE_URL },
+    const foreign = await fetch(`${origin}/session`, {
+      headers: { cookie: editor.cookie, origin: VITE_URL },
     });
     expect(foreign.status).toBe(403);
 
     expect(
-      await upgradeStatus(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`, {
-        origin: VITE_URL,
-      }),
+      await upgradeStatus(channel(), { cookie: editor.cookie, origin: VITE_URL }),
     ).toBe(401);
 
     expect(
-      await upgradeStatus(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`, { origin }),
+      await upgradeStatus(channel(), { cookie: editor.cookie, origin }),
     ).toBe("open");
   });
 
   test("refuses a path other than the command channel", async () => {
-    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/?token=${editor.token}`)).toBe(401);
-    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/socket?token=${editor.token}`)).toBe(401);
+    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/`, { cookie: editor.cookie })).toBe(401);
+    expect(await upgradeStatus(`ws://127.0.0.1:${editor.port}/socket`, { cookie: editor.cookie })).toBe(401);
   });
 
   test("drops a connection that sends anything but a declared command", async () => {
@@ -81,8 +117,8 @@ test.describe("editor service security", () => {
 
     const closeCodeFor = (payload: string): Promise<number> =>
       new Promise((resolve) => {
-        const socket = new WebSocket(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`, {
-          headers: { origin },
+        const socket = new WebSocket(channel(), {
+          headers: { cookie: editor.cookie, origin },
         });
         socket.on("open", () => socket.send(payload));
         socket.on("close", (code) => resolve(code));
@@ -98,19 +134,18 @@ test.describe("editor service security", () => {
   test("a stale session cannot reach the editor after it stops", async () => {
     const origin = editorOrigin(editor);
     const port = editor.port;
-    const token = editor.token;
+    const { token, cookie } = editor;
 
-    expect((await fetch(`${origin}/session?token=${token}`)).status).toBe(200);
+    expect((await fetch(`${origin}/session`, { headers: { cookie } })).status).toBe(200);
     await editor.stop();
 
-    await expect(fetch(`${origin}/session?token=${token}`)).rejects.toThrow();
-    expect(await upgradeStatus(`ws://127.0.0.1:${port}/ws?token=${token}`)).toBe(0);
+    await expect(fetch(`${origin}/session`, { headers: { cookie } })).rejects.toThrow();
+    expect(await upgradeStatus(`ws://127.0.0.1:${port}/ws`, { cookie })).toBe(0);
 
     editor = await startEditor();
     expect(editor.token).not.toBe(token);
-    expect(
-      (await fetch(`${editorOrigin(editor)}/session?token=${token}`)).status,
-    ).toBe(401);
+    const stale = { cookie: sessionCookie(editor.port, token) };
+    expect((await fetch(`${editorOrigin(editor)}/session`, { headers: stale })).status).toBe(401);
   });
 
   test("reports an occupied port instead of binding silently elsewhere", async () => {
@@ -178,7 +213,7 @@ test.describe("editor service security", () => {
     for (const [index, forged] of [
       { type: "input-commit", target: email, credential: "qa.password" },
       { type: "input-commit", target: email, value: "planted@example.test", confirmed: true },
-      { type: "screenshot", checkpoint: { id: "planted", caption: "planted", masks: [] } },
+      { type: "click", target: email, screenshot: { area: "viewport", caption: "planted" } },
       { type: "check", target: email, property: "visibility", operator: "visible" },
       { type: "credential-request", requestMode: "create", selector: "#password" },
     ].entries()) {

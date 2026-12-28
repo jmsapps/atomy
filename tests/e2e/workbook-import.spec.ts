@@ -1,4 +1,3 @@
-import { defaultCheckpoint } from "@atomy/core";
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -86,12 +85,7 @@ test("exchanges two groups between stores, reruns and refuses a rollback (ST-17.
         sections: [{ id: "main", name: "Main", steps: [
           { id: "open", kind: "action", action: "goto", enabled: true, value: `${VITE_URL}/login` },
           { id: "heading", kind: "assert", enabled: true, property: "visibility", operator: "visible",
-            target: { role: "heading", name: "Sign in" } },
-          { id: "shot", kind: "screenshot", enabled: true, caption: "Sign-in page", after: "heading",
-            checkpoint: { ...defaultCheckpoint("shot", "Sign-in page"), viewport: { width: 1280, height: 720 },
-              recordedScroll: { x: 0, y: 0 }, landmarks: [{ target: { role: "heading", name: "Sign in" },
-                bounds: { x: 40, y: 220, width: 220, height: 40 }, visibility: "full" as const,
-                containers: [], fixed: false, required: true, removed: false }] } },
+            target: { role: "heading", name: "Sign in" }, screenshot: { area: "viewport", caption: "Sign-in page" } },
         ] }],
       });
       return uuid;

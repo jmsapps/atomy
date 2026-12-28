@@ -24,7 +24,7 @@ function RecorderOptions({ view }: { view: PanelView }) {
       <div className="cols">
         <label>
           Strip position
-          <select value={view.dock} onChange={(event) => send({ type: "dock", edge: event.target.value as DockEdge })}>
+          <select name="dock" value={view.dock} onChange={(event) => send({ type: "dock", edge: event.target.value as DockEdge })}>
             {Object.entries(EDGE_LABELS).map(([edge, label]) => (
               <option key={edge} value={edge}>
                 {label}
@@ -35,6 +35,7 @@ function RecorderOptions({ view }: { view: PanelView }) {
         <label>
           Pick an element with
           <select
+            name="pick-modifier"
             value={view.pickModifier}
             onChange={(event) => send({ type: "pick-modifier", modifier: event.target.value as PickModifier })}
           >
@@ -59,6 +60,7 @@ export function Idle({ view, recordings }: { view: PanelView; recordings: readon
       <label>
         Record as
         <select
+          name="record-as"
           value={view.kind}
           onChange={(event) => send({ type: "set-kind", kind: event.target.value === "block" ? "block" : "case" })}
         >

@@ -15,25 +15,25 @@ The [MVP user story](Atomy-MVP-User-Story.md) describes the workflow this specif
 | Controlled browser | Explore, record, save steps, capture evidence and publish new recordings. Return to a prepared page for edits launched from the manager. |
 | Offline documents | Read instructions and results, follow evidence links and transfer executable cases in a workbook or ZIP. |
 
-The MVP revises the [POC specification](../poc/Playwright-QA-Builder-Spec-v0.3.md) based on hands-on feedback. This document governs MVP behavior where the two differ. In particular, it replaces the manager-only recording UI, session-only credentials, global target profile and prose workbook intake. Referenced POC contracts still apply for validation, framing, revision integrity and reviewed exchange. §9 defines acceptance for the new build.
+The MVP revises the [POC specification](../poc/Playwright-QA-Builder-Spec-v0.3.md) based on hands-on feedback. This document governs MVP behavior where the two differ. In particular, it replaces the manager-only recording UI, session-only credentials, global target profile, prose workbook intake and separate screenshot steps with their framing (SHOT-01). Referenced POC contracts still apply for validation, revision integrity and reviewed exchange. §9 defines acceptance for the new build.
 
 Follow the [screen designs](../../designs/README.md) for the surfaces shown. Their layout hierarchy, control grouping, disclosure, state transitions and recovery paths are required. Use this specification for behavior, safety, accessibility and states beyond the examples. The illustrated data and exact pixels are examples.
 
 ### 1.2 Acceptance journey
 
-1. From **Projects**, Alice creates **Customer Portal**, clicks **Open browser** and navigates to the login page. She records a **Case**, creates and fills two saved values for Email and Password, clicks Sign in, checks that the heading equals Dashboard and takes a screenshot.
-2. She clicks **Save Step**, edits a suggested action instruction, reviews the numbered instruction and checks **Save as Block** for *Login*. Recording resumes automatically. Still on the dashboard, she opens account settings, checks the exact set of account types, takes a screenshot and saves Step 2. She stops, reviews the two instructions, names the case *Check account types*, creates *Accounts* and saves the case and block together in the browser. She returns to Cases and clicks **Run** on the saved row without opening the editor or repeating any review. Replay uses a fresh context and leaves her signed-in recording page alone.
+1. From **Projects**, Alice creates **Customer Portal**, clicks **Open browser** and navigates to the login page. She records a **Case**, creates and fills two saved values for Email and Password, clicks Sign in, checks that the heading equals Dashboard and ticks **Take a screenshot** on that check.
+2. She clicks **Save Step**, edits a suggested action instruction, reviews the numbered instruction and checks **Save as Block** for *Login*. Recording resumes automatically. Still on the dashboard, she opens account settings, checks the exact set of account types with a screenshot and saves Step 2. She stops, reviews the two instructions, names the case *Check account types*, creates *Accounts* and saves the case and block together in the browser. She returns to Cases and clicks **Run** on the saved row without opening the editor or repeating any review. Replay uses a fresh context and leaves her signed-in recording page alone.
 3. In a second recording, inserting *Login* fails because Alice is already signed in. She signs out while capture is paused, resumes, inserts the block successfully and finishes *View profile*. She also records a two-step *Fill customer details* block on an already-open form.
 4. In **Cases**, Alice records a badge check before account settings, adds a link check entirely in the editor and moves it above the badge check. In a registration case she expands *Fill customer details* and detaches it to change one address.
 5. After restarting, Alice runs one case, a group, all cases and a selection across groups. She saves the selection as *Release smoke tests*. When Sign in changes to Continue, she edits *Login* from a failure, reviews affected cases, publishes the fix and reruns the suite. A pinned case and the previous run retain the original behavior.
-6. Alice exports *Accounts*. Bob imports the workbook, binds his own saved values at first run and adds a check to *Check account types*. Alice independently adds a screenshot to the same case.
+6. Alice exports *Accounts*. Bob imports the workbook, binds his own saved values at first run and adds a check to *Check account types*. Alice independently adds a check with a screenshot to the same case.
 7. Alice reviews **Both edited**, keeps both additions, orders them and confirms the combined case. She replays it and returns it to Bob, who sees one update containing both changes. They can inspect the shared history and earlier results.
 
 ## 2. Project manager and domain model
 
 ### PROJ-01 · Startup and project lifecycle
 
-Launch the standalone manager on loopback. Start at **Projects**. With no projects, center **New project** horizontally and vertically in the available workspace. Otherwise show a compact list, one row per project with its name and an obvious open action. Keep recent projects easy to find and New project available. Do not expose service URLs, access tokens or diagnostics in the header. A project has a stable ID, name and optional description. Support rename, switch and reopen. Project management, offline definition review, history and file exchange work without a running target.
+Launch the standalone manager on loopback. Start at **Projects** unless the address names another page. With no projects, center **New project** horizontally and vertically in the available workspace. Otherwise show a compact list, one row per project with its name and an obvious open action. Keep recent projects easy to find and New project available. Do not expose service URLs, access tokens or diagnostics in the header. A project has a stable ID, name and optional description. Support rename, switch and reopen. Project management, offline definition review, history and file exchange work without a running target.
 
 Scope cases, groups, blocks, datasets, suites, drafts, credential mappings, runs and artifacts to their owning project. During authoring, finish or cancel the recording and acknowledge draft storage before switching. If storage fails, keep the draft open. A running batch stays bound to its launch project and remains visible there on return. Clear the previous selection and reject late events from a different project or recording session.
 
@@ -54,15 +54,16 @@ Open a project directly to **Cases** with **Back to projects** at top left, the 
 2 selected             [Review selection] [Run selected] [Save as suite] [Clear]
 ```
 
-- **Cases** lists case definitions by group, one compact row per case with checkbox, TCID, title, readiness, revision, last result, direct **Run** and a separate labelled disclosure. Expand in place for **Edit**, rename, move, revision and run history. Neither expanding nor running changes the selection. Past runs are immutable results, never suite members. Only checkboxes add or remove individual cases. **Clear** removes the full selection. Show the selection bar only with checked cases, retaining hidden selections across filters. Show readiness problems with links to the affected field or step. Include the hidden count when a filter hides selected cases.
+- **Cases** lists case definitions by group, one compact row per case with checkbox, TCID, title, readiness, revision, last result, direct **Run** and a separate labelled disclosure. Expand in place for **Edit**, rename, move, archive, **Delete**, revision and run history. Neither expanding nor running changes the selection. Past runs are immutable results, never suite members. Only checkboxes add or remove individual cases. **Clear** removes the full selection. Show the selection bar only with checked cases, retaining hidden selections across filters. Show readiness problems with links to the affected field or step. Include the hidden count when a filter hides selected cases.
 - Start a new recording with **Open browser**. Name, group and publish it in that browser. Remove the blank **New case** path and manager recording forms. Keep offline edits of existing cases and blocks, including manual steps, import, duplication, recovery and editor-initiated insertions and replacements. Preserve prior drafts. A recovered new recording returns to browser review.
 - **Blocks** lists reusable definitions with usage across groups. Open the same step editor, inspect affected cases, or use Open browser to record a standalone block. **Suites** lists named selections with counts, **Edit** and **Run** (PROJ-06).
+- Give every page its own address, such as `/<project>/cases/edit/<case>` or `/<project>/suites`. Reloading stays on the same page, and the browser’s Back and Forward move between pages. An address whose item is gone opens the project’s Cases and says so. The link Atomy prints at startup carries a session token. Exchange it for an HttpOnly, SameSite=Strict cookie and remove it from the address. Refuse requests that come from any other site or local port, even when the cookie is attached.
 - Keep project and selection actions reachable while scrolling. At 1280 × 720, launch the browser or run the selected case without scrolling the manager page. Preserve filters, position and focus on return from editing. Support keyboard navigation and visible focus throughout, including import and cancellation.
 - Open a batch in its results view with progress and **Cancel run** pinned. Show instruction, expected and observed values, evidence and **Edit failing step** together. Restore the selected historical run and row on return from editing.
 
 #### Case and block editor
 
-Show the step list beside **Properties**. Keep Save, Undo, Redo and the selected item's frequent actions reachable. Use one Insert step menu and group secondary and destructive commands by scope. Show one set of properties at a time. Avoid duplicate summaries, internal IDs and clipped or stacked button labels. Expose extraction controls only after an explicit **Extract block** command. Selection, standalone steps and declining reuse are valid, neutral states. On small screens, return from properties to the same position. Allow renaming a case, moving it between groups and editing its details without launching the target.
+Show the step list beside **Properties**. Keep Save, Undo, Redo and the selected item's frequent actions reachable. Use one Insert menu and group secondary and destructive commands by scope. Show one set of properties at a time. Avoid duplicate summaries, internal IDs and clipped or stacked button labels. Expose extraction controls only after an explicit **Extract block** command. Selection, standalone steps and declining reuse are valid, neutral states. On small screens, return from properties to the same position. Allow renaming a case, moving it between groups and editing its details without launching the target.
 
 ```text
 Register a customer · Customers                   [Undo] [Redo] [Save]
@@ -74,24 +75,24 @@ Steps                                     Properties
   3   Submit registration                 [Edit shared block]
   4   Verify confirmation                 [Detach from block]
 
-[Insert step ▾] [Move up] [Move down] [Step actions ▾]
+[Insert ▾] [Move up] [Move down] [Step actions ▾]
 ```
 
-Select a numbered step to edit its instruction, expected result and evidence captions. Expand it to edit the actual actions, checks, targets, values and screenshot settings. Changing prose alone never changes execution. Use the same step model and validation in both editors (REC-03). Shared contents follow PROJ-05.
+Select a numbered step to edit its instruction, expected result and screenshot captions. Expand it to edit the actual actions, checks, targets, values and whether each check takes a screenshot. Changing prose alone never changes execution. Use the same step model and validation in both editors (REC-03). Shared contents follow PROJ-05.
 
-**Insert step** offers **Record before** and **Record after** in the browser (REC-04), or **Add before** and **Add after** in the editor. The latter assemble one step with **Add action**, **Add check**, **Add screenshot** or **Insert block**, then **Save Step** with the same optional **Save as Block** in a case. Adding a screenshot here defines a checkpoint for replay. Editing works offline and never executes the case. **Move up**, **Move down** and Alt+↑/↓ move the complete step, renumber the list immediately and keep focus on the moved item.
+**Insert** offers **Record before** and **Record after** in the browser (REC-04), or **Add before** and **Add after** in the editor. The latter assemble one step with **Add action**, **Add check** or **Insert block**, then **Save Step** with the same optional **Save as Block** in a case. Every check offers **Take a screenshot** (SHOT-01). Editing works offline and never executes the case. **Move up**, **Move down** and Alt+↑/↓ move the complete step, renumber the list immediately and keep focus on the moved item.
 
 ### PROJ-03 · Groups
 
-Each case belongs to one flat, ordered group with a stable ID and a project-unique name. **Ungrouped** is permanent. Allow creating, renaming and reordering other groups, reordering cases and moving them between groups. Before removing a group, show how many cases will move and let the user choose a destination, defaulting to Ungrouped.
+Each case belongs to one flat, ordered group with a stable ID and a project-unique name. **Ungrouped** is permanent. Allow creating, renaming and reordering other groups, reordering cases and moving them between groups. Moving a case can also create the group it moves to. Before removing a group, show how many cases will move and let the user choose a destination, defaulting to Ungrouped.
 
 Membership determines browsing, run selection and worksheet placement. Moving cases or renaming groups preserves revisions, pins, readiness and history. Each case must establish its own setup. A **section** orders steps inside a case. A **suite** selects cases independently of group membership.
 
 ### PROJ-04 · Definitions and revisions
 
-A case has a stable UUID, project-unique text TCID, title, optional Req ID, description and preconditions, and ordered sections. A **step** is one analyst-defined, numbered instruction with optional expected wording and an ordered list of **operations** such as actions, checks, screenshot checkpoints, manual gaps and block references. Give sections, steps and operations stable IDs independent of display order. A check or screenshot belongs to its step unless explicitly saved as a separate step. Store a caption per checkpoint. Keep the executable expectation and the human-readable expected result distinct. Flag stale wording after an edit. A block contains one or more steps. Trim outer whitespace from TCIDs, preserve spelling and leading zeroes, and compare the resulting strings exactly. Archived cases reserve their IDs. Separate projects can each own `0007`.
+A case has a stable UUID, project-unique text TCID, title, optional Req ID, description and preconditions, and ordered sections. A **step** is one analyst-defined, numbered instruction with optional expected wording and an ordered list of **operations** such as actions, checks, manual gaps and block references. Give sections, steps and operations stable IDs independent of display order. A check belongs to its step unless explicitly saved as a separate step. A check can take one screenshot, stored with the check along with an optional caption. Keep the executable expectation and the human-readable expected result distinct. Flag stale wording after an edit. A block contains one or more steps. Trim outer whitespace from TCIDs, preserve spelling and leading zeroes, and compare the resulting strings exactly. Archived cases reserve their IDs. Separate projects can each own `0007`.
 
-Save editor drafts separately from published definitions. For recordings, checkpoint only confirmed content under REC-05. The first Save publishes v1. Use the same atomic publication rules for editor changes and staged blocks as for browser recordings (REC-03). Support compare, restore, archive and unarchive. Save checks the draft's base revision atomically. If another edit or import won, preserve the draft and open a comparison with the current revision. Retrying an acknowledged save must produce only one revision.
+Save editor drafts separately from published definitions. For recordings, checkpoint only confirmed content under REC-05. The first Save publishes v1. Use the same atomic publication rules for editor changes and staged blocks as for browser recordings (REC-03). Support compare, restore, archive, unarchive and delete. **Delete** asks for confirmation, then permanently removes the case with its revisions, draft, run history and run screenshots, and takes it out of its suites. A suite left empty is deleted too. The confirmation names the affected suites. Deleting frees the ID and leaves shared blocks and exported reports alone. Refuse it during a run or recording. Save checks the draft's base revision atomically. If another edit or import won, preserve the draft and open a comparison with the current revision. Retrying an acknowledged save must produce only one revision.
 
 #### Revision history across projects
 
@@ -109,7 +110,7 @@ Show the local version, change summary and source in History. A combined revisio
 
 ### PROJ-05 · Blocks and other reusable definitions
 
-Create a standalone block, use **Save as Block** within a case step, or extract consecutive steps after previewing the affected links. Replace the selected content in the draft with one reference. Give each use a distinct occurrence ID and retain its input bindings. Lock the saved values a recorded or extracted step uses to the block by reference rather than turning them into inputs. Support typed inputs, navigation, checks, screenshots and nested blocks. Resolve within the project and apply POC DATA-04 cycle, depth, size and binding checks.
+Create a standalone block, use **Save as Block** within a case step, or extract consecutive steps after previewing the affected links. Replace the selected content in the draft with one reference. Give each use a distinct occurrence ID and retain its input bindings. Lock the saved values a recorded or extracted step uses to the block by reference rather than turning them into inputs. Support typed inputs, navigation, checks and nested blocks. Resolve within the project and apply POC DATA-04 cycle, depth, size and binding checks.
 
 Even when collapsed, show the block name, a Block label and the number of steps. Expand in place with indented numbers such as 2.1 and 2.2. A reference inside a larger step shows its boundary in operation order. Selecting a child shows read-only properties, the owning block, usage count and version policy. Move, duplicate or delete a whole occurrence as a unit in the case. A duplicate gets a fresh occurrence ID pointing to the same block. Deletion removes only that use.
 
@@ -158,13 +159,13 @@ Use a compact strip and one collapsible Atomy side panel in the same browser win
 
 - The selector offers **Case** and **Block**. Keep it visible and disabled from Record through save or discard. **Stop** replaces **Record**. Show **Take Screenshot** and **Save Step** only during active capture. Enable Save Step with content to include. Require an approved target for capture.
 - Open the panel from the edge or by keyboard for the timeline, **Insert**, **Pause**, **Cancel recording** and **Pick element**. Keep counts and extra actions off the minimal strip. While paused, allow **Resume** or **Stop**. Ignore corrective page interactions. During setup show progress and **Cancel** with capture off.
-- Dock the strip at the top by default. Allow dragging and keyboard docking to another edge without resizing the viewport. Keep controls reachable as the page or a nested panel scrolls. Show capture feedback and a thumbnail with framing options without stealing focus. Use a discoverable shortcut to focus the strip, Tab to reach each action and Escape to return to the application.
-- Use the same panel for target choices, framing, credential prompts, timeline, insertion, Save Step and Stop review. Collapse without losing work or silently resuming. Keep outstanding decisions apparent and errors open. After completing or cancelling a tool, return to its caller, retreating to the compact strip when no decisions remain. Preserve target dimensions and scroll. Make covered targets reachable by collapsing or docking.
-- Exclude Atomy controls, layout and highlights from recorded operations, locators, landmarks and images. Restore focus and scrolling after overlay interaction. Outside picking and recorder controls preserve normal application events. Keep new recordings in the browser through final save. Manager-initiated insertions and replacements return to the originating draft under REC-04.
+- Dock the strip at the top by default. Allow dragging and keyboard docking to another edge without resizing the viewport. Keep controls reachable as the page or a nested panel scrolls. Show capture feedback and a thumbnail without stealing focus. Use a discoverable shortcut to focus the strip, Tab to reach each action and Escape to return to the application.
+- Use the same panel for target choices, credential prompts, timeline, insertion, Save Step and Stop review. Collapse without losing work or silently resuming. Keep outstanding decisions apparent and errors open. After completing or cancelling a tool, return to its caller, retreating to the compact strip when no decisions remain. Preserve target dimensions and scroll. Make covered targets reachable by collapsing or docking.
+- Exclude Atomy controls, layout and highlights from recorded operations, locators and images. Restore focus and scrolling after overlay interaction. Outside picking and recorder controls preserve normal application events. Keep new recordings in the browser through final save. Manager-initiated insertions and replacements return to the originating draft under REC-04.
 
 ### REC-02 · Normal interactions and element actions
 
-Record clicks, fills, native selections, check/uncheck, explicit keys and navigation. Coalesce each completed edit into one fill. Flush pending edits before submission, screenshot, check, navigation, Save Step or Stop. Reduce a checkbox click and its change event to one state action. Offer **Scroll until** with a target and stop condition for deliberate lazy loading. Ordinary scrolling informs screenshot composition. Unsupported gestures, popups and inaccessible frames produce visible manual gaps.
+Record clicks, fills, native selections, check/uncheck, explicit keys and navigation. Coalesce each completed edit into one fill. Flush pending edits before submission, check, navigation, Save Step or Stop. Reduce a checkbox click and its change event to one state action. Offer **Scroll until** with a target and stop condition for deliberate lazy loading. Ordinary scrolling is not recorded. Unsupported gestures, popups and inaccessible frames produce visible manual gaps.
 
 **Ctrl+hover** outlines the candidate under the pointer and shows its type and accessible name. **Ctrl+click** opens the side panel for the target without activating it. Provide a configurable modifier and a keyboard **Pick element** action for platforms that reserve the gesture. Show the proposed locator, match count and a highlight. Prefer unique accessible role/name, label or approved test ID. Allow scope and frame selection. Re-resolve before acting. Require a unique match for single-element actions and allow collections for count or absence checks.
 
@@ -173,8 +174,8 @@ Record clicks, fills, native selections, check/uncheck, explicit keys and naviga
 | Text, email, number or textarea | Enter test data, edit instructions, use or create a saved value, mark the field sensitive or check value/state. |
 | Password or sensitive login field | Use or create a compatible saved value and confirm the fill. Offer empty/nonempty checks. Keep password classification when the page reveals the value. |
 | Select, checkbox or radio | Select an option, set state or add a compatible check, including **Check available options** for dropdowns. |
-| Button, link, heading or other visible element | Perform a compatible action, add a check such as Text equals, edit the locator or instruction, or select a framing target. |
-| Page | Add a URL check or screenshot. |
+| Button, link, heading or other visible element | Perform a compatible action, add a check such as Text equals, or edit the locator or instruction. |
+| Page | Add a URL check. |
 
 Exclude hidden fields and prefilled values from discovery. Allow applicable checks on disabled and read-only controls. Only offer edits to visible, enabled, editable controls. A confirmed overlay action produces one operation even if the application emits additional events. Filling never submits the form automatically.
 
@@ -191,6 +192,7 @@ Heading · Dashboard       1 match      Password · Login form       1 match
 [Check ▾]                              Site  https://portal.example.test
 [Text ▾] [Equals ▾]                    [Use saved value]
 [Dashboard                       ]     [Create saved value]
+☐ Take a screenshot
 › Instruction, locator and timeout
 [Cancel]              [Add check]
 ```
@@ -203,7 +205,7 @@ On confirmation, close the panel and resume the prior mode. Escape dismisses the
 
 #### Save Step
 
-Collect operations since the last confirmed step in order. Reserve a screenshot's position when requested. Flush and settle pending operations at each boundary or identify the unresolved item. No click, check, screenshot, navigation or inserted block automatically ends a step.
+Collect operations since the last confirmed step in order. Flush and settle pending operations at each boundary or identify the unresolved item. No click, check, navigation or inserted block automatically ends a step.
 
 **Save Step** temporarily suspends capture and opens a focused review in the browser panel. Prompt for the numbered instruction and show **Action instructions** with one prefilled editable line per recorded action in order, including navigation and fills. Accept suggestions together or change any before confirming. Do not interrupt each click or require a separate confirmation per action. Keep the primary action reachable with long lists. Show the current step's test data and vault values under their actions for reference, without asking about them (REC-02).
 
@@ -218,7 +220,7 @@ Action instructions
 
 Instruction       [Sign in with an administrator account.  ]
 Expected result   [The heading reads “Dashboard”.          ]
-Evidence caption  [Dashboard after sign-in                 ]
+Screenshot caption [Dashboard after sign-in                ]
 
 ☑ Save as Block
 Block name        [Login                                   ]
@@ -227,7 +229,7 @@ Start             [Open the recorded login page ▾          ]
 [Cancel]                                       [Save Step]
 ```
 
-Retain readable wording by stable operation identity through review, editing, recovery and portable definitions. Preserve one numbered instruction per saved step in the workbook. Use safe descriptions for bound fields. Require a readable instruction. Offer expected wording and captions for each checkpoint. Keep executable checks separate from prose. **Cancel** retains all current operations for further recording. Confirming adds one numbered **Pending** step, checkpoints the draft and, during continuous recording, returns to the minimal recording strip on the same live page with capture active. No Resume, replay or window switch is required. At Stop or during a single insertion or replacement, finish that step without starting another. The next review contains only new operations.
+Retain readable wording by stable operation identity through review, editing, recovery and portable definitions. Preserve one numbered instruction per saved step in the workbook. Use safe descriptions for bound fields. Require a readable instruction. Offer expected wording, and a caption for each check that takes a screenshot. Keep executable checks separate from prose. **Cancel** retains all current operations for further recording. Confirming adds one numbered **Pending** step, checkpoints the draft and, during continuous recording, returns to the minimal recording strip on the same live page with capture active. No Resume, replay or window switch is required. At Stop or during a single insertion or replacement, finish that step without starting another. The next review contains only new operations.
 
 - **Case** offers **Save as Block**, initially unchecked. When checked, reveal a project-unique block name and start options (NAV-01). Resolve name collisions in place. Stage the reusable definition and one linked step in its place. Replay runs the recorded sequence once.
 - **Block** records one standalone definition with one or more explicitly saved steps. Omit the checkbox. Name the block and select its start at final review. Saving creates only the block.
@@ -250,7 +252,7 @@ In the browser panel, show the workbook preview with step number, instruction, e
 
 #### Timeline and editing
 
-In the browser timeline and manager editor, show section names, numbered steps, nested block boundaries and ordered operations. Keep the selected item's controls reachable. Arrow keys move selection, Tab reaches actions and editing returns to the same position. Keep pending-step correction, insertion, undo and redo in context. Put full structural editing of saved content in the manager, including properties, duplication, move, enable/disable, removal, section editing and extraction. Edits and moves keep IDs. Duplicates receive fresh IDs with internal links remapped. Preview broken links before deletion or replacement. Block publication on unresolved links, pending values or ambiguous targets. Allow retaining a manual gap with an explicit reason. Focus the first problem and provide **Next issue**.
+In the browser timeline and manager editor, show section names, numbered steps, nested block boundaries and ordered operations. Keep the selected item's controls reachable. Arrow keys move selection, Tab reaches actions and editing returns to the same position. Keep pending-step correction, insertion, undo and redo in context. Put full structural editing of saved content in the manager, including properties, duplication, move, enable/disable, removal, section editing and extraction. Edits and moves keep IDs. Duplicates receive fresh IDs. Block publication on pending values or ambiguous targets. Allow retaining a manual gap with an explicit reason. Focus the first problem and provide **Next issue**.
 
 **Pause before** on an operation pauses interactive diagnostic replay for inspection. It never defines a step, adds workbook content or interrupts a normal case or suite run.
 
@@ -268,8 +270,8 @@ The setup sequence (prefix) is the enabled work needed to reach the edit positio
 1. Freeze the draft, selection, resolved revisions, row, bindings, destinations and browser settings. Validate the boundary and setup independently of the broken item being replaced. A missing or ambiguous boundary executes nothing. Never fall back to the whole case.
 2. Preview setup. Flag likely repeated submissions and obtain confirmation before replay. Show progress and **Cancel**. Run the prefix once in a visible authoring context with capture suspended. Honor waits, checks and scroll effects. An empty prefix allows choosing a start under NAV-01.
 3. On success hand the same live page to the recorder at the indicated position. Keep setup events out of the recording and leave the following steps untouched. For **Record before** Step 2 after *Login*, run only *Login*. Capture starts on the dashboard before opening settings.
-4. On setup failure show the exact issue, preserve the draft and pause. Allow manual page correction with capture off and explicit **Resume** at the intended position. Require valid boundaries, approved origins and required bindings before capture. No automatic retry or browser reset. Setup never establishes a passing result, approves a baseline or reverses target side effects.
-5. For **Record before/after**, **Save Step** defines one standalone insertion with optional **Save as Block**. Keep capture paused after confirmation until **Stop** returns to the editor with the pending insertion selected. For **Record over**, capture only the replacement. **Save Step** reviews the affected step in context, preserving untouched operations, checks and evidence. Highlight the change and original wording on return. A whole reference can be replaced locally. To record over a shared child require **Edit shared block** and include preceding operations inside that occurrence in setup.
+4. On setup failure show the exact issue, preserve the draft and pause. Allow manual page correction with capture off and explicit **Resume** at the intended position. Require valid boundaries, approved origins and required bindings before capture. A check in the setup runs as it would in a real run and scrolls its element into view, but saves no picture. Name the step that stopped and the problem in plain words, such as *Couldn’t find Email on /dashboard*. No automatic retry or browser reset. Setup never establishes a passing result, approves a baseline or reverses target side effects.
+5. For **Record before/after**, **Save Step** defines one standalone insertion with optional **Save as Block**. Keep capture paused after confirmation until **Stop** returns to the editor with the pending insertion selected. For **Record over**, capture only the replacement. **Save Step** reviews the affected step in context, preserving untouched operations, checks and their screenshots. Highlight the change and original wording on return. A whole reference can be replaced locally. To record over, before or after a shared child require **Edit shared block** from a case and include preceding operations inside that occurrence in setup. When a recording command is unavailable, show why beside it.
 6. Apply the result as one undoable draft edit. **Cancel**, an empty replacement or **Undo** restores the pre-edit draft, links and selection. Publish from the owning editor using REC-03 or the shared-block review in PROJ-05.
 
 ### REC-05 · Session reliability
@@ -312,11 +314,26 @@ Offer compatible properties and operators from POC ASSERT-01, including visibili
 
 **Check available options** lists the observed dropdown labels for confirmation. **Contains exactly** compares all selected expected labels and their counts with the available options. Ignore order unless **Require matching order** is checked. Report missing, unexpected or misordered labels. Leave the selected value unchanged.
 
-### SHOT-01 · One-click evidence and composition
+### SHOT-01 · Screenshots on checks
 
-During recording **Take Screenshot** hides all recorder UI and highlights, waits for stable layout, applies masks and captures the viewport without moving the page or nested panels. Restore the prior mode after success or failure. Add one named checkpoint with a local preview on success. A failed capture offers retry or discard. Failed recapture preserves the prior checkpoint, image, ID, requirements and masks.
+A screenshot belongs to a check. Every check has one optional **Take a screenshot** tick box, unticked by default, in the recorder and in the editor. There is no separate screenshot step. The element the check tests is the element the picture must show, so there is nothing else to choose.
 
-Apply POC SHOT-01 through SHOT-06 to automatic landmarks, custom framing, required targets, alignment, scope, readiness, masks and visual comparison. Expose refinements in the browser. Require all mandatory targets in the requested frame. Report degraded framing separately from obstruction or unavailable evidence. Only explicit baseline approval creates a new binding. Past run results retain their original verdicts.
+| When | What happens |
+|---|---|
+| A run reaches a ticked check | Do the check, scroll that exact element into view, wait for the layout to settle, then take one picture. If the element is already fully shown, leave the page where it is. Scroll every nested area it sits in. |
+| The check fails | Report the failure and keep a picture of the screen as it is. |
+| The check has nothing to show, such as a page URL, a count or a hidden element | Take the current screen without scrolling. |
+| The element is taller than the screen | Offer **Full page** beside the tick box and tick it by default when recording. |
+| The element is covered, cannot be scrolled into view or a saved value cannot be masked | Take no picture. Fail the step and say what was wrong, while keeping the check's own result. |
+| Setup replays a ticked check (REC-04) or a block is inserted while recording | Do the same check and scroll, but save no picture. |
+
+**Take Screenshot** on the strip is a shortcut. Click it, then click the element the picture must show. Atomy adds an *is visible* check on that element with the box ticked. Open the check form only when something needs a decision, such as several matching elements. Escape or **Cancel** leaves without adding anything.
+
+After adding a ticked check, show a thumbnail of the current screen without moving the page. It is only a preview. A preview that fails keeps the check and says why. The box can be unticked at any time without removing the check. The caption defaults to the element's name and can be edited.
+
+Hide all recorder UI and highlights during capture and apply masks (CRED-02). Each run keeps its own pictures, so a later run never replaces an earlier one's. A run's results show a thumbnail beside each check that took one. Clicking it opens the full picture with the instruction, expected and observed values, and moves between that run's pictures. A screenshot never earns a pass by itself.
+
+These rules replace POC SHOT-01 through SHOT-04, including landmarks, custom framing, required targets, alignment and padding. POC SHOT-05 and SHOT-06 still govern visual comparison, with the check as the thing compared. Only explicit baseline approval creates a new binding. Past run results retain their original verdicts.
 
 ## 6. Execution and results
 
@@ -350,13 +367,15 @@ Apply the first matching outcome below to each row. Use the same result in the m
 
 | Outcome | Condition |
 |---|---|
-| Failed | A required action, assertion, visual comparison or mandatory checkpoint failed. Keep its failure category and any safe evidence. |
+| Failed | A required action, assertion, visual comparison or a screenshot asked for by a check failed. Keep its failure category and any safe evidence. |
 | Cancelled | The analyst stopped an active row before it finished. |
 | Blocked | A missing prerequisite, disallowed destination, unavailable browser or infrastructure fault prevented execution or continuation. |
 | Needs review | A required visual baseline is absent or incompatible. |
 | Not executed | Work was never dispatched because the batch stopped, or the document has no selected run. |
 | Incomplete | Diagnostic range, manual gap, disabled required check, missing execution of required work, or zero successful behavioral checks. Manual-only cases are Incomplete without browser launch. |
 | Passed | All required work succeeded and at least one enabled behavioral assertion or approved visual comparison passed. |
+
+In Cases and Run history, mark Failed and Incomplete results with an info icon. Hover, keyboard focus or click explains the cause in plain words, such as a case that ran every step but checks nothing.
 
 Roll up rows to cases and cases to batches. Show counts for every outcome. For mixed results use the first present status in the table. Include Cancelled in the batch decision if cancellation prevented dispatch, even between cases. Only a nonempty selection with every member Passed can pass. For example, one Passed and one Blocked row yield a Blocked case. A screenshot alone cannot earn a pass.
 
@@ -396,7 +415,7 @@ Import into Customer Portal                              59 cases
 LOGIN-001   Successful login                Both edited · 1 of 2
 Shared version                    Your version        Incoming
 Dashboard is visible              Same                Same
-                                  Added screenshot    Added Account menu check
+                                  Added Plan check    Added Account menu check
 
 [Keep mine]  [Use incoming]  [Combine changes]  [Import as copy]
 ```
@@ -414,14 +433,14 @@ For matching identities with unknown history, allow **Use incoming** only after 
 
 ### TEAM-03 · Combine selected edits
 
-Match sections, steps and operations by stable ID within the owning definition, block insertions by occurrence ID and dataset rows by row ID. Show additions, removals, edits and moves separately. Describe changes in QA terms, including old and new expectations, action targets, instructions, screenshot framing, input bindings, detachments, follow policies and pinned versions. Describe credential fields by safe role and destination.
+Match sections, steps and operations by stable ID within the owning definition, block insertions by occurrence ID and dataset rows by row ID. Show additions, removals, edits and moves separately. Describe changes in QA terms, including old and new expectations, action targets, instructions, screenshots, input bindings, detachments, follow policies and pinned versions. Describe credential fields by safe role and destination.
 
 - Propose compatible edits from both sides with individual include/exclude controls. Show identical edits once. Preview final step order, instructions, linked checks and evidence as the analyst changes the selection.
 - Require a decision for competing changes to the same field, deletion versus modification, incompatible moves and insertions at the same position. Let the analyst choose either value, edit a supported field or order the retained steps. Independently added steps with colliding IDs must be disambiguated and their links remapped before retaining both.
 - For blocks, compare typed inputs and steps. For datasets, compare columns, row additions and deletions, and changed cells within a row. Review affected followers under PROJ-05 before activating a block. Keep explicit pins unchanged unless the analyst separately previews and accepts an upgrade.
 - Validate the result against the same schema and rules as Save. Surface broken links, cycles, incompatible bindings, missing rows, changed destinations and baseline review requirements at the affected item. A changed visual composition requires renewed baseline approval. A combined revision has no run result until executed.
 
-**Example.** Alice and Bob start from the same revision of `LOGIN-001`. Alice saves a screenshot as local v4. Bob adds an assertion as his v2. Both additions follow the Dashboard check. Alice keeps both, places the assertion first and confirms. Her v5 has both revisions as parents. Reimporting Bob's v2 now shows Older. Bob sees Alice's v5 as an update because it already contains his v2. If Bob edited again before receiving it, Atomy compares the new edits from their shared v2.
+**Example.** Alice and Bob start from the same revision of `LOGIN-001`. Alice saves a check with a screenshot as local v4. Bob adds an assertion as his v2. Both additions follow the Dashboard check. Alice keeps both, places Bob's check first and confirms. Her v5 has both revisions as parents. Reimporting Bob's v2 now shows Older. Bob sees Alice's v5 as an update because it already contains his v2. If Bob edited again before receiving it, Atomy compares the new edits from their shared v2.
 
 ### TEAM-04 · Exchange history and commit decisions
 
@@ -455,7 +474,7 @@ Write these exact headers in row 1 in order. Format cells as wrapped literal tex
 | H · Actual Result | RUN-03 outcome and sanitized observation or reason. Use Not executed for a definition export. Include the relative results path in a report. |
 | I · YAML | Versioned portable case, reference policies and exact resolved dependencies |
 
-Use the reviewed step boundaries, wording, bindings and execution order from the same resolver for preview, workbook, Markdown and reports. Number each saved step once. Actions, checks and screenshots within it share that number. Keep multiple expectations on separate lines with the same number. Resolve explicit links by stable ID within the occurrence. For a block saved as one case step, use the case instruction once. Show constituent instructions of multi-step blocks beneath the parent with the editor's nested numbers, such as 2.1 and 2.2. Never repeat an instruction for the reference and its single underlying step.
+Use the reviewed step boundaries, wording, bindings and execution order from the same resolver for preview, workbook, Markdown and reports. Number each saved step once. Actions and checks within it share that number. Keep multiple expectations on separate lines with the same number. Resolve explicit links by stable ID within the occurrence. For a block saved as one case step, use the case instruction once. Show constituent instructions of multi-step blocks beneath the parent with the editor's nested numbers, such as 2.1 and 2.2. Never repeat an instruction for the reference and its single underlying step.
 
 Preserve manual steps. Identify disabled steps in review and omit them from executable instructions. Use actual line feeds within cells. For multiple dataset rows, label each row's instructions and expectations with the same row key and summarize the outcomes in H. Keep evidence linked to its step and operation.
 
@@ -528,9 +547,9 @@ Validate all tabs before writing. Identify errors by sheet, row, column and defi
 
 ### DOC-01 · Manual instructions and evidence output
 
-Export `Instructions.md` independently for any saved selection, including cases with no Req ID, source workbook, run or saved value. Include title, TCID, revision, description, preconditions, section and block boundaries, row labels, expectations and named framing requirements.
+Export `Instructions.md` independently for any saved selection, including cases with no Req ID, source workbook, run or saved value. Include title, TCID, revision, description, preconditions, section and block boundaries, row labels, expectations and which checks take a screenshot.
 
-A reviewed report folder contains `Test-Results.xlsx` and collision-free group/case directories with `Instructions.md`, `Results.md` and safe screenshots. Include all selected cases, including failures and unexecuted cases. Link evidence by full occurrence and row. Retain reasons for missing images. Use relative paths that work after moving the folder offline. Preserve the source file.
+A reviewed report folder contains `Test-Results.xlsx` and collision-free group/case directories with `Instructions.md`, `Results.md` and safe screenshots. Include all selected cases, including failures and unexecuted cases. Link evidence by full occurrence and row. Retain reasons for missing images. Use relative paths that work after moving the folder offline. Preserve the source file. Show the folder’s path after an export with **Open folder** beside it.
 
 ### PKG-01 · Executable ZIP exchange
 
@@ -583,7 +602,7 @@ The POC at `b558b47` provides the following starting point for the MVP.
 | Capability | Existing foundation |
 |---|---|
 | Recording and replay | Implemented. Reuse event capture, ordering and clean replay with the new browser controls. |
-| Assertions and screenshots | Implemented. Reuse structured checks, masking, framing and visual comparisons. |
+| Assertions and screenshots | Implemented. Reuse structured checks, masking and visual comparisons. Replace separate screenshot steps and framing under SHOT-01. |
 | Blocks and datasets | Implemented. Reuse pinned references, typed inputs, expansion and row selection. Add follow policies and impact review. |
 | Versioning and persistence | SQLite storage, drafts, immutable revisions and local history exist. Add portable parent links and preserve both sides of a combination. |
 | Team collaboration | New work builds on reviewed ZIP import. Add ancestry comparison, readable differences and selective combination across both formats. |
@@ -618,8 +637,8 @@ Use the [Vite React practice app](../../fixtures/vite-react-app/README.md) on tw
 | ID | Exercise | Required result |
 |---|---|---|
 | MVP-01 | Launch without a URL or workbook. Create the same TCID in two projects. Move a case and remove its group. Switch projects during authoring. | Start on Projects with centered New project. After creation verify Back to projects, list rows, reopen and the three project tabs. Drafts, blocks and run history stay with the owner. The move preserves revision and pins. |
-| MVP-02 | At 1280 × 720, record *Check account types* per §1.2. Pick Sign in by Ctrl+click and keyboard, cancelling each before clicking normally. | Neither pick submits. Step 1 includes one navigation, two bound fills, one click, one check and one screenshot. Save Step stages *Login* without executing it again. Step 2 contains only the settings operations. Review shows two instructions. Save publishes one case and one block with one reference without leaving the browser. Confirm automatic capture after Step 1, preserved action wording and immediate Run from Cases without repairs. |
-| MVP-03 | Take a screenshot between actions, capture again while a panel is expanded, then force a failed recapture. Navigate across SPA and document transitions. | Correct chronological order, clean images, stable scroll positions, original checkpoint intact after failure and one event per subsequent action. |
+| MVP-02 | At 1280 × 720, record *Check account types* per §1.2. Pick Sign in by Ctrl+click and keyboard, cancelling each before clicking normally. | Neither pick submits. Step 1 includes one navigation, two bound fills, one click and one check that takes a screenshot. Save Step stages *Login* without executing it again. Step 2 contains only the settings operations. Review shows two instructions. Save publishes one case and one block with one reference without leaving the browser. Confirm automatic capture after Step 1, preserved action wording and immediate Run from Cases without repairs. |
+| MVP-03 | Add a check with a screenshot between actions, click **Take Screenshot** and pick an element while a panel is expanded, then force a failed preview. Navigate across SPA and document transitions. | Correct chronological order, clean images, stable scroll positions, the check kept with a stated reason after a failed preview and one event per subsequent action. |
 | MVP-04 | Replace Open customer after login and search. Repeat with a failing prefix, invalid boundary and replacement of the first navigation. | Handoff shows matching results with zero customer opens. A failed prefix pauses for manual correction. An invalid boundary executes nothing. An empty prefix permits new navigation. Cancel or Undo restores the original steps and links. |
 | MVP-05 | Create separate email, password and sensitive PIN values in the recorder. Rename, restart, use, reveal, edit and revoke. Attempt an unauthorized fill from a page event and a different frame origin. | Each approved fill records once without submission. Rename preserves mappings. Approved replay needs no per-run prompt. Reveal and edit require authentication. Revocation stops dependent work. The bridge exposes no vault operations. Synthetic secrets are absent from recorder traffic, project files, logs, images and exports. |
 | MVP-06 | Run two destinations with the recorder closed. Start one via a block. Try a missing start and unexpected redirect. | Each valid case uses its own destination. The invalid cases report Blocked and perform no later fills. |
@@ -628,7 +647,7 @@ Use the [Vite React practice app](../../fixtures/vite-react-app/README.md) on tw
 | MVP-09 | Export before and after a run with `0007`, blank Req ID and two linked expectations. Move the case after running and export the old run again. | Nine exact headers, literal ID, real line feeds and matching numbers. Old group and revision survive in the report. Relative evidence links work offline. |
 | MVP-10 | Round-trip two groups sharing a pinned block. Import Bob's direct edit of Alice's v4 while Alice still has v4 active. Repeat after a local v6. Test duplicate rows, missing YAML, invalid pins and an interrupted commit. | The first update creates v5 once. Reimport keeps v6. Invalid files identify affected cells. The transaction publishes all accepted changes or none. |
 | MVP-11 | Expand a two-step block used twice. Duplicate, move and delete a whole occurrence. Detach the second original and edit its address. Use Edit shared block on the first and record over a child. | Counts, nested numbering, usage, policy and read-only children are visible. Local edits affect only the chosen use. Detached steps have independent IDs and links. Setup targets the correct occurrence. Shared changes require separate impact review. Result links open the correct occurrence. |
-| MVP-12 | Replay nested scrolling and shifted content, obstruct a required target, remove a mask and change a visual profile. | POC SHOT framing rules hold. Unsafe capture is suppressed, a required failure prevents pass and incompatible visual comparison yields Needs review. |
+| MVP-12 | Replay a check inside nested scrolling areas and after content shifts. Cover its element, make it taller than the screen, fail the check and change a visual profile. Show a saved value that cannot be masked. | The picture shows the exact element the check tested. A picture that cannot be taken fails the step with the reason, a failed check still keeps a picture, unsafe capture is suppressed and an incompatible visual comparison yields Needs review. |
 | MVP-13 | Migrate a POC store with relative starts, drafts, imports, block references and prior reports. Interrupt migration and retry. | Earlier content remains recoverable. Destination and credential requirements are visible. Confirming them enables replay without rewriting historical reports. |
 | MVP-14 | Disconnect during an unconfirmed edit. Crash after Save Step with a pending block, then repeat while replacing a step. Recover once, discard once and retry after a checkpoint failure. | Recovery opens review at the last confirmed step with no raw values, automatic replay or duplicates. Original content remains available. Late events are ignored. A failed checkpoint leaves a retryable draft. Publication or discard clears recovery data. |
 | MVP-15 | Run manual-only, evidence-only, disabled-check and diagnostic cases. Mix a passing row with a blocked row. Cancel after a case completes with another active and one queued. | The first four are Incomplete. The mixed case is Blocked. Cancellation preserves the completed outcome, marks the active case Cancelled and the queued case Not executed. UI and reports agree. |
@@ -637,7 +656,7 @@ Use the [Vite React practice app](../../fixtures/vite-react-app/README.md) on tw
 | MVP-18 | Save, edit, restore and duplicate a case. Repeat edits on a block and dataset. Restart after each publication. | New entities have no parents. Edit and restore point to the previously active revision. Duplicate starts independent history. A retried save produces one revision. |
 | MVP-19 | Share Alice's v3 as Bob's v1. Let Bob save twice and return only his latest version. Try the identical file, a prior version and a historical report after a local edit. | The missing intermediate snapshot does not hide a direct update. The accepted revision retains its portable identity. Repeats and older files cause no rollback. Labels and timestamps never determine precedence. |
 | MVP-20 | Perform §1.2 steps 6–7 with workbook outbound and ZIP return, then reverse formats. Have both analysts add a step at the same position. | Both edited is visible. The analyst chooses the order. The combined case replays both additions once, both parents open in History and Bob sees an update. Reimport of either parent creates no revision. |
-| MVP-21 | Change the same expected value on both sides, move a step and delete a step linked to an edited screenshot. Exercise Keep mine, Use incoming, copy and selective combination in separate projects. | Differences distinguish moves and edits. Unresolved choices and broken links block publication. Each decision produces only its previewed result. A stale preview or cancellation preserves drafts and both original histories. |
+| MVP-21 | Change the same expected value on both sides, move a step and change whether the same check takes a screenshot. Exercise Keep mine, Use incoming, copy and selective combination in separate projects. | Differences distinguish moves and edits. Unresolved choices block publication. Each decision produces only its previewed result. A stale preview or cancellation preserves drafts and both original histories. |
 | MVP-22 | Independently edit a shared block input and the same dataset cell. Return the changes with cases using different pins. | Each conflict is reviewed once per revision. Incompatible bindings or missing rows identify affected cases. Old consumers keep exact pins until upgraded and replay their original data. |
 | MVP-23 | Import a legacy file with unknown parents, a valid graph missing shared snapshot content, then files with cycles, contradictory parents or a cross-entity link. | Unknown history requires review. Supplying the shared snapshot enables comparison. Invalid graphs fail before any writes. A new edit based on a legacy snapshot retains a verifiable parent. |
 | MVP-24 | Create a project and open the browser with and without a default URL. Explore before Record, pause, resume, stop and discard. Repeat in Block mode. | No setup form or recorded exploration. Exactly the REC-01 controls appear in each mode. The selector stays locked during recording and review. Screenshots and Save Step disappear while paused. The chosen starting page survives replay. |
@@ -669,7 +688,7 @@ Run these checks at 1280 × 720 and 100% zoom with the practice app. Repeat repl
 
 | First milestone | Starting point and task | Proposed acceptance target |
 |---|---|---|
-| M1 | Recording, unique heading visible. Add a visibility check, then capture evidence. | Two gestures for the check (Ctrl+click and Add check), one for the screenshot. No page movement, manager visit or extra confirmation. |
+| M1 | Recording, unique heading visible. Add a visibility check with a screenshot. | Three gestures (Ctrl+click, Take a screenshot and Add check), or two from the strip (Take Screenshot and a click on the element). No page movement, manager visit or extra confirmation. |
 | M1 | Pick an element near a viewport edge and inspect the panel. Move the strip away from a covered control, then pick and cancel using the keyboard. | All choices and the confirmation control remain reachable. Focus returns predictably. Zero target activations or recorded steps from these gestures. |
 | M2 | Open an empty project on Cases. Begin exploring with no URL or saved case. | One Open browser activation. Enter an address on the start page. Record is immediately reachable. No manager scrolling or setup wizard. |
 | M3 | Finish recording the six operations in Step 1 of MVP-02. Save as Block and continue recording. | Save Step opens the dialog in one activation. Name and start appear on checking Save as Block. Confirmation returns to the compact active strip on the dashboard with zero Resume gestures. No manager visits through final Save. |
@@ -682,7 +701,7 @@ Capture interaction counts, window switches and scroll positions during browser 
 
 ### 9.1 Regression and release evidence
 
-Retain the POC regression coverage for revisions, validation, assertions, framing, masking, blocks, exchange, reporting and recovery. Update scenarios whose UI or inputs changed under §1.1. Map each MVP ID to actual checks and artifacts. The [POC evidence collector](../../scripts/acceptance-evidence.mjs) currently counts AT/FW identifiers. Record MVP coverage explicitly for the new build.
+Retain the POC regression coverage for revisions, validation, assertions, screenshots, masking, blocks, exchange, reporting and recovery. Update scenarios whose UI or inputs changed under §1.1. Map each MVP ID to actual checks and artifacts. The [POC evidence collector](../../scripts/acceptance-evidence.mjs) currently counts AT/FW identifiers. Record MVP coverage explicitly for the new build.
 
 Run `npm run typecheck`, `npm run test:unit`, `npm run test:e2e`, `npm run build:app`, `node scripts/check-portable-launch.mjs`, `node scripts/check-independent-start.mjs` and `npm run check:kit`. Exercise a clean install and migration. Record the candidate revision, fixture identity, browser profile, exact commands, results and evidence links. Failed, skipped, blocked or missing required checks keep acceptance open.
 
@@ -698,7 +717,7 @@ Organize the MVP as one plan. Each milestone delivers a workflow an analyst can 
 
 | Milestone | Requires | Starting point and demonstration | Exit checks |
 |---|---|---|---|
-| M1 · Record a first check | POC | Use a temporary workspace with an empty case and the practice sign-in page. In the browser, record navigation, pick the heading, add a visibility check, take a screenshot, use Save Step and publish one instruction. Replay it. Record parent links from the first save. | The clean replay passes. A wrong expectation fails. Verify one event per action, navigation recovery, clean images and rejection of privileged page requests. MVP-03 and the recorder boundary in MVP-05. |
+| M1 · Record a first check | POC | Use a temporary workspace with an empty case and the practice sign-in page. In the browser, record navigation, pick the heading, add a visibility check that takes a screenshot, use Save Step and publish one instruction. Replay it. Record parent links from the first save. | The clean replay passes. A wrong expectation fails. Verify one event per action, navigation recovery, clean images and rejection of privileged page requests. MVP-03 and the recorder boundary in MVP-05. |
 | M2 · Manage projects and destinations | M1 | Begin with an empty store. Create a project, open a browser immediately, explore, create a second project, organize cases and configure the browser. Run saved cases on two origins with the recorder closed. | Reopen both projects with the same TCID. Verify isolation, correct starts, controls, movement between groups and revision ancestry. MVP-01, MVP-07, MVP-18 and MVP-24. |
 | M3 · Record and reuse sign-in | M2 | Create saved values while recording. Save Login as a block within the two-step case. Reuse it after a failed insertion. Record a current-page block. | Verify atomic publication, discard, recovery, approved replay, masking, revocation and option comparisons. MVP-02, MVP-05, MVP-12, MVP-14, MVP-25, MVP-26 and the recording portion of MVP-31. |
 | M4 · Edit a case in context | M3 | Load saved login, registration and customer search cases. Add and move steps in the editor and browser. Detach one use, edit another as shared and replace a click after setup. | Verify exact handoff, failed setup, repeated occurrences, pins, cancellation, recovery during replacement and diagnostic pause. MVP-04, MVP-06, MVP-11, MVP-27, replacement in MVP-14 and local portions of MVP-28 and MVP-32. |
@@ -716,4 +735,4 @@ After all milestones, run the complete §9 suite against one candidate and perfo
 
 **Review assumptions.** Use the [story's proposed defaults](Atomy-MVP-User-Story.md#decisions-to-review-before-updating-the-mvp-spec) for final save, crash recovery, diagnostic pauses, starting pages, vault access, suites and shared updates. The authentication prompt for revealing or editing saved values remains open. Verify platform support on the deployment machines and validate the worksheet layout with a representative team workbook.
 
-Preserve datasets, legacy pinned suites, custom framing, visual comparisons, CLI and ZIP exchange. Keep advanced configuration accessible on demand. Defer custom workbook mappings, step-per-row layouts, central accounts, live coauthoring, automatic synchronization, fully automatic merging, branch management, arbitrary scripts and additional recording engines. PYSX was removed in `4af4f6f` and stays outside MVP scope.
+Preserve datasets, legacy pinned suites, visual comparisons, CLI and ZIP exchange. Keep advanced configuration accessible on demand. Defer custom workbook mappings, step-per-row layouts, central accounts, live coauthoring, automatic synchronization, fully automatic merging, branch management, arbitrary scripts and additional recording engines. PYSX was removed in `4af4f6f` and stays outside MVP scope.

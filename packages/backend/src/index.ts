@@ -24,7 +24,7 @@ export * from "./step-execution.js";
 export * from "./runner.js";
 export * from "./cli-verbs.js";
 export * from "./capture.js";
-export * from "./framing-runtime.js";
+export * from "./check-screenshot.js";
 export * from "./visual-compare.js";
 export * from "./batch.js";
 export * from "./workbook.js";

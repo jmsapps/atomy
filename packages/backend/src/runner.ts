@@ -1,4 +1,5 @@
 import {
+  INCOMPLETE_REASONS,
   newUuid,
   preflight,
   slugify,
@@ -13,12 +14,14 @@ import {
 import { join } from "node:path";
 import type { Browser } from "playwright";
 import { BrowserService } from "./browser-service.js";
-import { restoreAndCapture } from "./framing-runtime.js";
+import { captureViewport } from "./capture.js";
+import { captureCheck } from "./check-screenshot.js";
 import {
   executeAction,
   executeAssertion,
   settle,
   StepFailure,
+  type AssertionOutcome,
   type CredentialPair,
   credentialValues,
   type CredentialValues,
@@ -41,6 +44,7 @@ export interface RunStepRecord {
   readonly observed?: string;
   readonly reason?: string;
   readonly errorCategory?: ErrorCategory;
+  readonly screenshotRequested?: boolean;
   /** REPORT-01: where the captured image was written, for the report to copy. */
   readonly evidencePath?: string;
   readonly durationMs: number;
@@ -194,11 +198,18 @@ function manualRecord(plan: RunPlan, startedAt: string): RunRecord {
   };
 }
 
-function unexecuted(planned: PlannedStep, reason: string): RunStepRecord {
+function identityOf(planned: PlannedStep): Pick<RunStepRecord, "occurrence" | "stepId" | "instruction" | "screenshotRequested"> {
   return {
     occurrence: planned.occurrence,
     stepId: planned.stepId,
     instruction: planned.instruction,
+    ...(planned.step.screenshot === undefined ? {} : { screenshotRequested: true }),
+  };
+}
+
+function unexecuted(planned: PlannedStep, reason: string): RunStepRecord {
+  return {
+    ...identityOf(planned),
     status: "unexecuted",
     reason,
     durationMs: 0,
@@ -244,11 +255,11 @@ export function classifyRun(
 
   if (plan.diagnostic) {
     // EDIT-04 / RUN-05: a partial range is diagnostic, whatever its steps did.
-    return { outcome: "incomplete", reason: "this was a diagnostic range, not a full run" };
+    return { outcome: "incomplete", reason: INCOMPLETE_REASONS.partialRun };
   }
 
   if ((plan.disabledChecks ?? 0) > 0) {
-    return { outcome: "incomplete", reason: "a required check is disabled" };
+    return { outcome: "incomplete", reason: INCOMPLETE_REASONS.disabledCheck };
   }
 
   const behavioural = plan.steps.filter((planned) => planned.step.kind === "assert");
@@ -256,7 +267,7 @@ export function classifyRun(
     steps.some((step) => step.stepId === planned.stepId && step.status === "passed"),
   );
   if (passedChecks.length === 0) {
-    return { outcome: "incomplete", reason: "no behavioural check was executed" };
+    return { outcome: "incomplete", reason: INCOMPLETE_REASONS.noChecks };
   }
 
   return { outcome: "passed", reason: null };
@@ -336,6 +347,12 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
   if (blockers.length > 0) return blockedRecord(plan, blockers, startedAt);
 
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const runId = newUuid();
+  const root = options.artifactsRoot ?? join(process.cwd(), "artifacts", "runs");
+  const row = plan.datasetRowId === null ? [] : [slugify(plan.datasetRowId)];
+  const echoes = [...values.values()].filter((value) => value !== "");
+  const pictureFor = (index: number, planned: PlannedStep): string =>
+    join(root, runId, ...row, `${String(index + 1).padStart(2, "0")}-${slugify(planned.stepId)}.png`);
   const began = Date.now();
   const steps: RunStepRecord[] = [];
   let blocked: string | null = null;
@@ -418,71 +435,9 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
 
       const stepBegan = Date.now();
 
-      if (planned.step.kind === "screenshot") {
-        const checkpoint = planned.step.checkpoint;
-        if (checkpoint === undefined) {
-          steps.push({
-            occurrence: planned.occurrence,
-            stepId: planned.stepId,
-            instruction: planned.instruction,
-            status: "failed",
-            reason: "this screenshot step has no saved framing",
-            errorCategory: "validation",
-            durationMs: 0,
-          });
-          stopped = EARLIER_STEP_FAILED;
-          options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
-          continue;
-        }
-
-        const root = options.artifactsRoot ?? join(process.cwd(), "artifacts", "runs");
-        // DATA-04: a dataset row keeps its own evidence, never another row's.
-        const outcome = await restoreAndCapture(page, checkpoint, {
-          path: join(
-            root,
-            ...(plan.datasetRowId === null ? [] : [slugify(plan.datasetRowId)]),
-            `${checkpoint.id}.png`,
-          ),
-          echoes: [...values.values()].filter(
-            (value) => value !== "",
-          ),
-        });
-
-        // SHOT-04: a warning never fails the checkpoint; a hard failure always does.
-        const failed = outcome.status === "failed" || outcome.status === "unavailable";
-        const removedDuring = removal();
-        if (failed && removedDuring !== null) {
-          blocked = stopped = removedDuring;
-          steps.push(unexecuted(planned, removedDuring));
-          continue;
-        }
-        if (failed && cancelled()) {
-          steps.push(interrupted(planned));
-          stopped = "the run was cancelled";
-          continue;
-        }
-        steps.push({
-          occurrence: planned.occurrence,
-          stepId: planned.stepId,
-          instruction: planned.instruction,
-          status: failed ? "failed" : "passed",
-          expected: `${outcome.saved} landmarks`,
-          observed: `${outcome.matched} of ${outcome.saved} in frame`,
-          ...(outcome.detail === null ? {} : { reason: outcome.detail }),
-          ...(outcome.path === null ? {} : { evidencePath: outcome.path }),
-          ...(failed ? { errorCategory: "capture" as const } : {}),
-          durationMs: Date.now() - stepBegan,
-        });
-        if (failed) stopped = EARLIER_STEP_FAILED;
-        options.onProgress?.(steps.at(-1)!, index, plan.steps.length);
-        continue;
-      }
-
       if (planned.step.kind === "manual") {
         steps.push({
-          occurrence: planned.occurrence,
-          stepId: planned.stepId,
-          instruction: planned.instruction,
+          ...identityOf(planned),
           status: "manual-gap",
           reason: "this step is performed by hand",
           durationMs: 0,
@@ -491,28 +446,27 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         continue;
       }
 
+      const picture = planned.step.screenshot === undefined ? null : { path: pictureFor(index, planned), echoes };
+      let checked: AssertionOutcome | null = null;
+      let captured = false;
+
       try {
         if (planned.step.kind === "assert") {
-          const outcome = await executeAssertion(execution, planned.step);
-          steps.push({
-            occurrence: planned.occurrence,
-            stepId: planned.stepId,
-            instruction: planned.instruction,
-            status: "passed",
-            expected: outcome.expected,
-            observed: outcome.observed,
-            durationMs: Date.now() - stepBegan,
-          });
+          checked = await executeAssertion(execution, planned.step);
+          if (picture !== null && unexpectedOrigin() === null) {
+            await captureCheck(page, planned.step, picture);
+            captured = true;
+          }
         } else {
           await executeAction(execution, planned.step);
-          steps.push({
-            occurrence: planned.occurrence,
-            stepId: planned.stepId,
-            instruction: planned.instruction,
-            status: "passed",
-            durationMs: Date.now() - stepBegan,
-          });
         }
+        steps.push({
+          ...identityOf(planned),
+          status: "passed",
+          ...(checked === null ? {} : { expected: checked.expected, observed: checked.observed }),
+          ...(captured && picture !== null ? { evidencePath: picture.path } : {}),
+          durationMs: Date.now() - stepBegan,
+        });
       } catch (cause) {
         const removedDuring = removal();
         if (removedDuring !== null) {
@@ -528,16 +482,26 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
         const failure = cause instanceof StepFailure ? cause : null;
         const message =
           cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+        if (checked === null && picture !== null && unexpectedOrigin() === null) {
+          captured = await captureViewport(page, picture).then(() => true, () => false);
+        }
         steps.push({
-          occurrence: planned.occurrence,
-          stepId: planned.stepId,
-          instruction: planned.instruction,
+          ...identityOf(planned),
           status: "failed",
-          ...(failure?.expected === undefined ? {} : { expected: failure.expected }),
-          ...(failure?.observed === undefined ? {} : { observed: failure.observed }),
-          reason: message,
-          // An application assertion failure is not an environment error (RUN-05).
-          errorCategory: planned.step.kind === "assert" ? "assertion" : "environment",
+          ...(checked !== null
+            ? {
+                expected: checked.expected,
+                observed: checked.observed,
+                reason: `The check passed, but the screenshot could not be taken: ${message}`,
+                errorCategory: "capture" as const,
+              }
+            : {
+                ...(failure?.expected === undefined ? {} : { expected: failure.expected }),
+                ...(failure?.observed === undefined ? {} : { observed: failure.observed }),
+                reason: message,
+                errorCategory: planned.step.kind === "assert" ? ("assertion" as const) : ("environment" as const),
+              }),
+          ...(captured && picture !== null ? { evidencePath: picture.path } : {}),
           durationMs: Date.now() - stepBegan,
         });
         stopped = EARLIER_STEP_FAILED;
@@ -578,7 +542,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
       : { outcome: "blocked" as const, reason: blocked };
   return {
     ...provenance(plan),
-    runId: newUuid(),
+    runId,
     caseUuid: plan.caseUuid,
     tcid: plan.tcid,
     caseName: plan.caseName,

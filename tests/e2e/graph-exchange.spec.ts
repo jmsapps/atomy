@@ -22,7 +22,6 @@ import {
   type AssetSource,
 } from "@atomy/backend";
 import {
-  defaultCheckpoint,
   freezePlan,
   planSuite,
   selectedRows,
@@ -438,14 +437,7 @@ for (const [out, back] of [["workbook", "zip"], ["zip", "workbook"]] as const) {
     const older = await send(reviewer, reviewerWorkspace, back);
 
     const mine = editSteps(author, first, (steps) => [
-      ...steps, { id: "shot", kind: "screenshot", enabled: true, caption: "Filtered list",
-        checkpoint: {
-          ...defaultCheckpoint("shot", "Filtered list"),
-          viewport: { width: 1280, height: 720 },
-          recordedScroll: { x: 0, y: 0 },
-          landmarks: [{ target: { role: "heading", name: "Customers" }, bounds: { x: 40, y: 220, width: 220, height: 40 },
-            visibility: "full", containers: [], fixed: false, required: true, removed: false }],
-        } },
+      ...steps, { ...heading("shot", "Customers"), screenshot: { area: "viewport", caption: "Filtered list" } },
     ]);
     const theirs = editSteps(reviewer, first, (steps) => [...steps, heading("check", "Customers")]);
     const theirBlock = reviewer.saveBlock(blockUuid, {

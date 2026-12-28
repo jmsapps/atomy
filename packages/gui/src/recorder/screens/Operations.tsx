@@ -47,6 +47,24 @@ export function ValueSourceNote({ operation }: { operation: OperationView }) {
   }
 }
 
+export function ScreenshotNote({ operation }: { operation: OperationView }) {
+  const act = useAct();
+  if (!operation.screenshot) return null;
+  return (
+    <small className="source">
+      With a screenshot ·{" "}
+      <button
+        type="button"
+        className="link"
+        aria-label={`Remove screenshot from ${operation.text}`}
+        onClick={() => act("remove-screenshot", operation.key)}
+      >
+        Remove
+      </button>
+    </small>
+  );
+}
+
 export function OperationList({ operations }: { operations: readonly OperationView[] }) {
   const act = useAct();
   return (
@@ -57,13 +75,9 @@ export function OperationList({ operations }: { operations: readonly OperationVi
           <span className="grow">
             {operation.text}
             <ValueSourceNote operation={operation} />
+            <ScreenshotNote operation={operation} />
             {operation.issue !== null && <small className="issue">{operation.issue}</small>}
           </span>
-          {operation.kind === "screenshot" && (
-            <button type="button" className="ghost compact" onClick={() => act("framing", operation.key)}>
-              Framing
-            </button>
-          )}
           <button
             type="button"
             className="ghost compact"

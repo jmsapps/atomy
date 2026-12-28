@@ -2,9 +2,10 @@ import type { ReactNode } from "react";
 import type { CaseRun } from "../manager/useRuns.js";
 import type { ExportResult } from "../manager/useProject.js";
 import { RunResultPanel } from "../workspace/RunResultPanel.js";
+import { ReportFolder } from "./ReportFolder.js";
 import { ToolPage } from "./ToolPage.js";
 
-export function RunPage({ run, running, paused, busy, back, exported, vaultNotice, missingValues, onBack, onCancel, onResume, onAgain, onEditStep, onExport }: {
+export function RunPage({ run, running, paused, busy, back, exported, vaultNotice, missingValues, onBack, onCancel, onResume, onAgain, onEditStep, onExport, onOpenFolder }: {
   run: CaseRun;
   running: boolean;
   paused: string | null;
@@ -19,6 +20,7 @@ export function RunPage({ run, running, paused, busy, back, exported, vaultNotic
   onAgain(): void;
   onEditStep(stepId: string, occurrence?: string): void;
   onExport(runId: string): void;
+  onOpenFolder(folder: string): void;
 }): ReactNode {
   const { summary, target } = run;
   const active = running && !run.past;
@@ -63,7 +65,7 @@ export function RunPage({ run, running, paused, busy, back, exported, vaultNotic
             <button type="button" id="resume-run" onClick={onResume}>Continue</button>
           </div>
         )}
-        {exported !== null && <p role="status">Report folder: <code>{exported.folder}</code></p>}
+        {exported !== null && <ReportFolder folder={exported.folder} busy={busy} onOpen={onOpenFolder} />}
         {summary === null && run.missing.length === 0 && !active && vaultNotice}
         {run.missing.length > 0 && !active ? (
           missingValues

@@ -113,6 +113,7 @@ export function DataPanel(props: DataPanelProps): ReactNode {
                   {props.canBind && (
                     <td>
                       <input
+                        name="run-row"
                         type="checkbox"
                         aria-label={`Run row ${row.id}`}
                         checked={rows.includes(row.id)}

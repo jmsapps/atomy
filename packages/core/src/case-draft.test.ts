@@ -8,7 +8,6 @@ import {
   allSteps,
   createDraft,
   definitionToDraft,
-  dependentSteps,
   dropProvisionalStart,
   draftToDefinition,
   moveSection,
@@ -40,7 +39,6 @@ import {
   numberedSteps,
   findNumberedStep,
   instructionOf,
-  instructionDependents,
   removeInstruction,
   updateInstruction,
   type CaseDraft,
@@ -174,9 +172,6 @@ describe("case draft", () => {
         operator: "visible",
       }),
     ).toBe("Check that the heading “Dashboard” is visible.");
-    expect(generatedInstruction({ id: "d", kind: "screenshot", enabled: true, caption: "the dashboard" })).toBe(
-      "Capture the dashboard.",
-    );
   });
 
   it("prefers an override and falls back to the generated wording", () => {
@@ -361,18 +356,6 @@ describe("sections and cross-section moves (ST-10.2)", () => {
     expect(removeSection(draft, "verify").selectedStepId).toBe("goto-step");
   });
 
-  it("reports what would break before a deletion", () => {
-    let draft = twoSections();
-    draft = insertStep(draft, "verify", {
-      kind: "screenshot",
-      caption: "the dashboard",
-      after: "check-dashboard",
-    }).draft;
-
-    const dependents = dependentSteps(draft, "check-dashboard");
-    expect(dependents.map((step) => step.id)).toEqual(["shot-the-dashboard"]);
-    expect(dependentSteps(draft, "goto-step")).toEqual([]);
-  });
 });
 
 describe("replacing a range with a recording (ST-10.4)", () => {
@@ -389,9 +372,11 @@ describe("replacing a range with a recording (ST-10.4)", () => {
       operator: "visible",
     }).draft;
     draft = insertStep(draft, "steps", {
-      kind: "screenshot",
-      caption: "the dashboard",
-      after: "check-dashboard",
+      kind: "assert",
+      target: { role: "button", name: "Account menu" },
+      property: "visibility",
+      operator: "visible",
+      screenshot: { area: "viewport", caption: "Dashboard" },
     }).draft;
     return draft;
   }
@@ -407,7 +392,7 @@ describe("replacing a range with a recording (ST-10.4)", () => {
       "goto-step",
       "click-sign-in",
       "check-dashboard",
-      "shot-the-dashboard",
+      "check-account-menu",
     ]);
     expect(result.insertedIds).toEqual(["goto-step", "click-sign-in"]);
     // Untouched steps keep their identity and content.
@@ -421,25 +406,11 @@ describe("replacing a range with a recording (ST-10.4)", () => {
     expect(result.draft.selectedStepId).toBe("goto-step");
   });
 
-  it("reports an evidence link that pointed into the replaced range", () => {
-    const result = replaceRange(imported(), ["check-dashboard"], [
-      { kind: "action", action: "click", target: { role: "button", name: "Sign in" } },
-    ]);
-    expect(result.brokenLinks.map((step) => step.id)).toEqual(["shot-the-dashboard"]);
-  });
-
-  it("does not report a link that was replaced along with its target", () => {
-    const result = replaceRange(imported(), ["check-dashboard", "shot-the-dashboard"], [
-      { kind: "action", action: "click", target: { role: "button", name: "Sign in" } },
-    ]);
-    expect(result.brokenLinks).toEqual([]);
-  });
-
   it("replacing with nothing simply removes the range", () => {
     const result = replaceRange(imported(), ["manual-step"], []);
     expect(allSteps(result.draft).map((step) => step.id)).toEqual([
       "check-dashboard",
-      "shot-the-dashboard",
+      "check-account-menu",
     ]);
   });
 
@@ -513,8 +484,14 @@ describe("instruction boundaries", () => {
       operator: "visible",
     });
     draft = check.draft;
-    const shot = insertStep(draft, "steps", { kind: "screenshot", caption: "Dashboard" });
-    draft = updateStep(shot.draft, shot.stepId, { after: check.stepId });
+    const shot = insertStep(draft, "steps", {
+      kind: "assert",
+      target: { role: "button", name: "Account menu" },
+      property: "visibility",
+      operator: "visible",
+      screenshot: { area: "viewport", caption: "Dashboard" },
+    });
+    draft = shot.draft;
     return { draft, ids: [goto.stepId, check.stepId, shot.stepId] };
   }
 
@@ -534,7 +511,7 @@ describe("instruction boundaries", () => {
     expect(resolved.every((instruction) => !ids.includes(instruction.id))).toBe(true);
   });
 
-  it("round-trips a navigation, a check and a checkpoint as one instruction", () => {
+  it("round-trips a navigation and two checks, one with a screenshot, as one instruction", () => {
     const { draft, ids } = recordedStep();
     const grouped = groupIntoInstruction(draft, "steps", ids, {
       text: "Sign in with an administrator account.",
@@ -625,7 +602,7 @@ describe("instruction boundaries", () => {
     expect(instructions[0]!.operationIds).toEqual([ids[1], ids[0], ids[2]]);
   });
 
-  it("gives a duplicated instruction fresh operation ids and relinks its evidence", () => {
+  it("gives a duplicated instruction fresh operation ids and the same screenshot", () => {
     const { draft, ids } = recordedStep();
     const grouped = groupIntoInstruction(draft, "steps", ids, { text: "Sign in." });
 
@@ -640,9 +617,7 @@ describe("instruction boundaries", () => {
     expect(copies.some((id) => ids.includes(id))).toBe(false);
     expect(allSteps(copied.draft).map((step) => step.id)).toEqual([...ids, ...copies]);
 
-    const copiedShot = findStep(copied.draft, copies[2]!)!;
-    expect(copiedShot.after).toBe(copies[1]);
-    expect(findStep(copied.draft, ids[2]!)!.after).toBe(ids[1]);
+    expect(findStep(copied.draft, copies[2]!)!.screenshot).toEqual(findStep(copied.draft, ids[2]!)!.screenshot);
 
     const definition = draftToDefinition(copied.draft, identity);
     expect(validateDefinition(definition as never)).toEqual([]);
@@ -810,8 +785,14 @@ describe("numbered steps (PROJ-02, PROJ-04)", () => {
       operator: "visible",
     });
     draft = check.draft;
-    const shot = insertStep(draft, "steps", { kind: "screenshot", caption: "Dashboard" });
-    draft = updateStep(shot.draft, shot.stepId, { after: check.stepId });
+    const shot = insertStep(draft, "steps", {
+      kind: "assert",
+      target: { role: "button", name: "Account menu" },
+      property: "visibility",
+      operator: "visible",
+      screenshot: { area: "viewport", caption: "Dashboard" },
+    });
+    draft = shot.draft;
     const first = groupIntoInstruction(draft, "steps", [goto.stepId, check.stepId, shot.stepId], {
       text: "Sign in with an administrator account.",
     });
@@ -862,7 +843,7 @@ describe("numbered steps (PROJ-02, PROJ-04)", () => {
       "action",
       "action",
       "assert",
-      "screenshot",
+      "assert",
     ]);
     // Identity is unchanged by the move.
     expect(new Set(allSteps(moved).map((step) => step.id))).toEqual(
@@ -887,9 +868,7 @@ describe("numbered steps (PROJ-02, PROJ-04)", () => {
 
     const originals = new Set(steps[0]!.operations.map((step) => step.id));
     expect(steps[1]!.operations.some((step) => originals.has(step.id))).toBe(false);
-    // The copied evidence link points inside the copy, not back at the original.
-    const copiedShot = steps[1]!.operations.find((step) => step.kind === "screenshot")!;
-    expect(copiedShot.after).toBe(steps[1]!.operations[1]!.id);
+    expect(steps[1]!.operations[2]!.screenshot).toEqual({ area: "viewport", caption: "Dashboard" });
   });
 
   it("deletes every operation of a step together", () => {
@@ -899,19 +878,6 @@ describe("numbered steps (PROJ-02, PROJ-04)", () => {
     expect(allSteps(left)).toHaveLength(1);
     expect(numberedSteps(left).map((entry) => entry.instruction.id)).toEqual([loose]);
     expect(removeInstruction(draft, "nothing")).toBe(draft);
-  });
-
-  it("names what a whole-step deletion would break, and nothing inside it", () => {
-    const { draft, grouped } = twoNumberedSteps();
-    // The screenshot links to the check, and both are inside this step.
-    expect(instructionDependents(draft, grouped)).toEqual([]);
-
-    const steps = numberedSteps(draft);
-    const check = steps[0]!.operations[1]!;
-    const outside = updateStep(draft, steps[1]!.operations[0]!.id, { after: check.id });
-    expect(instructionDependents(outside, grouped).map((step) => step.id)).toEqual([
-      steps[1]!.operations[0]!.id,
-    ]);
   });
 
   it("moves a whole step into another section, keeping its grouping", () => {
@@ -1005,10 +971,14 @@ describe("wording follows what a step does (ST-25.3)", () => {
     expect(isOverrideStale({ ...step, descriptionBasis: "Check something else." } as Step)).toBe(true);
   });
 
-  it("does not flag a screenshot when only its caption changes", () => {
-    const shot = insertStep(createDraft("Accounts"), "steps", { kind: "screenshot", caption: "Accounts" });
+  it("does not flag the wording when only the screenshot changes", () => {
+    const shot = insertStep(createDraft("Accounts"), "steps", {
+      kind: "assert",
+      target: { role: "heading", name: "Accounts" },
+      operator: "visible",
+    });
     const step = numberedSteps(shot.draft)[0]!;
-    const captioned = updateStep(setWording(shot.draft, step.instruction.id, null, "Keep evidence."), shot.stepId, { caption: "Account list" });
+    const captioned = updateStep(setWording(shot.draft, step.instruction.id, null, "Keep evidence."), shot.stepId, { screenshot: { area: "fullPage", caption: "Account list" } });
 
     expect(isOverrideStale(findStep(captioned, shot.stepId)!)).toBe(false);
     const { instruction, operations } = numberedSteps(captioned)[0]!;
@@ -1019,7 +989,7 @@ describe("wording follows what a step does (ST-25.3)", () => {
 describe("three-way combination (ST-16.1, MVP-20, MVP-21)", () => {
   const check: Step = { id: "dashboard", kind: "assert", enabled: true, operator: "visible", target: { role: "heading", name: "Dashboard" } };
   const menu: Step = { id: "menu", kind: "assert", enabled: true, operator: "visible", target: { role: "button", name: "Account menu" } };
-  const shot: Step = { id: "shot", kind: "screenshot", enabled: true, caption: "Dashboard", after: "dashboard" };
+  const shot: Step = { ...check, id: "shot", target: { role: "table", name: "Accounts" }, screenshot: { area: "viewport" } };
   const total: Step = { id: "total", kind: "assert", enabled: true, property: "text", operator: "equals", expected: "1", target: { role: "status", name: "Total" } };
 
   function saved(...steps: Step[]): CaseDefinition {
@@ -1027,7 +997,7 @@ describe("three-way combination (ST-16.1, MVP-20, MVP-21)", () => {
   }
   const ids = (result: Combination): string[] => (result.definition as CaseDefinition).sections[0]!.steps.map((step) => step.id);
 
-  it("keeps a screenshot and a check added at one position, once each, in the chosen order", () => {
+  it("keeps two checks added at one position, once each, in the chosen order", () => {
     const [base, mine, theirs] = [saved(check), saved(check, shot), saved(check, menu)];
     const open = combineRevisions(base, mine, theirs);
     expect(open.unresolved).toEqual(["order:section:main:step:dashboard"]);
@@ -1069,15 +1039,23 @@ describe("three-way combination (ST-16.1, MVP-20, MVP-21)", () => {
     expect(ids(combineRevisions(saved(check, total), saved(check), saved(check, { ...total, expected: "9" }), { "remove:step:total": { side: "mine" } }))).toEqual(["dashboard"]);
   });
 
-  it("renames a colliding addition and repairs a link to a removed check", () => {
+  it("renames a colliding addition", () => {
     const collide = combineRevisions(saved(check), saved(check, menu), saved(check, { ...menu, target: { role: "link", name: "Help" } }));
     expect(new Set(ids(collide)).size).toBe(3);
+  });
 
-    const broken = combineRevisions(saved(check, shot), saved(shot), saved(check, { ...shot, caption: "Edited" }));
-    expect(broken.unresolved).toContain("link:step:shot");
-    const repaired = combineRevisions(saved(check, shot), saved(shot), saved(check, { ...shot, caption: "Edited" }), { "link:step:shot": { value: "" } });
-    expect(repaired.unresolved).toEqual([]);
-    expect((repaired.definition as CaseDefinition).sections[0]!.steps[0]!.after).toBeUndefined();
+  it("merges a screenshot ticked on one side with an edit on the other", () => {
+    const ticked = { ...total, screenshot: { area: "fullPage" as const } };
+    const merged = combineRevisions(saved(total), saved(ticked), saved({ ...total, expected: "2" }));
+    expect(merged.unresolved).toEqual([]);
+    expect((merged.definition as CaseDefinition).sections[0]!.steps[0]).toMatchObject({
+      expected: "2",
+      screenshot: { area: "fullPage" },
+    });
+    expect(merged.changes.find((change) => change.key === "edit:step:total:screenshot")).toMatchObject({
+      base: "No screenshot",
+      mine: "Full page",
+    });
   });
 
   it("compares dataset cells and reports rows a case no longer has", () => {

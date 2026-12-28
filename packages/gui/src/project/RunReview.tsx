@@ -18,12 +18,12 @@ export function RunReview({ review, busy, running, missingValues, onApprove, onL
 
   if (missing.length > 0) {
     return (
-      <Dialog title="Before this run" wide onClose={onClose}>{missingValues}</Dialog>
+      <Dialog title="Before this run" size="wide" onClose={onClose}>{missingValues}</Dialog>
     );
   }
 
   return (
-    <Dialog title={cases === 1 ? "Review run" : "Review selection"} wide onClose={onClose}>
+    <Dialog title={cases === 1 ? "Review run" : "Review selection"} size="wide" onClose={onClose}>
       <div className="stack" aria-label="Run review">
         <p>
           <strong>{caseCount(cases)}</strong>

@@ -222,7 +222,7 @@ try {
     await page.locator("#unsaved-state").waitFor({ state: "detached", timeout: 20_000 });
   }
 
-  await chooseFromMenu("Insert step", "Add step at the end");
+  await chooseFromMenu("Insert", "Add step at the end");
   await page.getByRole("button", { name: "Add check" }).click();
   await page.getByLabel("Element", { exact: true }).fill("Dashboard");
   await page.getByText("More options").click();
@@ -232,20 +232,21 @@ try {
   await saveCase();
   step("added a visibility check in the editor");
 
-  await chooseFromMenu("Insert step", "Add after");
-  await page.getByRole("button", { name: "Add screenshot" }).click();
-  await page.getByLabel("Evidence caption").fill("The sign-in page");
+  await chooseFromMenu("Insert", "Add after");
+  await page.getByRole("button", { name: "Add check" }).click();
+  await page.getByLabel("Element", { exact: true }).fill("Sign in");
+  await page.getByText("More options").click();
+  await page.getByLabel("Element type").selectOption("heading");
+  await page.getByRole("checkbox", { name: "Take a screenshot" }).check();
+  await page.getByLabel("Screenshot caption").fill("The sign-in page");
   await page.getByRole("button", { name: "Save Step" }).click();
-  await expect_(steps.last(), "The sign-in page");
+  await expect_(steps.last(), "Sign in");
   await steps.last().focus();
   for (let index = 0; index < 4; index += 1) await page.keyboard.press("Alt+ArrowUp");
-  await expect_(steps.nth(1), "The sign-in page");
-  await page.getByText("Framing", { exact: true }).click();
-  await page.getByRole("button", { name: "Take it now" }).click();
-  await page.locator("#checkpoint-preview").waitFor({ timeout: 20_000 });
+  await expect_(steps.nth(1), "Sign in");
   await saveCase();
   await goBack();
-  step("captured evidence of the starting view and reordered it with the keyboard");
+  step("added a check that takes a screenshot of the sign-in page and reordered it with the keyboard");
 
   // ---- replay it -------------------------------------------------------------
   const outcome = page.locator("#run-outcome");
@@ -286,6 +287,7 @@ try {
   step(`forced a failure and saw it reported: ${await runResult("Failed")}`);
 
   await page.getByRole("button", { name: "Edit failing step" }).click();
+  await page.locator("#properties :focus").waitFor();
   await expectHeading("Dashboard");
   await page.getByRole("button", { name: "Run again" }).click();
   await runResult("Passed");

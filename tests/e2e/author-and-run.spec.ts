@@ -138,16 +138,14 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
     const page = harness.page;
     await harness.session.start(page);
 
-    // Navigate, confirm a heading check and take one clean screenshot.
     const { panel } = harness;
     await panel.pick(page.getByRole("heading", { name: "Sign in" }));
     await panel.choose("Property", "Text");
+    await panel.check("Take a screenshot");
     await panel.click("Add check");
     await expect
       .poll(() => harness.session.steps().some((entry) => entry.step.kind === "assert"))
       .toBe(true);
-
-    await harness.session.captureCheckpoint(page, { caption: "the sign-in page" });
 
     // REC-03: Save Step collects everything since the last boundary into one
     // numbered instruction, then Stop ends the recording for review.
@@ -181,7 +179,7 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
       const kinds = draft.sections[0]!.steps.map((step) => step.kind);
       expect(kinds).toContain("action");
       expect(kinds).toContain("assert");
-      expect(kinds).toContain("screenshot");
+      expect(draft.sections[0]!.steps.filter((step) => step.screenshot !== undefined)).toHaveLength(1);
       expect(instructions[0]!.operationIds).toEqual(draft.sections[0]!.steps.map((step) => step.id));
 
       // T-1: the published revision is a schema 2 root carrying that boundary.
@@ -201,7 +199,7 @@ test.describe("one reviewed instruction, saved and replayed (ST-3.2)", () => {
       // No secret, and no Atomy control, reached the saved definition.
       const serialized = JSON.stringify(store.readActive(uuid));
       expect(serialized).not.toContain("data-atomy");
-      expect(serialized).not.toContain("Take Screenshot");
+      expect(serialized).not.toContain("Take a screenshot");
       expect(serialized).not.toContain(PRACTICE_ACCOUNT.password);
     } finally {
       await harness.stop();

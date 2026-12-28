@@ -71,6 +71,7 @@ function Kind({ view }: { view: StripView }) {
   return (
     <span className="kind">
       <select
+        name="record-as"
         aria-label="Record as"
         value={view.kind}
         onChange={(event) => send({ type: "set-kind", kind: event.target.value === "block" ? "block" : "case" })}
@@ -80,6 +81,22 @@ function Kind({ view }: { view: StripView }) {
       </select>
       <Icon name="down" />
     </span>
+  );
+}
+
+const PICK_HINTS = {
+  check: "Click the element to check",
+  screenshot: "Click what the picture must show",
+} as const;
+
+function Picking({ purpose }: { purpose: keyof typeof PICK_HINTS }): ReactNode {
+  return (
+    <>
+      <span className="mode" role="status">{PICK_HINTS[purpose]}</span>
+      <button className="ghost" data-first onClick={() => send({ type: "cancel-pick" })}>
+        Cancel
+      </button>
+    </>
   );
 }
 
@@ -140,6 +157,10 @@ function Strip({ view }: { view: StripView }) {
   const drag = useDrag();
   const upright = view.dock === "left" || view.dock === "right";
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && view.picking !== null) {
+      event.preventDefault();
+      return send({ type: "cancel-pick" });
+    }
     const edge = event.altKey && event.shiftKey ? ARROW_EDGES[event.key] : undefined;
     if (edge !== undefined) send({ type: "dock", edge });
     else if (event.key === "Escape") send({ type: "escape" });
@@ -149,7 +170,9 @@ function Strip({ view }: { view: StripView }) {
   return (
     <div className="strip" onKeyDown={onKeyDown}>
       <div className={upright ? "bar upright" : "bar"} role="toolbar" aria-label="Atomy recorder" {...drag}>
-        {view.attention === null ? (
+        {view.picking !== null ? (
+          <Picking purpose={view.picking} />
+        ) : view.attention === null ? (
           <>
             <Kind view={view} />
             <Actions view={view} />

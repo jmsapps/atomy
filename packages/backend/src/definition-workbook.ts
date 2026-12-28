@@ -122,7 +122,7 @@ function assetsOf(definitions: readonly VersionedDefinition[]): Asset[] {
   const found = new Map<string, Asset>();
   for (const definition of definitions) {
     for (const step of stepsIn(definition)) {
-      const baseline = step.checkpoint?.baseline;
+      const baseline = step.screenshot?.baseline;
       if (baseline !== undefined) {
         found.set(baseline.assetId, { assetId: baseline.assetId, sha256: baseline.sha256, mediaType: "image/png" });
       }

@@ -10,8 +10,7 @@ interface WorkbookProblem {
   reason: string;
 }
 
-export function CasePackagePanel({ token, cases, onImported }: {
-  token: string;
+export function CasePackagePanel({ cases, onImported }: {
   cases: readonly LibraryCaseRow[];
   onImported(): void;
 }) {
@@ -26,7 +25,7 @@ export function CasePackagePanel({ token, cases, onImported }: {
   const [busy, setBusy] = useState(false);
 
   function url(path: string, values: Record<string, string> = {}) {
-    return "/case-package/" + path + "?" + new URLSearchParams({ token, ...values });
+    return "/case-package/" + path + "?" + new URLSearchParams(values);
   }
 
   async function perform(action: () => Promise<void>) {
@@ -84,7 +83,7 @@ export function CasePackagePanel({ token, cases, onImported }: {
     <div className="inline-field">
       <label>
         Case to export
-        <select value={caseUuid} onChange={(event) => {
+        <select name="case-to-export" value={caseUuid} onChange={(event) => {
           setCaseUuid(event.target.value);
           setExportReview(null);
         }}>

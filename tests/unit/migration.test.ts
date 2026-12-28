@@ -27,7 +27,7 @@ import {
   type CaseDefinition,
   type GraphSources,
   type RenderingFingerprint,
-  type ScreenshotCheckpoint,
+  type NewStep,
 } from "@atomy/core";
 
 const digest = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
@@ -417,21 +417,11 @@ describe("baseline approval stays explicit", () => {
     fonts: "system",
   };
 
-  const checkpoint: ScreenshotCheckpoint = {
-    id: "shot-1",
-    caption: "the overview",
-    purpose: "visual",
-    framing: "automatic",
-    scope: "viewport",
-    profile: "desktop",
-    viewport: { width: 1280, height: 720 },
-    landmarks: [],
-    required: [],
-    masks: [],
-    onFailure: "warn",
-    mustAlreadyBeInFrame: false,
-    timeoutMs: 5000,
-    recordedScroll: { x: 0, y: 0 },
+  const check: NewStep = {
+    kind: "assert",
+    target: { role: "region", name: "Overview" },
+    operator: "visible",
+    screenshot: { area: "viewport" },
   };
 
   const image = { assetId: "shot-1", sha256: "a".repeat(64) };
@@ -440,7 +430,7 @@ describe("baseline approval stays explicit", () => {
     for (const origin of ["agent", "recorder"] as const) {
       expect(() =>
         approveBaseline(
-          checkpoint,
+          check,
           image,
           { reviewer: origin, approvedAt: "2026-01-01T00:00:00.000Z", sourceRunId: "run-1", actor: { origin, name: origin }, revisionId: "rev-1" },
           FINGERPRINT,
@@ -452,7 +442,7 @@ describe("baseline approval stays explicit", () => {
   it("refuses an approval against an unpublished draft", () => {
     expect(() =>
       approveBaseline(
-        checkpoint,
+        check,
         image,
         {
           reviewer: "QA",
@@ -468,7 +458,7 @@ describe("baseline approval stays explicit", () => {
 
   it("records who approved what, against which revision", () => {
     const approved = approveBaseline(
-      checkpoint,
+      check,
       image,
       {
         reviewer: "QA",

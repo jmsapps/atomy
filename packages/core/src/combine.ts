@@ -5,6 +5,7 @@ import { validateDefinition, type CaseDefinition } from "./definition.js";
 import { uniqueId } from "./ids.js";
 import { groupOperations, groupOwnership, type Instruction } from "./instructions.js";
 import { canonicalJson, type VersionedDefinition } from "./revision-graph.js";
+import type { CheckScreenshot } from "./screenshots.js";
 
 export type Side = "mine" | "theirs";
 
@@ -61,7 +62,7 @@ interface Shape {
 }
 
 const HEAD = "head";
-const EDITABLE = new Set(["name", "description", "value", "expected", "caption"]);
+const EDITABLE = new Set(["name", "description", "value", "expected"]);
 
 function flatten(source: Fields, nested: readonly string[]): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
@@ -182,13 +183,6 @@ function separateCollisions(base: Shape, mine: Shape, theirs: Shape): ReadonlyMa
     for (const [container, keys] of theirs.order) {
       theirs.order.set(container, keys.map((entry) => (entry === key ? next : entry)));
     }
-    if (kind === "step") {
-      for (const [otherKey, entry] of theirs.items) {
-        if (entry.fields["after"] === item.id && !base.items.has(otherKey)) {
-          theirs.items.set(otherKey, { ...entry, fields: { ...entry.fields, after: id } });
-        }
-      }
-    }
     if (kind === "section") {
       const container = `section:${item.id}`;
       for (const [otherKey, entry] of theirs.items) {
@@ -201,7 +195,11 @@ function separateCollisions(base: Shape, mine: Shape, theirs: Shape): ReadonlyMa
   return renamed;
 }
 
-function show(value: unknown): string {
+function show(field: string, value: unknown): string {
+  if (field === "screenshot") {
+    const area = (value as CheckScreenshot | undefined)?.area;
+    return area === undefined ? "No screenshot" : area === "fullPage" ? "Full page" : "Current screen";
+  }
   if (value === undefined) return "Not set";
   return typeof value === "string" ? value : canonicalJson(value);
 }
@@ -210,13 +208,12 @@ const WORDS: Record<string, string> = {
   value: "entered value",
   expected: "expected result",
   target: "action target",
-  checkpoint: "screenshot framing",
+  screenshot: "screenshot",
   description: "instruction",
   blockRef: "block version and follow policy",
   detachedFrom: "detached block",
   instruction: "numbered step grouping",
   dataset: "table pin and rows",
-  after: "linked check",
   enabled: "enabled state",
 };
 
@@ -284,9 +281,9 @@ export function combineRevisions(
           side,
           conflict,
           label: `${label(key)}: ${fieldWords(name)}`,
-          base: show(b),
-          mine: show(m),
-          theirs: show(t),
+          base: show(name, b),
+          mine: show(name, m),
+          theirs: show(name, t),
           ...(conflict && EDITABLE.has(name) ? { editable: true } : {}),
         });
         if (conflict) value = choice.value ?? (choice.side === "theirs" ? t : m);
@@ -407,25 +404,6 @@ export function combineRevisions(
     if (orphaned || !listed.has(key)) problems.push(`${label(key)} has no place in the result; keep its section or remove it`);
   }
 
-  const stepIds = new Set([...merged.keys()].filter((key) => key.startsWith("step:")).map((key) => merged.get(key)!.id));
-  for (const [key, item] of merged) {
-    const after = item.fields["after"];
-    if (!key.startsWith("step:") || typeof after !== "string" || after === "" || stepIds.has(after)) continue;
-    const { choice } = propose({
-      key: `link:${key}`,
-      type: "link",
-      side: "both",
-      conflict: true,
-      label: `${label(key)} is linked to a check that is no longer present`,
-      options: [
-        { id: "", label: "Remove the link" },
-        ...[...merged].filter(([other]) => other.startsWith("step:") && other !== key && merged.get(other)!.fields["kind"] === "assert").map(([other, entry]) => ({ id: entry.id, label: label(other) })),
-      ],
-    });
-    const { after: _broken, ...fields } = item.fields;
-    if (choice.value !== undefined) merged.set(key, { ...item, fields: choice.value === "" ? fields : { ...fields, after: choice.value } });
-  }
-
   const ordered = (container: string): Item[] => (order.get(container) ?? []).flatMap((key) => merged.get(key) ?? []);
   const stepsOf = (container: string): { steps: Step[]; instructions?: readonly Instruction[] } => {
     const owners = new Map<string, string>();
@@ -507,13 +485,13 @@ function invalidateBaselines(
   const before = flat(mine);
   const after = flat(result);
   const review = (step: Step): Step => {
-    const baseline = step.checkpoint?.baseline;
+    const baseline = step.screenshot?.baseline;
     if (baseline?.approved !== true) return step;
     const index = after.findIndex((entry) => entry.id === step.id);
     const previous = before.findIndex((entry) => entry.id === step.id);
     if (previous >= 0 && same(after.slice(0, index + 1), before.slice(0, previous + 1))) return step;
     notices.push(`${instructionFor(step)}: the screenshot baseline needs approval again`);
-    return { ...step, checkpoint: { ...step.checkpoint!, baseline: { ...baseline, approved: false } } };
+    return { ...step, screenshot: { ...step.screenshot!, baseline: { ...baseline, approved: false } } };
   };
   return result.kind === "case"
     ? { ...result, sections: result.sections.map((section) => ({ ...section, steps: section.steps.map(review) })) }

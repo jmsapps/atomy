@@ -1,7 +1,7 @@
-# Walkthrough: a customer edit with evidence
+# Walkthrough: a customer edit with a screenshot
 
 Twenty minutes, from an empty project to a saved case that edits a customer, checks the
-result and captures evidence. Uses the Vite React practice app.
+result and takes a screenshot. Uses the Vite React practice app.
 
 Start the practice app and Atomy as in the [LOGIN-001 quickstart](quickstart-login-001.md)
 and create a project whose URL is `http://127.0.0.1:5174/login`.
@@ -20,40 +20,27 @@ values you type are kept as test data with the step.
 
 A typed password is never kept that way. Atomy offers to save it to your vault instead.
 
-## 3. Check the result
+## 3. Check the result and take a screenshot
 
 Ctrl+click the `Customer saved.` notice. In the side panel, set **Property** to
-**Visibility** and choose **Add check**.
-
-## 4. Capture evidence
-
-Scroll to the view you want and click **Take Screenshot**. Atomy captures the page without
-moving it and masks passwords and saved values. It also remembers what was on screen, so
-a replay can find the same view again.
+**Visibility**, tick **Take a screenshot** and choose **Add check**. A small thumbnail
+confirms it, with passwords and saved values masked.
 
 Click **Save Step**, confirm, then **Stop**. Name the case `Edit a customer`, use the ID
 `CUST-001` and save it.
 
-## 5. Choose what the screenshot must show
+## 4. Change the caption
 
 In the Atomy window, open the details of `CUST-001` and choose **Edit**. Expand the second
-step, select its screenshot and open **Framing**. Tick **Must show** for anything the image
-has to contain and **Ignore** for anything that does not matter. Choose **Save**.
+step and select the check. Under **Take a screenshot** you can write a caption, or tick
+**Full page** when what you are checking is taller than the screen. Choose **Save**.
 
-**Take it again** replaces the image from the open browser and keeps those choices.
+## 5. Run it
 
-## 6. Run it
+Go back and click **Run** on the row. Atomy does the check, scrolls the notice into view
+wherever it is now, then takes the picture. Each run keeps its own.
 
-Go back and click **Run** on the row. Atomy finds the remembered items wherever they are
-now, scrolls to bring them into view and then captures.
+## 6. See it fail
 
-## 7. Move the layout
-
-Go to `/fixtures` on the practice app, set **Extra spacing above the heading** to 600 and
-run again. The screenshot step still passes, because Atomy found the view again.
-
-Now remove an item you marked **Must show**, for example with **Remove the account menu**
-on the fixtures page, and run once more. The step fails and names what it could not find.
-
-If fewer than half of the remembered items are left and none was marked **Must show**, the
-result says **Framing changed**, names what is missing and still keeps the image.
+Edit the case and change the check's **Element** to something the page does not have. Save
+and run again. The step fails and Atomy still keeps a picture of the screen as it was.

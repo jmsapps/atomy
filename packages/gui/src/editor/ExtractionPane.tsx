@@ -1,7 +1,6 @@
-import { dependentSteps, instructionFor, instructionText, type Step } from "@atomy/core";
+import { instructionFor, instructionText, type Step } from "@atomy/core";
 import { useState, type ReactNode } from "react";
 import type { Workspace } from "../workspace/useWorkspace.js";
-import { stepLabel } from "./labels.js";
 
 export function ExtractionPane({ workspace, chosen, blockNames, busy, onExtract, onCancel }: {
   workspace: Workspace;
@@ -11,21 +10,13 @@ export function ExtractionPane({ workspace, chosen, blockNames, busy, onExtract,
   onExtract(name: string, stepIds: readonly string[]): void;
   onCancel(): void;
 }): ReactNode {
-  const { steps, draft } = workspace;
+  const { steps } = workspace;
   const picked = new Set(chosen);
   const first = steps.find((step) => step.operations.some((operation) => picked.has(operation.id)));
   const [name, setName] = useState(
     first === undefined ? "" : instructionText(first.instruction, first.operations).replace(/[.!?]+$/, "").slice(0, 60),
   );
   const operations = steps.flatMap((step) => step.operations).filter((operation) => picked.has(operation.id));
-  const affected = [
-    ...new Map(
-      operations
-        .flatMap((operation) => dependentSteps(draft, operation.id))
-        .filter((step) => !picked.has(step.id))
-        .map((step) => [step.id, step]),
-    ).values(),
-  ];
   const taken = blockNames.some((entry) => entry.toLowerCase() === name.trim().toLowerCase());
   const problem = problemWith(workspace, chosen);
 
@@ -36,6 +27,7 @@ export function ExtractionPane({ workspace, chosen, blockNames, busy, onExtract,
       <label>
         Block name
         <input
+          name="block-name"
           type="text"
           autoComplete="off"
           value={name}
@@ -51,12 +43,6 @@ export function ExtractionPane({ workspace, chosen, blockNames, busy, onExtract,
         </ol>
       </div>
       <small>This case will follow the latest version of the block.</small>
-      {affected.length > 0 && (
-        <p className="notice warn" id="extract-links">
-          {affected.map((step) => stepLabel(steps, step.id)).join(", ")} {affected.length === 1 ? "is" : "are"} linked
-          to these steps and will need a new link.
-        </p>
-      )}
       {problem !== null && <p className="error" role="alert">{problem}</p>}
       <div className="split">
         <button type="button" className="ghost" onClick={onCancel}>Cancel</button>

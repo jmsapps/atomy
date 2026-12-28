@@ -37,6 +37,15 @@ export function Check({ screen }: { screen: CheckScreen }) {
           choices={[{ value: "", label: "Whole page" }, ...screen.refinements]}
         />
       )}
+      <div className="stack picture">
+        <CheckField label="Take a screenshot" field="screenshot" value={screen.screenshot.on} />
+        {screen.screenshot.on && (
+          <>
+            <CheckField label="Full page" field="fullPage" value={screen.screenshot.fullPage} />
+            <small>{screen.screenshot.note}</small>
+          </>
+        )}
+      </div>
       {screen.problem !== null && (
         <p className="notice bad" role="alert">
           {screen.problem}

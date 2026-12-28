@@ -21,12 +21,12 @@ export interface GraphEntity {
   readonly definition: EntityDefinition;
 }
 
-/** SHOT: an approved image a visual checkpoint compares against. */
+/** SHOT: an approved image a check's screenshot compares against. */
 export interface GraphAsset {
   readonly assetId: string;
   readonly sha256: string;
-  /** The checkpoint that asked for it, for a readable diagnostic. */
-  readonly checkpointId: string;
+  /** The check that asked for it, for a readable diagnostic. */
+  readonly stepId: string;
 }
 
 export interface GraphRoot {
@@ -110,18 +110,18 @@ export function collectGraph(
 
   const takeAssets = (definition: EntityDefinition, where: string): void => {
     for (const step of stepsOf(definition)) {
-      const baseline = step.checkpoint?.baseline;
+      const baseline = step.screenshot?.baseline;
       if (baseline === undefined) continue;
       if (seenAssets.has(baseline.assetId)) continue;
       seenAssets.add(baseline.assetId);
       if (!baseline.approved) {
-        problems.push(`${where} checkpoint ${step.checkpoint!.id} has a baseline that is not approved`);
+        problems.push(`${where} check ${step.id} has a baseline that is not approved`);
         continue;
       }
       assets.push({
         assetId: baseline.assetId,
         sha256: baseline.sha256,
-        checkpointId: step.checkpoint!.id,
+        stepId: step.id,
       });
     }
   };

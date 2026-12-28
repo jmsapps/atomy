@@ -112,7 +112,6 @@ function isClear(preview: CollectionPreviewEvent): boolean {
 }
 
 export function useRuns(server: Server, options: {
-  token: string;
   projectId: string | null;
   showing: string;
   cases: readonly LibraryCaseRow[];
@@ -239,7 +238,7 @@ export function useRuns(server: Server, options: {
 
   const reviewImported = async (target: RunTarget): Promise<boolean> => {
     const response = await fetch(
-      REVIEW_PATH + new URLSearchParams({ token: latest.current.token, case: target.caseUuid }),
+      REVIEW_PATH + new URLSearchParams({ case: target.caseUuid }),
     );
     const found = (await response.json()) as {
       required?: boolean;
@@ -305,7 +304,6 @@ export function useRuns(server: Server, options: {
       if (imported === null) return;
       const { target, revisionId, origin } = imported;
       const query = new URLSearchParams({
-        token: latest.current.token,
         case: target.caseUuid,
         revision: revisionId,
         origin,

@@ -25,10 +25,8 @@ export interface CaseEditorProps {
   readonly editing: CaseEditing;
   readonly blocks: readonly BlockSummary[];
   readonly values: readonly CredentialEntry[];
-  readonly token: string;
   readonly groupName: string;
   readonly back: string;
-  readonly windowOpen: boolean;
   readonly running: boolean;
   readonly focus: EditorFocus | null;
   onFocused(): void;
@@ -83,7 +81,6 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
   const [child, setChild] = useState<BlockChild | null>(null);
   const [reveal, setReveal] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
-  const [deleting, setDeleting] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
 
   const issues = steps.flatMap((step) =>
@@ -128,9 +125,15 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
   };
 
   const recordingBusy = editing.recorder?.mode === "recording" || editing.recorder?.mode === "paused";
-  const canRecord =
-    openCase?.activeRevisionId != null && !draft.dirty && shared?.from?.draft.dirty !== true && !server.busy && !recordingBusy;
-  const recordHint = canRecord ? undefined : draft.dirty ? "Save first" : undefined;
+  const recordHint =
+    draft.dirty || openCase?.activeRevisionId == null
+      ? "Save first"
+      : shared?.from?.draft.dirty === true
+        ? "Save the case first"
+        : recordingBusy
+          ? "Already recording"
+          : undefined;
+  const canRecord = recordHint === undefined && !server.busy;
 
   const recordAt = (boundary: Placement | "replace"): void => {
     if (selectedStep === undefined) return;
@@ -148,11 +151,6 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
   const extract = (name: string, stepIds: readonly string[], from?: CaseDraft): void => {
     setPane(SELECTION);
     editing.extract(name, stepIds, from);
-  };
-
-  const remove = (instructionId: string): void => {
-    if (workspace.stepDependents(instructionId).length > 0) setDeleting(instructionId);
-    else workspace.removeNumberedStep(instructionId);
   };
 
   const editBlock = (block: BlockSummary): void => {
@@ -196,7 +194,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
             ? (["before", "after"] as const).map((placement) => ({
                 label: `Record ${placement}`,
                 hint: recordHint,
-                disabled: !canRecord || shared !== null,
+                disabled: !canRecord,
                 onSelect: () => recordAt(placement),
               }))
             : []),
@@ -261,7 +259,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
                 { label: `Delete ${stepLabel(steps, acting.id)}`, danger: true, onSelect: () => workspace.remove(acting.id) },
               ]
             : []),
-          { label: "Delete step", danger: true, divided: true, onSelect: () => remove(selectedStep.instruction.id) },
+          { label: "Delete step", danger: true, divided: true, onSelect: () => workspace.removeNumberedStep(selectedStep.instruction.id) },
         ];
 
   const leave = (): void => {
@@ -347,9 +345,6 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
         step={selectedStep}
         operation={selected}
         values={values}
-        token={props.token}
-        canRecapture={props.windowOpen}
-        onRecapture={async (checkpoint) => (await server.send({ type: "recapture-checkpoint", checkpoint })).ok}
         blockDetails={
           reference?.kind === "block" && (
             <BlockUse
@@ -454,7 +449,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
               onExtracting={(stepIds) => setPane({ kind: "extract", stepIds })}
               insert={
                 pane.kind === "extract" ? null : (
-                  <Menu label="Insert step" className="secondary compact accent" items={insertItems} />
+                  <Menu label="Insert" className="secondary compact accent" items={insertItems} />
                 )
               }
               actions={<Menu label="Step actions" className="ghost compact" align="left" items={actionItems} />}
@@ -490,29 +485,6 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
                 }}
               >
                 Discard changes
-              </button>
-            </div>
-          </div>
-        </Dialog>
-      )}
-      {deleting !== null && (
-        <Dialog title="Delete this step?" onClose={() => setDeleting(null)}>
-          <div className="stack" id="broken-links">
-            <p>
-              {workspace.stepDependents(deleting).map((step) => stepLabel(steps, step.id)).join(", ")} shows the result
-              of this step and will need a new link.
-            </p>
-            <div className="split">
-              <button type="button" className="ghost" onClick={() => setDeleting(null)}>Keep step</button>
-              <button
-                type="button"
-                className="destructive"
-                onClick={() => {
-                  workspace.removeNumberedStep(deleting);
-                  setDeleting(null);
-                }}
-              >
-                Delete step
               </button>
             </div>
           </div>

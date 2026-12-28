@@ -345,8 +345,6 @@ test("reopens a repeated block failure from a saved batch and returns to it (ST-
   const cli = spawnSync(process.execPath, [CLI, "run", "--workspace", file, "--case", "A-FAIL", "--profile", VITE_URL, "--json"], { encoding: "utf8" });
   expect(JSON.parse(cli.stdout)).toMatchObject({ outcome: "failed", counts: { failed: 1, passed: 0 } });
   await page.reload();
-  await page.getByRole("button", { name: "Open Practice" }).click();
-  await openNewestBatch(page);
   await expect(page.getByRole("region", { name: "Batch result" })).toContainText("Rows: 1 Failed · 1 Passed");
   await expect(rows).toHaveCount(3);
 });

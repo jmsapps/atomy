@@ -1,5 +1,6 @@
 import type { LibraryCaseRow } from "@atomy/core";
 import { useState, type ReactNode } from "react";
+import { ReportFolder } from "../project/ReportFolder.js";
 
 export interface ReportsPanelProps {
   readonly cases: readonly LibraryCaseRow[];
@@ -12,6 +13,7 @@ export interface ReportsPanelProps {
   } | null;
   onExport(caseUuids: readonly string[]): void;
   onInstructions(caseUuids: readonly string[]): void;
+  onOpenFolder(folder: string): void;
 }
 
 /** REPORT-02: choose cases, export one reviewed folder, see where it went. */
@@ -52,6 +54,7 @@ export function ReportsPanel(props: ReportsPanelProps): ReactNode {
                 <tr key={row.uuid}>
                   <td>
                     <input
+                      name="include-case"
                       type="checkbox"
                       aria-label={`Include ${row.tcid}`}
                       checked={selected[row.uuid] === true}
@@ -101,9 +104,7 @@ export function ReportsPanel(props: ReportsPanelProps): ReactNode {
         {props.result !== null && (
           <div id="export-result">
             <p className="status-open">The report folder is ready.</p>
-            <p className="muted" id="export-folder">
-              <code>{props.result.folder}</code>
-            </p>
+            <ReportFolder folder={props.result.folder} busy={props.busy} onOpen={props.onOpenFolder} />
             <table className="grid" aria-label="Exported cases">
               <thead>
                 <tr>

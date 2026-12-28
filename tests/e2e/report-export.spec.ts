@@ -7,16 +7,18 @@ import { join } from "node:path";
 import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import {
   editCase,
-  expandStep,
+  expectOutcome,
   goBack,
   insertStep,
   openExchange,
   openProject,
   runCase,
   saveCase,
+  seedCase,
   startPreparedRecording,
   stepAction,
   stepRows,
+  visibleStep,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { PRACTICE_SHEETS, seedPracticeCases, writeWorkbook } from "../support/workbooks.js";
@@ -85,12 +87,6 @@ async function recordAfterLastStep(page: Page): Promise<void> {
   await startPreparedRecording(page, editor);
 }
 
-async function openFraming(page: Page): Promise<void> {
-  await stepRows(page).filter({ hasText: "Capture" }).click();
-  await page.locator("#landmark-review summary").click();
-  await expect(page.locator("#checkpoint-preview")).toBeVisible();
-}
-
 async function runLogin(page: Page): Promise<void> {
   await goBack(page);
   await runCase(page, "LOGIN-001");
@@ -111,10 +107,10 @@ for (const target of TARGETS) {
     test("exports a mixed selection that still works after it is moved (AT-18)", async ({ page }) => {
       await automateLoginCase(page, target.url);
       await recordAfterLastStep(page);
-      await editor.controller.page!.getByRole("heading", { name: "Dashboard" }).waitFor();
       await editor.panel.press("Take Screenshot");
-      await stopRecording(editor, page, "Capture the dashboard.");
-      await openFraming(page);
+      await editor.controller.page!.getByRole("heading", { name: "Overview" }).click();
+      await editor.panel.waitForText("Check with screenshot added", "toast");
+      await stopRecording(editor, page, "Check the overview.");
       await saveCase(page);
       await runLogin(page);
 
@@ -156,6 +152,8 @@ for (const target of TARGETS) {
         }
       }
 
+      expect(filesUnder(join(moved, "login/login-001")).filter((path) => path.endsWith(".png"))).toHaveLength(1);
+
       // AT-18: neither session value appears anywhere in the folder.
       for (const path of filesUnder(moved)) {
         const bytes = readFileSync(path);
@@ -164,85 +162,82 @@ for (const target of TARGETS) {
       }
     });
 
-    test("the framing warning a reviewer sees is the one the report carries (AT-23)", async ({
-      page,
-    }) => {
+    test("the reason a screenshot is missing is the same in Atomy and the report (AT-23)", async ({ page }) => {
       await automateLoginCase(page, target.url);
-      const targetPage = editor.controller.page!;
+      const uuid = store.findByTcid(editor.workspaceId, "LOGIN-001")!.uuid;
+      const saved = store.readActive(uuid)!;
+      store.saveSnapshot(uuid, {
+        ...saved,
+        sections: saved.sections.map((section, index) =>
+          index < saved.sections.length - 1
+            ? section
+            : {
+                ...section,
+                steps: [
+                  ...section.steps,
+                  { id: "echo", kind: "action", enabled: true, action: "goto", value: "/dashboard?splitAccountEcho=yes" },
+                  {
+                    id: "overview",
+                    kind: "assert",
+                    enabled: true,
+                    property: "visibility",
+                    operator: "visible",
+                    target: { role: "heading", name: "Overview" },
+                    screenshot: { area: "viewport" },
+                  },
+                ],
+              },
+        ),
+      });
+      await openProject(page, editor);
+      await runCase(page, "LOGIN-001");
+      await expect(page.locator("#run-outcome")).toContainText("Failed", { timeout: 90_000 });
 
-      // Record the rest of the journey: the case narrows the list before it captures.
-      await recordAfterLastStep(page);
-      await targetPage.getByRole("button", { name: "Customers" }).click();
-      await targetPage.getByRole("button", { name: "View Ada Fairweather" }).waitFor();
-      await targetPage.getByLabel("Search customers").fill("Ada");
-      // The value commits when focus leaves the control.
-      await targetPage.getByLabel("Search customers").press("Tab");
-      await expect(targetPage.getByRole("button", { name: "View Bruno Castellan" })).toHaveCount(0);
-      await editor.panel.press("Take Screenshot");
-      await stopRecording(editor, page, "Find a customer.");
+      const reason =
+        "The check passed, but the screenshot could not be taken: a saved value shown on this page could not be hidden from the picture.";
+      await expect(page.getByRole("table", { name: "Run results" })).toContainText(reason);
 
-      await targetPage.getByLabel("Search customers").fill("");
-      await targetPage.getByRole("button", { name: "View Esme Lindqvist" }).waitFor();
-      await expandStep(page, 3);
-      await openFraming(page);
-      await page.getByRole("button", { name: "Take it again" }).click();
-      await expect(page.getByRole("checkbox", { name: "Remove View Dmitri Vasquez" })).toBeVisible();
-
-      // Keep four rows that the saved frame can be judged by. Only Ada survives the
-      // search the case performs, so the run sees one of four.
-      const rows = page.locator("#landmark-review table tbody tr");
-      const detected = await rows.evaluateAll((nodes) =>
-        nodes.map((node) => node.querySelector("td")!.textContent!.trim()),
-      );
-      const keep: number[] = [];
-      const kept: string[] = [];
-      for (const [index, label] of detected.entries()) {
-        if (kept.length === 4) break;
-        if (!label.startsWith("View ") || label.endsWith("(fixed)")) continue;
-        keep.push(index);
-        kept.push(label);
-      }
-      expect(kept, `four customer rows among ${detected.join(", ")}`).toEqual([
-        "View Ada Fairweather",
-        "View Bruno Castellan",
-        "View Cleo Nakamura",
-        "View Dmitri Vasquez",
-      ]);
-      for (const index of detected.keys()) {
-        if (!keep.includes(index)) {
-          await rows.nth(index).getByRole("checkbox", { name: /^Remove / }).check();
-        }
-      }
-      const gone = kept.slice(1);
-
-      await saveCase(page);
-      await runLogin(page);
-
-      // SHOT-04: the editor says how much of the saved framing survived.
-      const results = page.getByRole("table", { name: "Run results" });
-      await expect(results).toContainText("Framing changed: 1 of 4");
-      const warning = (await results
-        .locator("tr", { hasText: "Framing changed" })
-        .first()
-        .textContent())!;
-      const shown = /Framing changed: [^|]*?\)/.exec(warning)![0];
-      for (const name of gone) expect(shown).toContain(name);
-
-      const moved = join(root, "framing-report");
       const folder = await exportCases(page, ["LOGIN-001"]);
-      cpSync(folder, moved, { recursive: true });
-      rmSync(folder, { recursive: true, force: true });
-
-      // AT-23: the reader offline sees the same warning, word for word.
-      const document_ = readFileSync(join(moved, "login/login-001", "Results.md"), "utf8");
-      expect(document_).toContain(shown);
-
+      expect(readFileSync(join(folder, "login/login-001", "Results.md"), "utf8")).toContain(reason);
       const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.readFile(join(moved, "Test-Results.xlsx"));
-      expect(workbook.getWorksheet("Login")!.getRow(2).getCell(8).text).toContain(shown);
-
-      // The image is still written: a changed frame is a warning, never a failure.
-      expect(filesUnder(join(moved, "login/login-001")).some((p) => p.endsWith(".png"))).toBe(true);
+      await workbook.xlsx.readFile(join(folder, "Test-Results.xlsx"));
+      expect(workbook.getWorksheet("Login")!.getRow(2).getCell(8).text).toContain(reason);
+      expect(filesUnder(join(folder, "login/login-001")).some((path) => path.endsWith(".png"))).toBe(false);
     });
   });
 }
+
+test("opens the exported folder from the run page, and explains when it is gone", async ({ page }) => {
+  await editor.stop();
+  const opened: string[] = [];
+  editor = await startEditor({
+    store,
+    reportsRoot: join(root, "reports"),
+    openFolder: async (folder) => void opened.push(folder),
+  });
+  seedCase(editor, {
+    tcid: "OPEN-1",
+    name: "Sign-in page",
+    steps: [
+      { id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` },
+      visibleStep("heading", "Sign in"),
+    ],
+  });
+  await openProject(page, editor);
+  await runCase(page, "OPEN-1");
+  await expectOutcome(page, "Passed");
+  const openFolder = page.getByRole("button", { name: "Open folder" });
+  await expect(openFolder).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Export this run" }).click();
+  await openFolder.click();
+  const folder = (await page.locator("#export-folder").textContent())!.trim();
+  await expect.poll(() => opened).toEqual([folder]);
+  await page.setViewportSize({ width: 1280, height: 620 });
+  await page.screenshot({ path: test.info().outputPath("open-folder.png") });
+
+  rmSync(folder, { recursive: true });
+  await openFolder.click();
+  await expect(page.locator("#editor-error")).toContainText("This report folder was moved or deleted.");
+  expect(opened).toEqual([folder]);
+});

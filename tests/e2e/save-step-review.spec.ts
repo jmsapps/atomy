@@ -90,27 +90,34 @@ test.describe("reviewing a step before it is saved (ST-23.3, REC-03)", () => {
     expect(fills.map((step) => step.value)).toEqual(["still-focused@example.test"]);
   });
 
-  test("keeps the wording and caption confirmed, and what each action does", async () => {
+  test("keeps the wording and screenshot caption confirmed, and what each action does", async () => {
     const target = await recordOnLogin();
     const { panel } = editor;
     await target.getByRole("button", { name: "Show recovery options" }).click();
     await panel.press("Take Screenshot");
+    await target.getByLabel("Recovery email", { exact: true }).click();
+    await panel.waitForText("Check with screenshot added", "toast");
     await panel.press("Save Step");
     await panel.waitForTitle("Save Step 1");
 
     await panel.fill("Action 1 instruction", "Go to the sign-in page.");
     await panel.fill("Action 2 instruction", "Reveal the recovery form.");
-    await panel.fill("Evidence caption", "The form before submitting");
+    await panel.fill("Screenshot caption", "The form before submitting");
     await panel.click("Save Step");
 
-    const [opening, click, screenshot] = steps();
+    const [opening, click, check] = steps();
     expect(opening).toMatchObject({ action: "goto", value: `${VITE_URL}/login`, description: "Go to the sign-in page." });
     expect(click).toMatchObject({
       action: "click",
       target: { role: "button", name: "Show recovery options" },
       description: "Reveal the recovery form.",
     });
-    expect(screenshot).toMatchObject({ kind: "screenshot", caption: "The form before submitting" });
+    expect(check).toMatchObject({
+      kind: "assert",
+      property: "visibility",
+      operator: "visible",
+      screenshot: { area: "viewport", caption: "The form before submitting" },
+    });
   });
 
   test("continues with exactly one new action and no Resume", async () => {

@@ -58,7 +58,7 @@ export type CredentialAlias = (typeof CREDENTIAL_ALIASES)[number];
 
 const CREDENTIAL_REFERENCE = /^\{credential:\s*([^}]+)\}$/;
 const ACTION_NAMES = new Set(["goto", "fill", "click", "select", "check", "uncheck", "press", "scrollUntil"]);
-const STEP_KINDS = new Set(["action", "assert", "screenshot", "block", "manual"]);
+const STEP_KINDS = new Set(["action", "assert", "block", "manual"]);
 
 /**
  * Anything that looks like a credential typed in by hand. DATA-03 forbids a literal

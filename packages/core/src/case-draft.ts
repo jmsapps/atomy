@@ -1,6 +1,6 @@
 import { optionLabels, validateAssertion, type AssertProperty } from "./assertions.js";
 import type { BlockDefinition } from "./blocks.js";
-import type { ScreenshotCheckpoint } from "./screenshots.js";
+import type { CheckScreenshot } from "./screenshots.js";
 import { newUuid, uniqueId } from "./ids.js";
 import { credentialReferenceId } from "./credentials.js";
 import { SCHEMA_VERSION } from "./definition.js";
@@ -14,7 +14,7 @@ import {
 import type { BlockBinding } from "./blocks.js";
 import type { DatasetBinding } from "./datasets.js";
 
-export type StepKind = "action" | "assert" | "screenshot" | "block" | "manual";
+export type StepKind = "action" | "assert" | "block" | "manual";
 export type ActionName =
   | "goto"
   | "fill"
@@ -63,7 +63,7 @@ export interface Step {
   readonly property?: AssertProperty;
   readonly operator?: AssertOperator;
   readonly expected?: string;
-  readonly caption?: string;
+  readonly screenshot?: CheckScreenshot | undefined;
   /** CHECK-01: compare the dropdown's options in the order they are offered. */
   readonly requireOrder?: boolean;
   /** ASSERT-01 text options; both default to the spec's defaults. */
@@ -85,10 +85,6 @@ export interface Step {
   readonly provisional?: boolean;
   /** A containing region that disambiguates the target. */
   readonly scope?: StepTarget;
-  /** SHOT-02: the saved framing settings for a screenshot step. */
-  readonly checkpoint?: ScreenshotCheckpoint;
-  /** ASSERT-03: a checkpoint linked to the check it follows. */
-  readonly after?: string;
   /**
    * MVP-32: stop in front of this operation during interactive diagnostic replay.
    * It is a breakpoint, not content: it adds no step, no instruction text and no
@@ -230,7 +226,7 @@ function mapSection(
 
 export interface NewStep {
   readonly kind: StepKind;
-  readonly checkpoint?: ScreenshotCheckpoint;
+  readonly screenshot?: CheckScreenshot | undefined;
   readonly unresolved?: boolean;
   readonly ambiguous?: boolean;
   readonly scope?: StepTarget;
@@ -240,7 +236,6 @@ export interface NewStep {
   readonly property?: AssertProperty;
   readonly operator?: AssertOperator;
   readonly expected?: string;
-  readonly caption?: string;
   readonly description?: string;
   readonly blockRef?: BlockBinding;
   readonly bindings?: Readonly<Record<string, string>>;
@@ -249,7 +244,6 @@ export interface NewStep {
 
 function baseIdFor(step: NewStep): string {
   if (step.kind === "assert") return `check-${step.target?.name ?? step.property ?? "step"}`;
-  if (step.kind === "screenshot") return `shot-${step.caption ?? "view"}`;
   if (step.kind === "manual") return "manual-step";
   if (step.kind === "block") return `block-${step.blockRef?.id ?? "shared"}`;
   return `${step.action ?? "action"}-${step.target?.name ?? step.target?.label ?? "step"}`;
@@ -485,19 +479,12 @@ export function duplicateInstruction(
   if (operations.length === 0) return { draft, instructionId: null };
 
   const taken = new Set(allSteps(draft).map((step) => step.id));
-  const renamed = new Map<string, string>();
-  for (const operation of operations) {
+  const copies: Step[] = operations.map((operation) => {
     const id = uniqueId(operation.id, taken, "step");
     taken.add(id);
-    renamed.set(operation.id, id);
-  }
-
-  const copies: Step[] = operations.map((operation) => {
-    const id = renamed.get(operation.id)!;
     return {
       ...operation,
       id,
-      ...(operation.after === undefined ? {} : { after: renamed.get(operation.after) ?? operation.after }),
       ...(operation.occurrenceId === undefined ? {} : { occurrenceId: id }),
     };
   });
@@ -660,16 +647,13 @@ export function moveStepToSection(
 export interface RangeReplacement {
   readonly draft: CaseDraft;
   readonly insertedIds: readonly string[];
-  /** Steps whose evidence link pointed at something the replacement removed. */
-  readonly brokenLinks: readonly Step[];
 }
 
 /**
  * EDIT-02: replace a selected range with recorded steps.
  *
  * The replacement lands where the range was. Steps outside the range keep their
- * identity, and any evidence link into the range is reported so it can be reconciled
- * explicitly rather than silently dropped.
+ * identity.
  */
 export function replaceRange(
   draft: CaseDraft,
@@ -677,15 +661,12 @@ export function replaceRange(
   replacements: readonly NewStep[],
 ): RangeReplacement {
   const removing = new Set(stepIds);
-  if (removing.size === 0) return { draft, insertedIds: [], brokenLinks: [] };
+  if (removing.size === 0) return { draft, insertedIds: [] };
 
   const section = draft.sections.find((entry) => entry.steps.some((step) => removing.has(step.id)));
-  if (section === undefined) return { draft, insertedIds: [], brokenLinks: [] };
+  if (section === undefined) return { draft, insertedIds: [] };
 
   const at = section.steps.findIndex((step) => removing.has(step.id));
-  const brokenLinks = allSteps(draft).filter(
-    (step) => step.after !== undefined && removing.has(step.after) && !removing.has(step.id),
-  );
 
   const owner = groupOwnership(section).owners.get(stepIds[0] ?? "");
   const taken = new Set(allSteps(draft).map((step) => step.id));
@@ -713,7 +694,6 @@ export function replaceRange(
   return {
     draft: { ...next, selectedStepId: insertedIds[0] ?? null },
     insertedIds,
-    brokenLinks,
   };
 }
 
@@ -814,25 +794,6 @@ export function moveInstructionToSection(
   };
 }
 
-/** EDIT-01: what would break if this whole numbered step were deleted. */
-export function instructionDependents(
-  draft: CaseDraft,
-  instructionId: string,
-): readonly Step[] {
-  const found = findNumberedStep(draft, instructionId);
-  if (found === undefined) return [];
-  const removing = new Set(found.operations.map((step) => step.id));
-  return allSteps(draft).filter(
-    (step) => step.after !== undefined && removing.has(step.after) && !removing.has(step.id),
-  );
-}
-
-/** EDIT-01: what would break if this step were deleted. */
-export function dependentSteps(draft: CaseDraft, stepId: string): readonly Step[] {
-  if (stepId === "") return [];
-  return allSteps(draft).filter((step) => step.after === stepId);
-}
-
 const CREDENTIAL_LABEL: Record<string, string> = {
   "qa.username": "the session username",
   "qa.password": "the session password",
@@ -899,8 +860,6 @@ export function generatedInstruction(step: Step): string {
         default:
           return `Check ${describeTarget(step.target)}.`;
       }
-    case "screenshot":
-      return `Capture ${step.caption ?? "the current view"}.`;
     case "block":
       return `Run the block “${step.blockRef?.name ?? step.blockRef?.id ?? "shared steps"}”.`;
     case "manual":
@@ -908,13 +867,8 @@ export function generatedInstruction(step: Step): string {
   }
 }
 
-/** EDIT-03: an override no longer matching the step it was written for. */
-export function wordingBasis(step: Step): string {
-  return step.kind === "screenshot" ? "Capture evidence." : generatedInstruction(step);
-}
-
 function instructionBasis(operations: readonly Step[]): string {
-  return operations.map(wordingBasis).join(" ");
+  return operations.map(generatedInstruction).join(" ");
 }
 
 function isOptionCheck(step: Step): boolean {
@@ -938,7 +892,7 @@ function describeOptions(step: Step): string {
 export function isOverrideStale(step: Step): boolean {
   if (step.description === undefined || step.description === "") return false;
   if (step.descriptionBasis === undefined) return false;
-  return ![wordingBasis(step), generatedInstruction(step), earlierWording(step)].includes(step.descriptionBasis);
+  return ![generatedInstruction(step), earlierWording(step)].includes(step.descriptionBasis);
 }
 
 export function instructionFor(step: Step): string {
@@ -988,7 +942,7 @@ export function setWording(
     description: text,
     ...(operation.kind === "manual"
       ? {}
-      : { descriptionBasis: text === "" ? "" : wordingBasis(operation) }),
+      : { descriptionBasis: text === "" ? "" : generatedInstruction(operation) }),
   });
 }
 
@@ -1035,18 +989,9 @@ export function validateStep(step: Step): readonly FieldError[] {
 
 export function draftErrors(draft: CaseDraft): ReadonlyMap<string, readonly FieldError[]> {
   const map = new Map<string, readonly FieldError[]>();
-  const known = new Set(allSteps(draft).map((step) => step.id));
   for (const step of allSteps(draft)) {
     if (!step.enabled) continue;
-    const errors = [...validateStep(step)];
-    // ASSERT-03 / EDIT-02: a link into something a replacement removed has to be
-    // repaired explicitly. It is an issue of this step, reachable like any other.
-    if (step.after !== undefined && !known.has(step.after)) {
-      errors.push({
-        field: "after",
-        message: "The check this evidence follows is gone. Link it to a check that is still here.",
-      });
-    }
+    const errors = validateStep(step);
     if (errors.length > 0) map.set(step.id, errors);
   }
   return map;

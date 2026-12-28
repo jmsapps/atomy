@@ -2,6 +2,7 @@ import {
   nextCaseId,
   nextName,
   operationCounts,
+  screenshotCaption,
   suggestCaseId,
   suggestedExpectation,
   type BlockInput,
@@ -10,6 +11,7 @@ import {
   type CredentialScreen,
   type DockEdge,
   type InsertScreen,
+  type NewStep,
   type OperationView,
   type PanelScreen,
   type PanelView,
@@ -22,12 +24,13 @@ import {
   type ReviewScreen,
   type SerializedTarget,
   type StepSummaryView,
+  type StepTarget,
   type StripView,
   type ToastContent,
 } from "@atomy/core";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { bridgeFor, type PageControl } from "./page-bridge.js";
 import {
   checkProblem,
@@ -132,14 +135,6 @@ const NO_SERVICES: RecorderServices = {
   },
 };
 
-interface FramingForm {
-  readonly key: number;
-  caption: string;
-  area: "viewport" | "fullPage";
-  thumbnail: string | null;
-  landmarks: { name: string; required: boolean; removed: boolean }[];
-}
-
 interface InsertForm {
   query: string;
   selected: string | null;
@@ -174,7 +169,6 @@ interface ReviewForm {
 type Work =
   | { readonly id: "timeline"; confirmingCancel: boolean }
   | { readonly id: "check"; readonly form: CheckForm }
-  | { readonly id: "framing"; readonly form: FramingForm }
   | { readonly id: "insert"; readonly form: InsertForm }
   | { readonly id: "stopped" }
   | { readonly id: "preparing"; readonly label: string }
@@ -215,13 +209,12 @@ export class RecorderDesk {
   #pickModifier: PickModifier = "ctrlKey";
   #toast: ToastContent | null = null;
   #toastTimer: NodeJS.Timeout | null = null;
-  #framingKey: number | null = null;
   #declinedOffer = new Set<number>();
   #savedCase: string | null = null;
   #error: string | null = null;
   #notice: string | null = null;
   #editing = false;
-  #picking = false;
+  #picking: "check" | "screenshot" | null = null;
   #queue: Promise<void> = Promise.resolve();
   readonly #sizes = new Map<SurfaceName, { width: number; height: number }>();
   #visibleArea: { width: number; height: number } | null = null;
@@ -258,7 +251,7 @@ export class RecorderDesk {
   detach(): void {
     this.#host = null;
     this.#panelOpen = false;
-    this.#picking = false;
+    this.#picking = null;
     this.#clearToast();
     this.#work = { id: "timeline", confirmingCancel: false };
   }
@@ -341,7 +334,7 @@ export class RecorderDesk {
   }
 
   async pageChanged(page: Page): Promise<void> {
-    this.#picking = false;
+    this.#picking = null;
     const host = this.#host;
     const bridge = bridgeFor(page);
     if (host === null || bridge === undefined || !(await bridge.ready())) return;
@@ -381,7 +374,7 @@ export class RecorderDesk {
     }
     void this.#enqueue(async () => {
       if (control === "focus-strip") await this.#focusStrip();
-      if (control === "pick-element") await this.#pickElement();
+      if (control === "pick-element") await this.#pickElement("check");
       if (control === "pick-cancelled") await this.#endPicking();
       if (control === "escape") await this.#escape();
     });
@@ -421,7 +414,9 @@ export class RecorderDesk {
       case "resume":
         return this.#resume();
       case "screenshot":
-        return this.#takeScreenshot();
+        return this.#pickElement("screenshot");
+      case "cancel-pick":
+        return this.#endPicking();
       case "save-step":
         return this.#requestSaveStep(false);
       case "set-kind":
@@ -446,8 +441,6 @@ export class RecorderDesk {
         this.#pickModifier = control.modifier;
         await bridgeFor(this.#page())?.call("__atomySetPickModifier", control.modifier);
         return;
-      case "framing":
-        return this.#openFraming(this.#framingKey);
       case "dismiss-toast":
         this.#clearToast();
         return;
@@ -536,7 +529,6 @@ export class RecorderDesk {
   async #escape(): Promise<void> {
     switch (this.#work.id) {
       case "check":
-      case "framing":
       case "insert":
         return this.#retreat();
       case "credential":
@@ -570,82 +562,24 @@ export class RecorderDesk {
     await this.#retreat();
   }
 
-  async #takeScreenshot(): Promise<void> {
-    const page = this.#page();
-    if (this.#session.mode !== "recording") throw new Error("Resume recording to take a screenshot.");
+  async #showPreview(key: number, step: NewStep): Promise<void> {
+    if (step.screenshot === undefined) return;
+    const captured = { kind: "captured", caption: screenshotCaption(step) } as const;
     try {
-      const title = (await page.title()).trim();
-      const checkpoint = await this.#session.captureCheckpoint(page, { caption: title === "" ? "Current view" : title });
-      const captured = this.#session.operations("pending").find(
-        (operation) => operation.step.checkpoint?.id === checkpoint.id,
-      );
-      this.#framingKey = captured?.key ?? null;
-      this.#notify({
-        kind: "captured",
-        caption: checkpoint.caption,
-        thumbnail: await this.#thumbnail(checkpoint.id),
-      });
+      const image = await readFile(await this.#session.preview(this.#page(), key, step.screenshot));
+      this.#notify({ ...captured, thumbnail: `data:image/png;base64,${image.toString("base64")}`, problem: null });
     } catch (cause) {
-      this.#notify({ kind: "failed", text: describe(cause) });
+      const reason = cause instanceof Error && "code" in cause ? "the picture could not be saved on this computer." : describe(cause);
+      this.#notify({ ...captured, thumbnail: null, problem: `No preview: ${reason}` });
     }
   }
 
-  async #thumbnail(checkpointId: string): Promise<string | null> {
-    const path = this.#session.previewFor(checkpointId);
-    if (path === undefined) return null;
-    const image = await readFile(path).catch(() => null);
-    return image === null ? null : `data:image/png;base64,${image.toString("base64")}`;
-  }
-
-  async #openFraming(key: number | null): Promise<void> {
-    const operation = this.#session.operations("pending").find((entry) => entry.key === key);
-    const checkpoint = operation?.step.checkpoint;
-    if (operation === undefined || checkpoint === undefined) {
-      throw new Error("That screenshot is already part of a saved step.");
+  async #pickElement(purpose: "check" | "screenshot"): Promise<void> {
+    if (this.#session.mode !== "recording") {
+      throw new Error(purpose === "screenshot" ? "Resume recording to take a screenshot." : "Resume recording to pick an element.");
     }
     this.#clearToast();
-    this.#show({
-      id: "framing",
-      form: {
-        key: operation.key,
-        caption: checkpoint.caption,
-        area: checkpoint.scope === "fullPage" ? "fullPage" : "viewport",
-        thumbnail: await this.#thumbnail(checkpoint.id),
-        landmarks: checkpoint.landmarks.map((landmark) => ({
-          name: landmark.target.name ?? landmark.target.label ?? "Unnamed element",
-          required: landmark.required,
-          removed: landmark.removed,
-        })),
-      },
-    });
-    await this.#openPanel();
-  }
-
-  async #saveFraming(form: FramingForm, retake: boolean): Promise<void> {
-    const current = this.#session.operations("pending").find((entry) => entry.key === form.key)?.step.checkpoint;
-    if (current === undefined) return this.#retreat();
-    const framed = {
-      ...current,
-      caption: form.caption.trim() === "" ? current.caption : form.caption.trim(),
-      scope: form.area,
-      landmarks: current.landmarks.map((landmark, index) => ({
-        ...landmark,
-        required: form.landmarks[index]?.required ?? landmark.required,
-        removed: form.landmarks[index]?.removed ?? landmark.removed,
-      })),
-    };
-    if (!retake) {
-      this.#session.replaceCheckpoint(form.key, framed);
-      return this.#retreat();
-    }
-    const taken = await this.#session.recapture(this.#page(), framed);
-    this.#session.replaceCheckpoint(form.key, taken);
-    form.thumbnail = await this.#thumbnail(taken.id);
-  }
-
-  async #pickElement(): Promise<void> {
-    if (this.#session.mode !== "recording") throw new Error("Resume recording to pick an element.");
-    this.#picking = true;
+    this.#picking = purpose;
     await this.#closePanel();
     const page = this.#page();
     await this.#session.inspect(page);
@@ -653,20 +587,16 @@ export class RecorderDesk {
   }
 
   async #endPicking(): Promise<void> {
-    if (!this.#picking) {
+    if (this.#picking === null) {
       await bridgeFor(this.#page())?.call("__atomyReleasePick", false);
       return;
     }
-    this.#picking = false;
+    this.#picking = null;
     await this.#session.reattach(this.#page());
     await this.#returnFocus();
   }
 
-  async #countMatches(target: SerializedTarget | undefined, form?: CheckForm): Promise<number> {
-    if (target === undefined) return 1;
-    if (target.name === undefined && target.label === undefined) return target.matchCount;
-    const scope = form === undefined ? undefined : checkScope(form);
-    const { role, name, label } = target;
+  #locate({ role, name, label }: SerializedTarget, scope?: StepTarget): Locator {
     return locatorFor(
       this.#page(),
       {
@@ -675,18 +605,44 @@ export class RecorderDesk {
         ...(label === undefined ? {} : { label }),
       },
       scope,
-    )
+    );
+  }
+
+  async #countMatches(target: SerializedTarget | undefined, form?: CheckForm): Promise<number> {
+    if (target === undefined) return 1;
+    if (target.name === undefined && target.label === undefined) return target.matchCount;
+    const scope = form === undefined ? undefined : checkScope(form);
+    return this.#locate(target, scope)
       .count()
       .catch(() => 0);
   }
 
+  async #tallerThanScreen(target: SerializedTarget | undefined): Promise<boolean> {
+    if (target === undefined || (target.name === undefined && target.label === undefined)) return false;
+    return this.#locate(target)
+      .first()
+      .evaluate((node) => node.getBoundingClientRect().height > window.innerHeight, undefined, { timeout: 1000 })
+      .catch(() => false);
+  }
+
   async #openPick(event: RecorderEvent): Promise<void> {
     if (this.#session.mode !== "recording") return;
-    if (this.#picking) {
-      this.#picking = false;
+    const purpose = this.#picking;
+    if (purpose !== null) {
+      this.#picking = null;
       await this.#session.reattach(this.#page());
     }
-    const form = openCheck(event, this.#page().url(), await this.#countMatches(event.target));
+    const form = openCheck(
+      event,
+      this.#page().url(),
+      await this.#countMatches(event.target),
+      await this.#tallerThanScreen(event.target),
+    );
+    if (purpose === "screenshot") {
+      chooseProperty(form, "visibility");
+      form.screenshot = true;
+      if (checkProblem(form) === null) return this.#addCheck(form);
+    }
     this.#show({ id: "check", form });
     await this.#openPanel();
   }
@@ -864,7 +820,7 @@ export class RecorderDesk {
     await this.#session.flushPendingEdits(page);
     const step = checkStep(form);
     const timeoutMs = checkTimeout(form);
-    this.#session.addCheck(
+    const key = this.#session.addCheck(
       page,
       step.target === undefined || form.event.target === undefined
         ? undefined
@@ -874,12 +830,14 @@ export class RecorderDesk {
         operator: form.operator,
         ...(step.expected === undefined ? {} : { expected: step.expected }),
         ...(form.property === "options" && form.requireOrder ? { requireOrder: true } : {}),
+        ...(step.screenshot === undefined ? {} : { screenshot: step.screenshot }),
         ...(step.scope === undefined ? {} : { scope: step.scope }),
         ...(timeoutMs === null || timeoutMs === 5000 ? {} : { timeoutMs }),
         ...(form.instruction === null ? {} : { instruction: form.instruction }),
       },
     );
     await this.#retreat();
+    await this.#showPreview(key, step);
   }
 
   async #requestSaveStep(finishing: boolean): Promise<void> {
@@ -1211,14 +1169,6 @@ export class RecorderDesk {
     switch (work.id) {
       case "check":
         return this.#changeCheck(work.form, name, key, value);
-      case "framing": {
-        if (name === "caption") work.form.caption = text;
-        if (name === "area") work.form.area = text === "fullPage" ? "fullPage" : "viewport";
-        const landmark = work.form.landmarks[Number(key)];
-        if (landmark !== undefined && name === "required") landmark.required = value === true;
-        if (landmark !== undefined && name === "included") landmark.removed = value !== true;
-        return;
-      }
       case "insert":
         if (name === "query") work.form.query = text;
         if (name === "input") work.form.bindings.set(key, text);
@@ -1249,6 +1199,8 @@ export class RecorderDesk {
     if (name === "option" && form.options?.[Number(key)] !== undefined) form.options[Number(key)]!.checked = value === true;
     if (name === "requireOrder") form.requireOrder = value === true;
     if (name === "instruction") form.instruction = text;
+    if (name === "screenshot") form.screenshot = value === true;
+    if (name === "fullPage") form.fullPage = value === true;
     if (name === "timeout") form.timeoutSeconds = text;
     if (name === "within") {
       form.within = text;
@@ -1284,11 +1236,6 @@ export class RecorderDesk {
         return;
       case "credential":
         return this.#actOnValue(work.form, action, key);
-      case "framing":
-        if (action === "retake") return this.#saveFraming(work.form, true);
-        if (action === "confirm") return this.#saveFraming(work.form, false);
-        if (action === "remove") this.#session.discardOperation(work.form.key);
-        return this.#retreat();
       case "insert":
         if (action === "choose") {
           work.form.selected = key;
@@ -1326,9 +1273,10 @@ export class RecorderDesk {
         this.#show({ id: "insert", form: { query: "", selected: null, bindings: new Map() } });
         return;
       case "pick":
-        return this.#pickElement();
-      case "framing":
-        return this.#openFraming(Number(key));
+        return this.#pickElement("check");
+      case "remove-screenshot":
+        this.#session.removeScreenshot(Number(key));
+        return;
       case "discard-operation":
         this.#session.discardOperation(Number(key));
         return;
@@ -1380,6 +1328,11 @@ export class RecorderDesk {
     if (action === "save-typed") return this.#saveTyped(Number(key), this.#work);
     if (action === "use-block-name") {
       form.blockName = this.#blockRemedy(form.blockName) ?? form.blockName;
+      return;
+    }
+    if (action === "remove-screenshot") {
+      this.#session.removeScreenshot(Number(key));
+      form.captions.delete(Number(key));
       return;
     }
     if (action === "discard-operation") {
@@ -1471,8 +1424,8 @@ export class RecorderDesk {
       text: boundary.text ?? "",
       expected: boundary.expectedResult ?? "",
       evidence: operations
-        .filter((operation) => operation.step.kind === "screenshot")
-        .map((operation) => operation.step.caption ?? "Current view")
+        .filter((operation) => operation.step.screenshot !== undefined)
+        .map((operation) => screenshotCaption(operation.step))
         .join(", "),
       block: boundary.block?.name ?? null,
       operations: operations.map((operation) => operationView(operation, this.#savedName)),
@@ -1532,14 +1485,12 @@ export class RecorderDesk {
           operations: session.operations("pending").map((operation) => this.#timelineOperation(operation)),
           reason: session.snapshot().pauseReason,
           gap: session.snapshot().gapFlagged,
-          picking: this.#picking,
+          picking: this.#picking !== null,
           confirmingCancel: work.confirmingCancel,
           canInsert: this.services.blocks().length > 0,
         };
       case "check":
         return checkScreen(work.form);
-      case "framing":
-        return { id: "framing", ...work.form };
       case "insert":
         return this.#insertScreen(work.form);
       case "preparing":
@@ -1592,8 +1543,6 @@ export class RecorderDesk {
         return this.#activity() === "paused" ? "Paused" : "Recording";
       case "check":
         return screen.property === "options" ? "Check available options" : "Add a check";
-      case "framing":
-        return "Screenshot framing";
       case "insert":
         return "Insert a block";
       case "preparing":
@@ -1634,6 +1583,7 @@ export class RecorderDesk {
       kindLocked: this.#session.kindLocked,
       activity,
       canSaveStep: activity === "recording" && (this.#editing || this.#session.pendingOperations > 0),
+      picking: this.#picking,
       dock: this.#dock,
       attention: this.#hasDecision && this.#folded ? this.#title(this.#panelScreen()) : null,
       notice: this.#notice,

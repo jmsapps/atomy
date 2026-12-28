@@ -4,7 +4,6 @@ import {
   createDraft,
   duplicateInstruction,
   groupIntoInstruction,
-  instructionDependents,
   moveInstruction,
   moveInstructionToSection,
   numberedSteps,
@@ -46,7 +45,6 @@ export interface Workspace {
   duplicateNumberedStep(instructionId: string): void;
   removeNumberedStep(instructionId: string): void;
   moveStepToSection(instructionId: string, sectionId: string): void;
-  stepDependents(instructionId: string): readonly Step[];
   /**
    * PROJ-02: assemble one numbered step in the editor and put it at an explicit
    * position. Nothing runs: the operations are written, not executed.
@@ -85,7 +83,7 @@ export interface Workspace {
   toggleSectionEnabled(sectionId: string): void;
   moveSection(sectionId: string, offset: number): void;
   removeSection(sectionId: string): void;
-  replaceRange(stepIds: readonly string[], steps: readonly NewStep[]): readonly Step[];
+  replaceRange(stepIds: readonly string[], steps: readonly NewStep[]): void;
   undo(): void;
   redo(): void;
   readonly canUndo: boolean;
@@ -165,7 +163,6 @@ export function useWorkspace(): Workspace {
       setSelectedInstruction(instructionId);
       change((current) => moveInstructionToSection(current, instructionId, sectionId));
     },
-    stepDependents: (instructionId) => instructionDependents(draft, instructionId),
     insertNumberedStep: (operations, placement) => {
       let next = draft;
       const operationIds: string[] = [];
@@ -229,11 +226,7 @@ export function useWorkspace(): Workspace {
       ),
     moveSection: (sectionId, offset) => change((current) => moveSection(current, sectionId, offset)),
     removeSection: (sectionId) => change((current) => removeSection(current, sectionId)),
-    replaceRange: (stepIds, steps) => {
-      const result = replaceRange(draft, stepIds, steps);
-      change(() => result.draft);
-      return result.brokenLinks;
-    },
+    replaceRange: (stepIds, steps) => change((current) => replaceRange(current, stepIds, steps).draft),
     canUndo: past.length > 0,
     canRedo: future.length > 0,
     undo: () =>

@@ -97,24 +97,6 @@ describe("Actual Result text (REPORT-03, ST-11.1)", () => {
     expect(text).not.toContain("Passed");
   });
 
-  it("carries a framing warning into the observation", () => {
-    const text = actualResultFor(
-      run({
-        outcome: "passed",
-        steps: [
-          step({ stepId: "heading", expected: "visible", observed: "visible" }),
-          step({
-            stepId: "shot",
-            observed: "1 of 4 in frame",
-            reason: "Framing changed: 1 of 4 landmarks remain (missing Two, Three, Four)",
-          }),
-        ],
-      }),
-    );
-    expect(text).toContain("Framing changed: 1 of 4");
-    expect(text).toContain("missing Two, Three, Four");
-  });
-
   it("never copies Expected as proof when nothing was observed", () => {
     const text = actualResultFor(
       run({

@@ -129,34 +129,6 @@ test.describe("sections and step editing (ST-10.2)", () => {
   });
 });
 
-test("warns before a deletion that would break a linked step", async ({ page }) => {
-  editor = await startEditor();
-  seedCase(editor, {
-    tcid: "LINK-001",
-    name: "Linked evidence",
-    steps: [visibleStep("dashboard", "Dashboard"), { id: "shot", kind: "screenshot", caption: "the dashboard" }],
-  });
-  await openProject(page, editor);
-  await editCase(page, "LINK-001");
-  await stepRows(page).nth(1).click();
-  await page.getByLabel("Shows the result of").selectOption("dashboard");
-  await expect(page.getByLabel("Shows the result of")).toHaveValue("dashboard");
-
-  await stepRows(page).first().click();
-  await stepAction(page, "Delete step");
-  const warning = page.locator("#broken-links");
-  await expect(warning).toContainText("Step 2 shows the result of this step and will need a new link.");
-  await expect(stepRows(page)).toHaveCount(2);
-
-  await page.getByRole("button", { name: "Keep step" }).click();
-  await expect(warning).toHaveCount(0);
-  await expect(stepRows(page)).toHaveCount(2);
-
-  await stepAction(page, "Delete step");
-  await warning.getByRole("button", { name: "Delete step" }).click();
-  await expect(stepRows(page)).toHaveCount(1);
-});
-
 function accountTypesCase(uuid: string, blockUuid: string): CaseDefinition {
   return {
     schemaVersion: 1,
@@ -192,7 +164,15 @@ function accountTypesCase(uuid: string, blockUuid: string): CaseDefinition {
             property: "visibility",
             operator: "visible",
           },
-          { id: "types-shot", kind: "screenshot", enabled: true, caption: "Account type options" },
+          {
+            id: "types-shot",
+            kind: "assert",
+            enabled: true,
+            target: { role: "heading", name: "Plan" },
+            property: "visibility",
+            operator: "visible",
+            screenshot: { area: "viewport", caption: "Account type options" },
+          },
         ],
         instructions: [
           { id: "step-login", operationIds: ["login-1"], text: "Sign in with an administrator account." },
@@ -264,7 +244,7 @@ test.describe("numbered steps and their operations (ST-10.1, PROJ-02)", () => {
     expect(editor.controller.page).toBeNull();
   });
 
-  test("keeps the wording, what runs and the evidence caption apart", async ({ page }) => {
+  test("keeps the wording, what runs and the screenshot caption apart", async ({ page }) => {
     const before = store.readActive(caseUuid)!.sections[0]!.steps;
     await stepRows(page).nth(1).click();
     await expect(page.locator("#selected-step-id")).toHaveText("Step 2");
@@ -279,8 +259,8 @@ test.describe("numbered steps and their operations (ST-10.1, PROJ-02)", () => {
     await saveCase(page);
     expect(store.readActive(caseUuid)!.sections[0]!.steps).toEqual(before);
 
-    await page.getByLabel("Evidence caption").fill("The two account types");
-    await expect(page.getByLabel("Evidence caption")).toHaveValue("The two account types");
+    await page.getByLabel("Screenshot caption").fill("The two account types");
+    await expect(page.getByLabel("Screenshot caption")).toHaveValue("The two account types");
 
     await stepRows(page).nth(3).click();
     expect(await selectedId(page)).toBe("types-visible");
@@ -294,7 +274,7 @@ test.describe("numbered steps and their operations (ST-10.1, PROJ-02)", () => {
       expectedResult: "The only options are Administrator and Member.",
     });
     expect(saved.steps.find((step) => step.id === "types-visible")?.target?.name).toBe("Account type");
-    expect(saved.steps.find((step) => step.id === "types-shot")?.caption).toBe("The two account types");
+    expect(saved.steps.find((step) => step.id === "types-shot")?.screenshot?.caption).toBe("The two account types");
   });
 
   test("moves, duplicates and deletes the whole step, renumbering as it goes", async ({ page }) => {

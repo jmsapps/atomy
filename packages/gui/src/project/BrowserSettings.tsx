@@ -79,16 +79,16 @@ export function BrowserSettings({ installations, settings, problem, windowOpen, 
       <div className="cols">
         <label>
           Viewport width
-          <input type="text" inputMode="numeric" value={width} onChange={(event) => setWidth(event.target.value)} />
+          <input name="viewport-width" type="text" inputMode="numeric" value={width} onChange={(event) => setWidth(event.target.value)} />
         </label>
         <label>
           Viewport height
-          <input type="text" inputMode="numeric" value={height} onChange={(event) => setHeight(event.target.value)} />
+          <input name="viewport-height" type="text" inputMode="numeric" value={height} onChange={(event) => setHeight(event.target.value)} />
         </label>
       </div>
       <label>
         Replay
-        <select value={replay} onChange={(event) => setReplay(event.target.value as "headed" | "headless")}>
+        <select name="replay" value={replay} onChange={(event) => setReplay(event.target.value as "headed" | "headless")}>
           <option value="headed">Headed</option>
           <option value="headless">Headless</option>
         </select>

@@ -132,22 +132,7 @@ function rowCase(uuid: string, dataset: { uuid: string; revisionId: string }): C
             property: "visibility",
             operator: "visible",
             target: { role: "button", name: "View {dataset: name}" },
-          },
-          {
-            id: "evidence",
-            kind: "screenshot",
-            enabled: true,
-            caption: "the filtered list",
-            checkpoint: {
-              id: "shot-1",
-              caption: "the filtered list",
-              viewport: { width: 1280, height: 720 },
-              recordedScroll: { x: 0, y: 0 },
-              landmarks: [],
-              required: [],
-              masks: [],
-              echoes: [],
-            },
+            screenshot: { area: "viewport", caption: "the filtered list" },
           },
         ],
       },
@@ -252,20 +237,20 @@ for (const target of TARGETS) {
     }
 
     // --- DATA-04: evidence paths stay distinct ------------------------------
-    const adaShot = ada.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
-    const brunoShot = bruno.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
+    const adaShot = ada.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
+    const brunoShot = bruno.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
     expect(adaShot).toBeTruthy();
     expect(brunoShot).toBeTruthy();
     expect(adaShot).not.toBe(brunoShot);
     // Folder names are slugs, so they are safe on every filesystem.
-    expect(adaShot).toContain(join("suite-001", "cust-001", "ada"));
-    expect(brunoShot).toContain(join("suite-001", "cust-001", "bruno"));
+    expect(adaShot).toContain(join("suite-001", "cust-001", ada.record.runId, "ada"));
+    expect(brunoShot).toContain(join("suite-001", "cust-001", bruno.record.runId, "bruno"));
     expect(existsSync(adaShot!)).toBe(true);
     expect(existsSync(brunoShot!)).toBe(true);
 
     // Every member wrote under its own case folder and nowhere else.
     expect(readdirSync(join(artifacts, "suite-001")).sort()).toEqual(["cust-001"]);
-    expect(readdirSync(join(artifacts, "suite-001", "cust-001")).sort()).toEqual(["ada", "bruno"]);
+    expect(readdirSync(join(artifacts, "suite-001", "cust-001")).sort()).toEqual([ada.record.runId, bruno.record.runId].sort());
   });
 }
 
@@ -410,12 +395,12 @@ test(`${TARGETS[0].name} runs disjoint rows in parallel without crossing them (S
   }
 
   // No artifact overwrite: two files, one per row, both present.
-  const adaShot = ada.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
-  const brunoShot = bruno.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
+  const adaShot = ada.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
+  const brunoShot = bruno.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
   expect(adaShot).not.toBe(brunoShot);
   expect(existsSync(adaShot!)).toBe(true);
   expect(existsSync(brunoShot!)).toBe(true);
-  expect(readdirSync(join(artifacts, "suite-005", "cust-001")).sort()).toEqual(["ada", "bruno"]);
+  expect(readdirSync(join(artifacts, "suite-005", "cust-001")).sort()).toEqual([ada.record.runId, bruno.record.runId].sort());
 });
 
 test("cancelling a suite keeps what finished and starts nothing new (RUN-03)", async () => {

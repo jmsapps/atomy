@@ -300,11 +300,11 @@ for (const target of TARGETS) {
 
       // The story's §8 insertion: check the administrator badge and keep evidence.
       await editor.panel.pick(targetPage.getByText("Administrator", { exact: true }));
+      await editor.panel.check("Take a screenshot");
       await editor.panel.click("Add check");
       await expect
         .poll(() => editor.recorder.steps().some((entry) => entry.step.kind === "assert"))
         .toBe(true);
-      await editor.panel.press("Take Screenshot");
       await saveStep(editor, { instruction: "Verify the administrator badge." });
       await editor.panel.press("Stop");
 
@@ -317,12 +317,11 @@ for (const target of TARGETS) {
       await expect(page.locator("#unsaved-state")).toBeVisible();
 
       // The recorder proposes the element; the analyst says what to check about it.
-      await page.getByRole("button", { name: "Expand step 2" }).click();
-      await stepRows(page).nth(2).click();
+      await stepRows(page).nth(1).click();
+      await expect(page.getByRole("checkbox", { name: "Take a screenshot" })).toBeChecked();
       await page.locator("#step-property").selectOption("text");
       await page.locator("#step-operator").selectOption("equals");
       await page.locator("#step-expected").fill("Administrator");
-      await page.getByRole("button", { name: "Collapse step 2" }).click();
 
       // §9: the link check is built entirely in the editor, against the same case.
       await stepRows(page).nth(2).click();
@@ -351,8 +350,8 @@ for (const target of TARGETS) {
         (step) => step.kind === "action" && step.action === "goto",
       );
       expect(gotos).toHaveLength(1);
-      // The badge's evidence travelled with the step it belongs to.
-      expect(saved.sections[0]!.steps.some((step) => step.kind === "screenshot")).toBe(true);
+      // The screenshot travelled with the check it belongs to.
+      expect(saved.sections[0]!.steps.some((step) => step.screenshot !== undefined)).toBe(true);
     });
 
     test("a setup that fails pauses for manual correction and keeps the draft", async ({ page }) => {
@@ -385,7 +384,7 @@ for (const target of TARGETS) {
 
       // PROJ-04: the setup replays the saved revision, so an unsaved move has to be
       // saved before the live page can be prepared from it.
-      await page.getByRole("button", { name: "Insert step", exact: true }).click();
+      await page.getByRole("button", { name: "Insert", exact: true }).click();
       for (const place of ["Record before", "Record after"]) {
         const item = page.getByRole("menuitem", { name: place });
         await expect(item).toBeDisabled();

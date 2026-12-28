@@ -17,12 +17,11 @@ export function Toast({ toast }: { toast: ToastContent }) {
         <div className="toast captured">
           {toast.thumbnail !== null && <img className="thumbnail" src={toast.thumbnail} alt="" />}
           <div className="toast-text">
-            <strong>Screenshot captured</strong>
+            <strong>Check with screenshot added</strong>
             <small>{toast.caption}</small>
+            {toast.problem !== null && <small>{toast.problem}</small>}
           </div>
-          <button className="ghost compact" onClick={() => send({ type: "framing" })}>
-            Framing
-          </button>
+          <Dismiss />
         </div>
       );
     case "saved":

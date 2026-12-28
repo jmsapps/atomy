@@ -52,9 +52,9 @@ Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
 
 1. As Alice, create **Customer Portal**, press **Open browser** and go to the login
    page. Record a **Case**: create and fill saved values for Email and Password, press
-   Sign in, check that the heading equals Dashboard and take a screenshot.
+   Sign in, check that the heading equals Dashboard with **Take a screenshot** ticked.
 2. Press **Save Step**, review the wording and tick **Save as Block** named *Login*.
-   Open account settings, check the exact set of account types, take a screenshot and
+   Open account settings, check the exact set of account types with a screenshot and
    save step 2. Stop, review the two instructions, name the case *Check account types*,
    create the group *Accounts* and save.
 3. Record *View profile*. Inserting *Login* fails while signed in. Pause, sign out,
@@ -68,8 +68,8 @@ Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
    *Login* from a failure, review the affected cases, publish and rerun the suite. A
    pinned case and the earlier run keep the old behaviour.
 6. Export *Accounts*. As Bob, import the workbook, bind your own saved values on the
-   first run and add a check to *Check account types*. As Alice, add a screenshot to
-   the same case.
+   first run and add a check to *Check account types*. As Alice, add a check with a
+   screenshot to the same case.
 7. As Alice, review **Both edited**, keep both additions, order them and confirm.
    Replay it and return it to Bob, who sees one update and the shared history.
 
@@ -83,7 +83,8 @@ Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
    set its first step to `http://127.0.0.1:5174/login` and save.
 4. Select both cases, choose **Run selected** and save the value it asks for. The result is mixed:
    `LOGIN-001` passes and `0007`, which has no check, is Incomplete.
-5. On the results page, choose **Export these results**.
+   Point at **Incomplete** to see why.
+5. On the results page, choose **Export these results**, then **Open folder**.
 6. Stop Atomy and the practice application, move the report folder, and open
    `Test-Results.xlsx` and each `Results.md`.
 

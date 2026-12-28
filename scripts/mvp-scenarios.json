@@ -49,12 +49,12 @@
    "title": "Chronological capture and recapture",
    "checks": [
     {
-     "file": "recorder-capture.spec.ts",
-     "title": "keeps a screenshot in the position it was requested"
+     "file": "save-step-review.spec.ts",
+     "title": "keeps the wording and screenshot caption confirmed"
     },
     {
-     "file": "recorder-capture.spec.ts",
-     "title": "keeps the original checkpoint when a recapture fails"
+     "file": "check-screenshots.spec.ts",
+     "title": "a preview that cannot be taken keeps the check and says why"
     },
     {
      "file": "recorder-capture.spec.ts",
@@ -242,16 +242,17 @@
    "title": "Safe capture",
    "checks": [
     {
-     "file": "capture-viewport.spec.ts",
-     "title": "suppresses the capture when a required mask is missing"
+     "file": "check-screenshots.spec.ts",
+     "title": "a check whose picture could not be taken fails and says why"
     },
     {
      "file": "capture-viewport.spec.ts",
      "title": "masks a leaf echo"
     },
     {
-     "file": "custom-framing.spec.ts",
-     "title": "Custom reports an obstruction"
+     "file": "check-screenshots.spec.ts",
+     "title": "says so when something covers the element",
+     "source": "says so when ${name}"
     }
    ]
   },

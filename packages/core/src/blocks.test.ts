@@ -414,64 +414,35 @@ describe("detaching one occurrence (BLK-02)", () => {
   });
 });
 
-describe("a detached copy keeps the links inside it (ST-12.1, PROJ-05)", () => {
-  /** A block whose evidence follows the check in the same block. */
-  const EVIDENCED: BlockDefinition = {
-    ...LOGIN,
-    uuid: "block-evidenced",
-    id: "BLK-EVIDENCED",
-    revisionId: "evidenced-rev-1",
-    inputs: [],
-    steps: [
-      { id: "check", kind: "assert", enabled: true, operator: "visible", target: { name: "Total" } },
-      { id: "shot", kind: "screenshot", enabled: true, caption: "the total", after: "check" },
-    ],
-  };
-
-  const resolveEvidenced: BlockResolver = (binding) =>
-    binding.uuid === EVIDENCED.uuid ? EVIDENCED : null;
-
-  function used(occurrenceId: string): Step {
-    return {
-      id: occurrenceId,
+describe("a detached copy keeps what its checks capture (PROJ-05, SHOT-01)", () => {
+  it("carries the screenshot with the copied check", () => {
+    const block: BlockDefinition = {
+      ...LOGIN,
+      inputs: [],
+      steps: [
+        {
+          id: "check",
+          kind: "assert",
+          enabled: true,
+          operator: "visible",
+          target: { name: "Total" },
+          screenshot: { area: "fullPage", caption: "The total" },
+        },
+      ],
+    };
+    const use: Step = {
+      id: "totals-1",
       kind: "block",
       enabled: true,
-      occurrenceId,
-      blockRef: { uuid: EVIDENCED.uuid, revisionId: EVIDENCED.revisionId, id: EVIDENCED.id },
+      occurrenceId: "totals-1",
+      blockRef: { uuid: block.uuid, revisionId: block.revisionId, id: block.id },
     };
-  }
-
-  it("points the copied evidence at the copied check, not the block's own step", () => {
-    const detached = detachOccurrence(caseWith([used("totals-1")]), "totals-1", resolveEvidenced);
-    const steps = detached.sections[0]!.steps;
-
-    expect(steps.map((step) => step.id)).toEqual(["totals-1-1", "totals-1-2"]);
-    expect(steps[1]?.after).toBe("totals-1-1");
-    // The link resolves inside the case, so the copy needs no repair before saving.
+    const detached = detachOccurrence(caseWith([use]), "totals-1", () => block);
+    expect(detached.sections[0]!.steps[0]).toMatchObject({
+      id: "totals-1-1",
+      screenshot: { area: "fullPage", caption: "The total" },
+    });
     expect(validateDefinition(detached)).toEqual([]);
-    expect([...draftErrors(definitionToDraft(detached)).keys()]).toEqual([]);
-  });
-
-  it("keeps each use's links inside that use when the same block is detached twice", () => {
-    const twiceOver = caseWith([used("totals-1"), used("totals-2")]);
-    const once = detachOccurrence(twiceOver, "totals-1", resolveEvidenced);
-    const steps = detachOccurrence(once, "totals-2", resolveEvidenced).sections[0]!.steps;
-
-    expect(steps.map((step) => step.after)).toEqual([undefined, "totals-1-1", undefined, "totals-2-1"]);
-  });
-
-  it("leaves a link that pointed outside the copy for review rather than dropping it", () => {
-    const outward: BlockDefinition = {
-      ...EVIDENCED,
-      revisionId: "evidenced-rev-2",
-      steps: [{ id: "shot", kind: "screenshot", enabled: true, caption: "the total", after: "elsewhere" }],
-    };
-    const detached = detachOccurrence(
-      caseWith([{ ...used("totals-1"), blockRef: { uuid: outward.uuid, revisionId: outward.revisionId } }]),
-      "totals-1",
-      (binding) => (binding.revisionId === outward.revisionId ? outward : null),
-    );
-    expect(detached.sections[0]!.steps[0]?.after).toBe("elsewhere");
   });
 });
 

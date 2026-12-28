@@ -96,7 +96,7 @@ export function ProjectsPage({ projects, busy, onCreate, onOpen }: {
           >
             <label>
               Project name
-              <input type="text" autoComplete="off" value={name} onChange={(event) => setName(event.target.value)} />
+              <input name="project-name" type="text" autoComplete="off" value={name} onChange={(event) => setName(event.target.value)} />
             </label>
             {error !== null && <p className="error" role="alert">{error}</p>}
             <div className="split">

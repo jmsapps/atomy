@@ -245,7 +245,7 @@ export interface RunBlocker {
 }
 
 /** NAV-01: an operation that needs a page open in front of it. */
-const BROWSER_KINDS = new Set(["action", "assert", "screenshot"]);
+const BROWSER_KINDS = new Set(["action", "assert"]);
 
 /**
  * NAV-01: once blocks and the chosen row are resolved, the first operation that
@@ -374,19 +374,7 @@ export function preflight(
         blockers.push({ kind: "invalid-check", detail: problem.message, stepId: step.id });
       }
     }
-    if (step.kind === "screenshot" && step.checkpoint === undefined) {
-      blockers.push({
-        kind: "unsupported-kind",
-        detail: "a screenshot step needs saved framing before it can run",
-        stepId: step.id,
-      });
-    }
-    if (
-      step.kind !== "action" &&
-      step.kind !== "assert" &&
-      step.kind !== "manual" &&
-      step.kind !== "screenshot"
-    ) {
+    if (step.kind !== "action" && step.kind !== "assert" && step.kind !== "manual") {
       blockers.push({
         kind: "unsupported-kind",
         detail: `${step.kind} steps are not executable yet`,

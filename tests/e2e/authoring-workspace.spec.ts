@@ -265,7 +265,7 @@ test.describe("assembling a step in the editor (PROJ-02)", () => {
     await editor?.stop();
   });
 
-  test("builds a check and a screenshot into one step without running anything", async ({ page }) => {
+  test("builds a check that takes a screenshot without running anything", async ({ page }) => {
     await editSeeded(page, editor, []);
     await expect(page.locator("#steps-empty")).toBeVisible();
     await insertStep(page, "Add step");
@@ -275,7 +275,8 @@ test.describe("assembling a step in the editor (PROJ-02)", () => {
     await page.getByRole("button", { name: "Add check" }).click();
     await expect(saveNew).toBeDisabled();
     await page.getByLabel("Element", { exact: true }).fill("Account settings");
-    await page.getByRole("button", { name: "Add screenshot" }).click();
+    await page.getByRole("checkbox", { name: "Take a screenshot" }).check();
+    await page.getByLabel("Screenshot caption").fill("The settings link");
     await page.getByRole("textbox", { name: "Instruction" }).fill("Check the Account settings link is visible.");
     await page.getByLabel("Expected result").fill("The link is on the dashboard.");
     await saveNew.click();
@@ -286,22 +287,21 @@ test.describe("assembling a step in the editor (PROJ-02)", () => {
 
     await stepRows(page).first().click();
     await expect(page.getByLabel("Expected result")).toHaveValue("The link is on the dashboard.");
-    await stepRows(page).filter({ hasText: "Capture the current view" }).click();
-    await expect(page.getByLabel("Evidence caption")).toHaveValue("the current view");
+    await expect(page.getByLabel("Screenshot caption")).toHaveValue("The settings link");
 
     await page.locator("#save-case").click();
     await expect(page.locator("#open-case-id")).toContainText("v2");
     const [saved] = editor.store.listCases(editor.workspaceId);
     const steps = editor.store.readActive(saved!.uuid)!.sections[0]!.steps;
-    expect(steps.map((step) => step.kind)).toEqual(["assert", "screenshot"]);
-    expect(steps[1]!.checkpoint).toMatchObject({ scope: "viewport", landmarks: [] });
+    expect(steps.map((step) => step.kind)).toEqual(["assert"]);
+    expect(steps[0]!.screenshot).toEqual({ area: "viewport", caption: "The settings link" });
   });
 
   test("puts a step before or after the one selected", async ({ page }) => {
     await editSeeded(page, editor);
     await stepRows(page).first().click();
     await insertStep(page, "Add before");
-    await expect(page.locator("#new-step-heading")).toHaveText("New step before step 1");
+    await expect(page.locator("#new-step-heading")).toHaveText("Insert before step 1");
     await page.getByRole("button", { name: "Add action" }).click();
     await page.getByLabel("Element", { exact: true }).fill("Open");
     await page.getByRole("textbox", { name: "Instruction" }).fill("Open the dashboard.");
@@ -311,7 +311,7 @@ test.describe("assembling a step in the editor (PROJ-02)", () => {
 
     await stepRows(page).nth(2).click();
     await insertStep(page, "Add after");
-    await expect(page.locator("#new-step-heading")).toHaveText("New step after step 3");
+    await expect(page.locator("#new-step-heading")).toHaveText("Insert after step 3");
     await page.getByRole("button", { name: "Add check" }).click();
     await page.getByLabel("Element", { exact: true }).fill("Badge");
     await page.getByRole("textbox", { name: "Instruction" }).fill("Check the badge.");

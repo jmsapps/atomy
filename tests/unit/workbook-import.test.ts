@@ -78,24 +78,13 @@ describe("reading executable rows (XLSX-02, ST-17.2)", () => {
     const withBaseline = SPEC_YAML
       .replace("              operator: visible\n", `              operator: visible
             - id: shot
-              kind: screenshot
+              kind: assert
               enabled: true
-              caption: Sign in
-              checkpoint:
-                id: shot
-                caption: Sign in
-                purpose: visual
-                framing: automatic
-                scope: viewport
-                profile: desktop
-                viewport: {width: 1280, height: 720}
-                landmarks: []
-                required: []
-                masks: []
-                onFailure: fail
-                mustAlreadyBeInFrame: false
-                timeoutMs: 1000
-                recordedScroll: {x: 0, y: 0}
+              target: {role: heading, name: Sign in}
+              property: visibility
+              operator: visible
+              screenshot:
+                area: viewport
                 baseline: {assetId: baseline-1, sha256: ${sha}, approved: false}
 `)
       .replace("assets: []", `assets: [{assetId: baseline-1, sha256: ${sha}, mediaType: image/png}]`);

@@ -117,16 +117,23 @@ function parseArgs(argv: readonly string[]): Options {
   return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, reports, vault, keychain, keyFile };
 }
 
-function openManager(url: string): void {
+function openWithSystem(target: string): Promise<void> {
   const [command, args] =
     process.platform === "darwin"
-      ? ["open", [url]]
+      ? ["open", [target]]
       : process.platform === "win32"
-        ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
-        : ["xdg-open", [url]];
-  spawn(command as string, args as string[], { detached: true, stdio: "ignore" })
-    .on("error", () => console.log(`Open the saved case at ${url}`))
-    .unref();
+        ? ["rundll32", ["url.dll,FileProtocolHandler", target]]
+        : ["xdg-open", [target]];
+  return new Promise((opened, failed) => {
+    spawn(command as string, args as string[], { detached: true, stdio: "ignore" })
+      .once("spawn", opened)
+      .once("error", failed)
+      .unref();
+  });
+}
+
+function openManager(url: string): void {
+  openWithSystem(url).catch(() => console.log(`Open the saved case at ${url}`));
 }
 
 async function main(): Promise<void> {
@@ -179,6 +186,7 @@ async function main(): Promise<void> {
     assets: new AssetVault(`${options.workspace}.files`),
     port: options.port,
     openManager,
+    openFolder: openWithSystem,
     secrets: openLocalVault({
       ...(options.vault === undefined ? {} : { folder: options.vault }),
       ...(options.keychain === undefined ? {} : { keychain: options.keychain }),

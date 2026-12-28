@@ -284,6 +284,13 @@ describe("interrupted batches (ST-14.2, MVP-15)", () => {
     return batchId;
   }
 
+  it("removes a deleted case's runs and a batch that held nothing else", () => {
+    startBatch(exitedPid());
+    store.deleteCase(caseUuid);
+    expect(store.listRuns(caseUuid)).toHaveLength(0);
+    expect(store.listBatches(workspace)).toHaveLength(0);
+  });
+
   it("keeps completed rows and explains the unfinished ones after a restart", () => {
     startBatch(exitedPid());
     store.close();

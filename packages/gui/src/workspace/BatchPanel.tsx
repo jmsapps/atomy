@@ -89,7 +89,7 @@ export function BatchPanel({ batch, progress, shown, onShow, onOpenRun, onCancel
             </div>
             <label className="inline">
               Show rows
-              <select value={shown} onChange={(event) => onShow(event.target.value)}>
+              <select name="show-rows" value={shown} onChange={(event) => onShow(event.target.value)}>
                 <option value="">All results</option>
                 {VERDICTS.map((verdict) => (
                   <option key={verdict} value={verdict}>{verdictWording(verdict)}</option>
@@ -119,7 +119,7 @@ export function BatchPanel({ batch, progress, shown, onShow, onOpenRun, onCancel
                       <VerdictBadge outcome={row.outcome} stale={row.stale} />
                     )}
                   </td>
-                  <td>{row.reason ?? ""}</td>
+                  <td className="multiline">{row.explanation ?? row.reason ?? ""}</td>
                   <td>
                     {row.runId !== null && (
                       <button

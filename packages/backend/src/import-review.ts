@@ -416,7 +416,7 @@ export function reviewImport(
 function baselinesOf(session: ImportSession) {
   return versioned(session.graph).flatMap((definition) =>
     stepsIn(definition).flatMap((step) => {
-      const baseline = step.checkpoint?.baseline;
+      const baseline = step.screenshot?.baseline;
       return baseline === undefined ? [] : [{ id: definition.id, ...baseline }];
     }),
   );

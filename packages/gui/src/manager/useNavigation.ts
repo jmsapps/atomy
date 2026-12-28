@@ -1,8 +1,14 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Collection, Tool } from "../project/ProjectShell.js";
 import { lastFocused } from "../ui/focus.js";
+import { addressAt, type Address } from "./addresses.js";
 
 export type Place = "projects" | "settings" | Collection | Tool | "history" | "revisions" | "run" | "batch" | "editor";
+
+interface Journey {
+  readonly trail: readonly Place[];
+  readonly wanted: Address | null;
+}
 
 interface Departure {
   readonly scroll: number;
@@ -13,6 +19,8 @@ export interface Navigation {
   readonly place: Place;
   readonly previous: Place;
   readonly main: RefObject<HTMLElement>;
+  readonly wanted: Address | null;
+  seek(address: Address): void;
   go(place: Place, options?: { from?: readonly Place[]; without?: Place }): void;
   back(): void;
 }
@@ -28,7 +36,10 @@ function controlIn(root: HTMLElement | null, wanted: string): HTMLElement | unde
 }
 
 export function useNavigation(): Navigation {
-  const [trail, setTrail] = useState<readonly Place[]>(["projects"]);
+  const [{ trail, wanted }, setJourney] = useState<Journey>(() => {
+    const address = addressAt(location.pathname);
+    return { trail: ["projects"], wanted: address.page === "projects" ? null : address };
+  });
   const main = useRef<HTMLElement>(null);
   const departures = useRef(new Map<Place, Departure>());
   const returning = useRef(false);
@@ -58,17 +69,25 @@ export function useNavigation(): Navigation {
     place,
     previous: trail.at(-2) ?? "projects",
     main,
+    wanted,
+    seek: (address) => setJourney((held) => ({ ...held, wanted: address })),
     go: (next, options = {}) => {
       depart();
       returning.current = false;
-      setTrail((held) => [
-        ...(options.from ?? held).filter((entry) => entry !== next && entry !== options.without),
-        next,
-      ]);
+      setJourney((held) => ({
+        trail: [
+          ...(options.from ?? held.trail).filter((entry) => entry !== next && entry !== options.without),
+          next,
+        ],
+        wanted: null,
+      }));
     },
     back: () => {
       returning.current = true;
-      setTrail((held) => (held.length > 1 ? held.slice(0, -1) : held));
+      setJourney((held) => ({
+        trail: held.trail.length > 1 ? held.trail.slice(0, -1) : held.trail,
+        wanted: null,
+      }));
     },
   };
 }

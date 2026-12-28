@@ -29,24 +29,12 @@ function caseWithBaseline(uuid: string, assetId: string): CaseDefinition {
         steps: [
           {
             id: "evidence",
-            kind: "screenshot",
+            kind: "assert",
             enabled: true,
-            caption: "the overview card",
-            checkpoint: {
-              id: "shot-1",
-              caption: "the overview card",
-              purpose: "visual",
-              framing: "automatic",
-              scope: "viewport",
-              profile: "desktop",
-              viewport: { width: 1280, height: 720 },
-              landmarks: [],
-              required: [],
-              masks: [],
-              onFailure: "fail",
-              mustAlreadyBeInFrame: false,
-              timeoutMs: 10_000,
-              recordedScroll: { x: 0, y: 0 },
+            target: { role: "region", name: "Overview" },
+            operator: "visible",
+            screenshot: {
+              area: "viewport",
               baseline: { assetId, sha256: IMAGE_SHA, approved: true },
             },
           },
@@ -82,7 +70,7 @@ function recordRunWith(caseUuid: string, revisionId: string, startedAt: string):
       {
         occurrence: `${caseUuid}/main/evidence`,
         stepId: "evidence",
-        instruction: "Capture the overview card.",
+        instruction: "Check that Overview is visible.",
         status: "passed",
         evidencePath: evidence,
         durationMs: 10,
@@ -176,7 +164,7 @@ describe("deleting and expiring runs (REPORT-02, ST-17.3)", () => {
 
     expect(store.readRevision(revisionId)).not.toBeNull();
     expect(store.history(caseUuid)).toHaveLength(1);
-    expect(store.readActive(caseUuid)?.sections[0]?.steps[0]?.checkpoint?.baseline?.sha256).toBe(
+    expect(store.readActive(caseUuid)?.sections[0]?.steps[0]?.screenshot?.baseline?.sha256).toBe(
       IMAGE_SHA,
     );
     expect(vault.has("shot-1")).toBe(true);

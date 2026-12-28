@@ -30,7 +30,7 @@ walkthrough its own local library and keeps it available after restarting.
 npm start -- --workspace ./artifacts/login-quickstart.sqlite
 ```
 
-Open the editor URL printed by Atomy, including its session token. The practice
+Open the full link printed by Atomy. It signs this browser in until Atomy restarts. The practice
 account is `qa@example.test` with password `practice-password`.
 
 ## 1. Open a project and the browser
@@ -77,14 +77,17 @@ lets you select a compatible value already saved for this project and site.
 On the dashboard, hold Ctrl and hover over the **Dashboard** heading. Check that
 Atomy identifies the heading, then Ctrl+click it. The side panel opens on
 **Add a check**. Set **Property** to **Text**. The comparison **Equals** and the
-text `Dashboard` are filled in for you. Click **Add check** and the panel closes.
+text `Dashboard` are filled in for you. Tick **Take a screenshot**, click **Add check**
+and the panel closes. A short confirmation shows the page without Atomy's controls or
+highlighting. Every run does this check, scrolls the heading into view and takes its
+own picture.
 
 For keyboard picking, focus the element and press Alt+Shift+P. On macOS,
 Ctrl+click is also handled through the modified context-menu gesture.
 
-Click **Take Screenshot** on the strip. A short confirmation shows the captured
-page without Atomy's controls or highlighting. Choose **Framing** on it only if you
-want to change the area.
+**Take Screenshot** on the strip is a shortcut for when you only want a picture. Click
+it, then click what the picture must show. Atomy adds a check that it is visible, with
+the box already ticked.
 
 ## 4. Save the step, then the case
 
@@ -95,7 +98,7 @@ action. Keep it, or edit it to match.
 |---|---|
 | Instruction | Sign in with the practice account. |
 | Expected result | The heading reads “Dashboard”. |
-| Evidence caption | Dashboard after sign-in |
+| Screenshot caption | Dashboard after sign-in |
 
 Leave **Save as Block** unchecked for this walkthrough. Click **Save Step** to
 confirm. The panel closes and recording carries on from the dashboard. There is
@@ -107,7 +110,7 @@ keep it, **Continue recording** to return, or **Discard these operations** to
 remove just that unfinished part.
 
 In **Review and save**, expect one instruction containing the opening navigation,
-two credential fills, Sign in, the heading check and screenshot. Enter case name
+two credential fills, Sign in and the heading check with its screenshot. Enter case name
 `Successful login`, case ID `LOGIN-001`, and optionally a new group `Login`. Click
 **Save**. If that ID is taken, the panel says so and offers a free one.
 
@@ -123,8 +126,8 @@ its saved definition in a fresh browser context using the credential references.
 Inspect the result and screenshot. The heading check should pass.
 
 Every required action and check must succeed. At least one behavioral check or
-approved visual comparison must pass for the case to pass. Actions and a
-screenshot alone produce an incomplete result.
+approved visual comparison must pass for the case to pass. Actions
+alone produce an incomplete result.
 
 ## 6. Make it fail, then fix it
 
@@ -133,7 +136,7 @@ step and select the Dashboard check. In **Properties**, change **Expected value*
 `Dashboards` and choose **Save**. Go back and run it again.
 
 The check should fail with expected `Dashboards` and observed `Dashboard`.
-The later screenshot is left unexecuted. Choose **Edit failing step** in the result
+Atomy still keeps a picture of the screen as it was. Choose **Edit failing step** in the result
 to go straight to the check. Change its expected value back to `Dashboard`, save, go
 back to the result and choose **Run again**. It should pass.
 

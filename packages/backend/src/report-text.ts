@@ -5,12 +5,6 @@ function firstFailure(run: StoredRun): StoredRunStep | undefined {
   return run.steps.find((step) => step.status === "failed");
 }
 
-function framingWarnings(run: StoredRun): readonly string[] {
-  return run.steps
-    .filter((step) => step.reason !== undefined && step.reason.startsWith("Framing changed"))
-    .map((step) => step.reason as string);
-}
-
 /**
  * REPORT-03: the Actual Result cell.
  *
@@ -24,7 +18,7 @@ export function actualResultFor(run: StoredRun): string {
 
   const failure = firstFailure(run);
   if (failure !== undefined) {
-    if (failure.expected !== undefined && failure.observed !== undefined) {
+    if (failure.errorCategory !== "capture" && failure.expected !== undefined && failure.observed !== undefined) {
       parts.push(`expected ${failure.expected}, observed ${failure.observed}`);
     } else if (failure.reason !== undefined && failure.reason !== "") {
       parts.push(failure.reason);
@@ -36,8 +30,6 @@ export function actualResultFor(run: StoredRun): string {
     const checks = run.steps.filter((step) => step.expected !== undefined).length;
     parts.push(`${run.steps.length} steps ran, ${checks} ${checks === 1 ? "check" : "checks"} satisfied`);
   }
-
-  for (const warning of framingWarnings(run)) parts.push(warning);
 
   const unexecuted = run.steps.filter((step) => step.status === "unexecuted").length;
   if (unexecuted > 0) parts.push(`${unexecuted} later ${unexecuted === 1 ? "step" : "steps"} did not run`);

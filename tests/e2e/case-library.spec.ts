@@ -101,8 +101,8 @@ test("rejects stale case commands after another editor switches project", async 
   const other = store.createWorkspace("Second project").id;
   const second = store.createCase(other, "SAME", "Second project");
   const connect = async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${editor.port}/ws?token=${editor.token}`, {
-      headers: { origin: `http://127.0.0.1:${editor.port}` },
+    const socket = new WebSocket(`ws://127.0.0.1:${editor.port}/ws`, {
+      headers: { cookie: editor.cookie, origin: `http://127.0.0.1:${editor.port}` },
     });
     await new Promise<void>((resolve, reject) => {
       socket.once("open", resolve);
@@ -355,6 +355,7 @@ test.describe("projects and groups in the manager (ST-4.2, ST-25.1)", () => {
     await expect(caseRow(page, "0007")).toContainText("The first seven");
     await expect(page.getByText("The second seven")).toHaveCount(0);
 
+    await goBack(page);
     await page.reload();
     await page.getByRole("button", { name: "Open Second project" }).click();
     await expect(caseRow(page, "0007")).toContainText("The second seven, revised");
@@ -392,6 +393,47 @@ test.describe("projects and groups in the manager (ST-4.2, ST-25.1)", () => {
     const customers = store.listGroups(editor.workspaceId).find((entry) => entry.name === "Customers")!;
     expect(store.project(editor.workspaceId).groupOf(moved)).toBe(customers.id);
     expect(store.history(moved)).toEqual(revisionsBefore);
+  });
+
+  test("reorders cases inside their group and keeps the order after a reload", async ({ page }) => {
+    for (const tcid of ["ACC-001", "ACC-002", "ACC-003"]) seedCase(editor, { tcid, name: tcid, steps: PASSING });
+    await openProject(page, editor);
+    const ids = group(page, "Ungrouped").locator(".case .id");
+
+    const last = await expandCase(page, "ACC-003");
+    await expect(last.getByRole("button", { name: "Move down" })).toBeDisabled();
+    await last.getByRole("button", { name: "Move up" }).click();
+    await expect(ids).toHaveText(["ACC-001", "ACC-003", "ACC-002"]);
+    await last.getByRole("button", { name: "Move up" }).click();
+    await expect(ids).toHaveText(["ACC-003", "ACC-001", "ACC-002"]);
+    await expect(last.getByRole("button", { name: "Move up" })).toBeDisabled();
+
+    await page.reload();
+    await expect(ids).toHaveText(["ACC-003", "ACC-001", "ACC-002"]);
+  });
+
+  test("creates a group while moving a case into it", async ({ page }) => {
+    const moved = seedCase(editor, { tcid: "ACC-001", name: "Check account types", steps: PASSING });
+    store.createGroup(editor.workspaceId, "Customers");
+    await openProject(page, editor);
+
+    await (await expandCase(page, "ACC-001")).getByRole("button", { name: "Move to group" }).click();
+    const dialog = page.getByRole("dialog", { name: "Move ACC-001" });
+    const move = dialog.getByRole("button", { name: "Move", exact: true });
+    await dialog.getByRole("combobox", { name: "Group" }).selectOption("New group");
+    const name = dialog.getByRole("textbox", { name: "New group" });
+    await expect(name).toBeFocused();
+    await expect(move).toBeDisabled();
+
+    await name.fill("Customers");
+    await move.click();
+    await expect(dialog.getByRole("alert")).toContainText("Customers");
+    expect(store.project(editor.workspaceId).groupOf(moved)).toBeNull();
+
+    await name.fill("Accounts");
+    await name.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(group(page, "Accounts")).toContainText("ACC-001");
   });
 
   test("keeps the project and the draft when a switch is refused mid-recording", async ({ page }) => {
@@ -465,6 +507,7 @@ test.describe("a hundred cases by keyboard and pointer (ST-25.2)", () => {
 
   test("ticks, expands, runs and returns by keyboard alone", async ({ page }) => {
     const sent = commandsSent(page);
+    await goBack(page);
     await page.reload();
     await page.getByRole("button", { name: "Open Practice" }).focus();
     await page.keyboard.press("Enter");
@@ -799,7 +842,8 @@ test("runs and edits a cross-group suite with a hidden selected case (ST-13.2, M
   await expect(page.getByRole("table", { name: "Batch rows" }).getByRole("row")).toHaveCount(3);
 
   await page.reload();
-  await page.getByRole("button", { name: "Open Practice" }).click();
+  await expect(page.getByRole("table", { name: "Batch rows" }).getByRole("row")).toHaveCount(3);
+  await goBack(page);
   await showCollection(page, "Suites");
   await expect(page.getByRole("list", { name: "Suites" })).toContainText("3 cases");
   await page.getByRole("button", { name: "Run Cross group" }).click();
@@ -879,10 +923,11 @@ test("a missing destination records a blocked collection row and leaves the case
   await selectionBar(page).getByRole("button", { name: "Run selected" }).click();
   await page.getByRole("dialog", { name: "Review run" }).getByRole("button", { name: "Run", exact: true }).click();
   await expect.poll(() => store.listRuns(uuid)[0]?.outcome).toBe("blocked");
+  await expect.poll(() => new URL(page.url()).pathname).toContain("/runs/result/");
 
   await page.reload();
   store.setWorkspaceStartUrl(editor.workspaceId, VITE_URL);
-  await page.getByRole("button", { name: "Open Practice" }).click();
+  await goBack(page);
   await select(page, "RELATIVE").check();
   await selectionBar(page).getByRole("button", { name: "Run selected" }).click();
   await expect.poll(() => store.listRuns(uuid).length, { timeout: 20_000 }).toBe(2);
@@ -904,4 +949,45 @@ test("a missing pinned table does not retain run ownership", async ({ page }) =>
   await runCase(page, "MISSING");
   await expect.poll(() => store.listRuns(uuid).length, { timeout: 20_000 }).toBe(2);
   expect(store.listRuns(uuid)[0]?.outcome).not.toBe("blocked");
+});
+
+test("an Incomplete or Failed result explains itself on hover, focus and click (RUN-03)", async ({ page }) => {
+  const missing: Step = { ...SHOWN, id: "missing", target: { role: "button", name: "No such button" }, timeoutMs: 500 } as Step;
+  seedCase(editor, { tcid: "NO-CHECK", name: "Only opens the page", steps: [OPEN] });
+  seedCase(editor, { tcid: "BROKEN", name: "Looks for a missing button", steps: [OPEN, missing] });
+  seedCase(editor, { tcid: "GOOD", name: "Finds Sign in", steps: PASSING });
+  await openProject(page, editor);
+  for (const [tcid, outcome] of [["NO-CHECK", "Incomplete"], ["BROKEN", "Failed"], ["GOOD", "Passed"]] as const) {
+    await runCase(page, tcid);
+    await expectOutcome(page, outcome);
+    await goBack(page);
+  }
+
+  const tip = page.getByRole("tooltip");
+  const incomplete = caseRow(page, "NO-CHECK").getByRole("button", { name: "Incomplete" });
+  await expect(tip).toHaveCount(0);
+  await incomplete.hover();
+  await expect(tip).toContainText("The step ran, but this case doesn’t check anything yet.");
+  await expect(tip).toBeInViewport({ ratio: 1 });
+  await tip.hover();
+  await expect(tip).toBeVisible();
+  await search(page).hover();
+  await expect(tip).toHaveCount(0);
+
+  await select(page, "NO-CHECK").focus();
+  await page.keyboard.press("Tab");
+  await expect(incomplete).toBeFocused();
+  await expect(incomplete).toHaveAccessibleDescription(/doesn’t check anything yet/);
+  await page.keyboard.press("Escape");
+  await expect(tip).toHaveCount(0);
+  await incomplete.click();
+  await expect(tip).toBeVisible();
+
+  await caseRow(page, "BROKEN").getByRole("button", { name: "Failed" }).hover();
+  await expect(tip.filter({ hasText: "Failed at step 2" })).toBeVisible();
+  await expect(caseRow(page, "GOOD").getByRole("button", { name: "Passed" })).toHaveCount(0);
+
+  await openFromRow(page, "NO-CHECK", "Run history");
+  await page.getByRole("list", { name: "Past runs" }).getByRole("button", { name: "Incomplete" }).hover();
+  await expect(tip).toContainText("Add a check");
 });

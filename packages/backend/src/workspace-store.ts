@@ -180,6 +180,7 @@ export interface StoredRunStep {
   readonly observed?: string;
   readonly reason?: string;
   readonly errorCategory?: string;
+  readonly screenshotRequested?: boolean;
   readonly evidencePath?: string;
   readonly durationMs: number;
   readonly blockRevisionIds?: readonly string[];
@@ -486,6 +487,9 @@ export class WorkspaceStore {
     // null group reads as.
     if (!columns.includes("group_id")) {
       this.#db.exec("ALTER TABLE cases ADD COLUMN group_id TEXT");
+    }
+    if (!columns.includes("position")) {
+      this.#db.exec("ALTER TABLE cases ADD COLUMN position INTEGER");
     }
 
     // PROJ-04 fields a workspace written before portable history has no room for.
@@ -795,7 +799,8 @@ export class WorkspaceStore {
     LEFT JOIN groups g ON g.id = c.group_id AND g.workspace_id = c.workspace_id
     LEFT JOIN drafts d ON d.case_uuid = c.uuid
         WHERE c.workspace_id = ? AND c.kind = 'case'
-     ORDER BY CASE WHEN g.id IS NULL THEN 1 ELSE 0 END, g.position, c.tcid, c.uuid`,
+     ORDER BY CASE WHEN g.id IS NULL THEN 1 ELSE 0 END, g.position,
+              c.position IS NULL, c.position, c.tcid, c.uuid`,
     ).all(workspaceId).map((raw) => {
       const row = raw as SqlRow;
       return {
@@ -869,8 +874,26 @@ export class WorkspaceStore {
       if (groupId !== null && !this.#groupExists(workspaceId, groupId)) {
         throw new Error("That group is not in this project.");
       }
-      this.#prepare("UPDATE cases SET group_id = ? WHERE uuid = ?").run(groupId, uuid);
+      this.#prepare(
+        "UPDATE cases SET position = CASE WHEN group_id IS ? THEN position END, group_id = ? WHERE uuid = ?",
+      ).run(groupId, groupId, uuid);
     });
+  }
+
+  reorderCases(workspaceId: string, orderedUuids: readonly string[]): void {
+    this.#transaction(() => {
+      for (const [index, uuid] of orderedUuids.entries()) {
+        this.#prepare("UPDATE cases SET position = ? WHERE uuid = ? AND workspace_id = ? AND kind = 'case'").run(
+          index + 1,
+          uuid,
+          workspaceId,
+        );
+      }
+    });
+  }
+
+  moveCaseToNewGroup(workspaceId: string, uuid: string, name: string): void {
+    this.#transaction(() => this.moveCase(workspaceId, uuid, this.createGroup(workspaceId, name)));
   }
 
   #groupExists(workspaceId: string, groupId: string): boolean {
@@ -897,7 +920,7 @@ export class WorkspaceStore {
         throw new Error("That destination group is not in this project.");
       }
       if (destination === groupId) throw new Error("A group cannot be its own destination.");
-      this.#prepare("UPDATE cases SET group_id = ? WHERE workspace_id = ? AND group_id = ?").run(
+      this.#prepare("UPDATE cases SET group_id = ?, position = NULL WHERE workspace_id = ? AND group_id = ?").run(
         destination,
         workspaceId,
         groupId,
@@ -1211,7 +1234,7 @@ export class WorkspaceStore {
          FROM cases c
     LEFT JOIN revisions r ON r.revision_id = c.active_revision_id
         WHERE ${clauses.join(" AND ")}
-     ORDER BY c.tcid`,
+     ORDER BY c.position IS NULL, c.position, c.tcid`,
     )
       .all(...(values as never[]))
       .map((row) => this.#toCaseRow(row as SqlRow));
@@ -1261,6 +1284,44 @@ export class WorkspaceStore {
 
   setArchived(uuid: string, archived: boolean): void {
     this.#prepare("UPDATE cases SET archived = ? WHERE uuid = ?").run(archived ? 1 : 0, uuid);
+  }
+
+  /**
+   * Removes a case with its revisions, draft, runs and place in suites and batches.
+   * A suite left with no cases goes too. Returns the evidence files its runs owned.
+   */
+  deleteCase(uuid: string): readonly string[] {
+    return this.#transaction(() => {
+      const workspaceId = this.workspaceOf(uuid);
+      if (workspaceId === null || this.getCase(uuid)?.kind !== "case") throw new Error("That case is no longer here.");
+
+      for (const { uuid: suiteUuid } of this.listCases(workspaceId, { kind: "suite", includeArchived: true })) {
+        const suite = this.readActiveSuite(suiteUuid);
+        if (suite === null) continue;
+        const entries = suite.entries.filter((entry) => entry.caseUuid !== uuid);
+        if (entries.length === suite.entries.length) continue;
+        if (entries.length === 0) this.#deleteEntity(suiteUuid);
+        else this.saveSuite(suiteUuid, { ...suite, entries }, { expectedActiveRevisionId: suite.revisionId });
+      }
+
+      const evidence = this.listRuns(uuid).flatMap((run) => this.deleteRun(run.runId));
+      this.#prepare("DELETE FROM batch_rows WHERE json_extract(planned, '$.caseUuid') = ?").run(uuid);
+      this.#prepare(
+        "DELETE FROM batches WHERE workspace_id = ? AND batch_id NOT IN (SELECT batch_id FROM batch_rows)",
+      ).run(workspaceId);
+      this.#prepare("DELETE FROM recordings WHERE case_uuid = ?").run(uuid);
+      this.#deleteEntity(uuid);
+      return evidence;
+    });
+  }
+
+  #deleteEntity(uuid: string): void {
+    this.discardDraft(uuid);
+    this.#prepare(
+      "DELETE FROM imported_revisions WHERE revision_id IN (SELECT revision_id FROM revisions WHERE case_uuid = ?)",
+    ).run(uuid);
+    this.#prepare("DELETE FROM revisions WHERE case_uuid = ?").run(uuid);
+    this.#prepare("DELETE FROM cases WHERE uuid = ?").run(uuid);
   }
 
   // -------------------------------------------------------------- snapshots
@@ -2021,7 +2082,7 @@ export class WorkspaceStore {
     row: SqlRow,
     activeRevisionId: string | null,
     revisions: Map<string, ReadonlySet<string> | null> = new Map(),
-  ): StoredRunSummary {
+  ): StoredRun {
     const revisionId = text(row, "revision_id");
     return {
       runId: text(row, "run_id"),
@@ -2043,6 +2104,7 @@ export class WorkspaceStore {
       browser: optional(row, "browser"),
       profile: optional(row, "profile"),
       blockPins: JSON.parse(optional(row, "block_pins") ?? "[]") as readonly string[],
+      steps: JSON.parse(text(row, "steps")) as readonly StoredRunStep[],
     };
   }
 
@@ -2060,7 +2122,7 @@ export class WorkspaceStore {
       to?: string;
       datasetRowId?: string;
     } = {},
-  ): readonly StoredRunSummary[] {
+  ): readonly StoredRun[] {
     const clauses = ["c.workspace_id = ?"];
     const values: unknown[] = [workspaceId];
 
@@ -2104,7 +2166,7 @@ export class WorkspaceStore {
       .map((raw) => this.#toRun(raw as SqlRow, optional(raw as SqlRow, "active"), revisions));
   }
 
-  listRuns(caseUuid: string): readonly StoredRunSummary[] {
+  listRuns(caseUuid: string): readonly StoredRun[] {
     const active = this.getCase(caseUuid)?.activeRevisionId ?? null;
     const revisions = new Map<string, ReadonlySet<string> | null>();
     return this.#prepare(
@@ -2116,7 +2178,7 @@ export class WorkspaceStore {
       .map((raw) => this.#toRun(raw as SqlRow, active, revisions));
   }
 
-  latestRun(caseUuid: string): StoredRunSummary | null {
+  latestRun(caseUuid: string): StoredRun | null {
     return this.listRuns(caseUuid)[0] ?? null;
   }
 
@@ -2170,7 +2232,6 @@ export class WorkspaceStore {
     return {
       ...this.#toRun(row, active),
       groupName: optional(row, "group_name"),
-      steps: JSON.parse(text(row, "steps")) as readonly StoredRunStep[],
     };
   }
 
@@ -2417,6 +2478,14 @@ export class ProjectView {
     this.store.moveCase(this.workspaceId, this.#require(uuid), groupId);
   }
 
+  reorderCases(orderedUuids: readonly string[]): void {
+    this.store.reorderCases(this.workspaceId, orderedUuids);
+  }
+
+  moveCaseToNewGroup(uuid: string, name: string): void {
+    this.store.moveCaseToNewGroup(this.workspaceId, this.#require(uuid), name);
+  }
+
   groupRemovalPreview(groupId: string): { moving: number } {
     return this.store.groupRemovalPreview(this.workspaceId, groupId);
   }
@@ -2469,7 +2538,7 @@ export class ProjectView {
     return this.owns(uuid) ? this.store.revisionRow(uuid, revisionId) : null;
   }
 
-  listRuns(uuid: string): readonly StoredRunSummary[] {
+  listRuns(uuid: string): readonly StoredRun[] {
     return this.owns(uuid) ? this.store.listRuns(uuid) : [];
   }
 
@@ -2507,6 +2576,10 @@ export class ProjectView {
 
   setArchived(uuid: string, archived: boolean): void {
     this.store.setArchived(this.#require(uuid), archived);
+  }
+
+  deleteCase(uuid: string): readonly string[] {
+    return this.store.deleteCase(this.#require(uuid));
   }
 
   setMetadata(uuid: string, changes: Parameters<WorkspaceStore["setMetadata"]>[1]): void {

@@ -68,6 +68,57 @@ export function verdictWording(outcome: string): string {
   return VERDICT_WORDING[outcome as Verdict] ?? outcome;
 }
 
+export const INCOMPLETE_REASONS = {
+  partialRun: "this was a diagnostic range, not a full run",
+  disabledCheck: "a required check is disabled",
+  noChecks: "no behavioural check was executed",
+} as const;
+
+export interface ExplainableRun {
+  readonly outcome: string;
+  readonly reason: string | null;
+  readonly steps: readonly {
+    readonly status: string;
+    readonly instruction: string;
+    readonly reason?: string;
+  }[];
+}
+
+export function explainOutcome({ outcome, reason, steps }: ExplainableRun): string | null {
+  if (outcome === "failed") return explainFailure(steps);
+  if (outcome === "incomplete") return explainIncomplete(reason, steps);
+  return null;
+}
+
+function explainFailure(steps: ExplainableRun["steps"]): string | null {
+  const at = steps.findIndex((step) => step.status === "failed");
+  const failed = steps[at];
+  if (failed === undefined) return null;
+  return [`Failed at step ${at + 1}: ${failed.instruction}`, failed.reason ?? ""].filter((line) => line !== "").join("\n");
+}
+
+function explainIncomplete(reason: string | null, steps: ExplainableRun["steps"]): string | null {
+  if (reason === INCOMPLETE_REASONS.partialRun) {
+    return "You ran only some of the steps, so this doesn’t count as a full run.";
+  }
+  if (reason === INCOMPLETE_REASONS.disabledCheck) {
+    return "A required check is turned off, so this case can’t pass.";
+  }
+  if (reason === INCOMPLETE_REASONS.noChecks) {
+    const ran = steps.length === 1 ? "The step ran" : `All ${steps.length} steps ran`;
+    return `${ran}, but this case doesn’t check anything yet. Add a check, such as “the Dashboard heading is visible”, so it can pass.`;
+  }
+  const count = (...statuses: readonly string[]): number =>
+    steps.filter((step) => statuses.includes(step.status)).length;
+  const missed = count("skipped", "unexecuted");
+  if (missed > 0) return `${missed} of ${steps.length} steps did not run, so this case can’t pass.`;
+  const manual = count("manual-gap");
+  if (manual > 0) {
+    return `${manual} ${manual === 1 ? "step has" : "steps have"} to be done by hand, so this case can’t pass on its own.`;
+  }
+  return reason;
+}
+
 export function rollUpVerdicts(
   outcomes: readonly string[],
   options: { readonly cancelledDispatch?: boolean } = {},

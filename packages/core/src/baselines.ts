@@ -1,5 +1,5 @@
-import type { ScreenshotCheckpoint } from "./screenshots.js";
-import type { StepTarget } from "./case-draft.js";
+import type { NewStep, StepTarget } from "./case-draft.js";
+import { screenshotSubject, type CheckScreenshot } from "./screenshots.js";
 import { requireUserDecision, type Actor } from "./provenance.js";
 
 /** SHOT-05: everything that changes how a page renders, pinned for a visual run. */
@@ -45,18 +45,15 @@ function targetKey(target: StepTarget): string {
 }
 
 /**
- * SHOT-06: what the approved image was approved *for*. Changing the targets, the
- * masks or the composition changes this, which is what forces reapproval.
+ * SHOT-06: what the approved image was approved *for*. Changing the element or
+ * the area changes this, which is what forces reapproval.
  */
-export function compositionKey(checkpoint: ScreenshotCheckpoint): string {
+export function compositionKey(check: NewStep): string {
+  const subject = screenshotSubject(check);
   return [
-    checkpoint.scope,
-    checkpoint.framing,
-    checkpoint.alignment ?? "centered",
-    String(checkpoint.paddingPx ?? 0),
-    checkpoint.anchor === undefined ? "" : targetKey(checkpoint.anchor),
-    [...checkpoint.required].map(targetKey).sort().join(","),
-    [...checkpoint.masks].map(targetKey).sort().join(","),
+    check.screenshot?.area ?? "viewport",
+    subject === null ? "" : targetKey(subject),
+    check.scope === undefined ? "" : targetKey(check.scope),
   ].join("/");
 }
 
@@ -79,20 +76,20 @@ export function fingerprintKey(fingerprint: RenderingFingerprint): string {
  * else is "Needs review" with the reason.
  */
 export function checkBaseline(
-  checkpoint: ScreenshotCheckpoint,
+  check: NewStep,
   current: RenderingFingerprint,
 ): BaselineCheck {
-  const baseline = checkpoint.baseline;
+  const baseline = check.screenshot?.baseline;
   if (baseline === undefined) {
-    return { status: "missing", reasons: ["this checkpoint has no approved image yet"] };
+    return { status: "missing", reasons: ["this check has no approved image yet"] };
   }
   if (!baseline.approved) {
-    return { status: "missing", reasons: ["the image for this checkpoint was never approved"] };
+    return { status: "missing", reasons: ["the image for this check was never approved"] };
   }
 
   const reasons: string[] = [];
-  if (baseline.composition !== undefined && baseline.composition !== compositionKey(checkpoint)) {
-    reasons.push("the required targets, masks or composition changed since it was approved");
+  if (baseline.composition !== undefined && baseline.composition !== compositionKey(check)) {
+    reasons.push("the element or area it shows changed since it was approved");
   }
   if (baseline.fingerprint !== undefined) {
     const was = fingerprintKey(baseline.fingerprint);
@@ -112,18 +109,18 @@ export function checkBaseline(
  * nothing else can be compared against.
  */
 export function approveBaseline(
-  checkpoint: ScreenshotCheckpoint,
+  check: NewStep,
   image: { assetId: string; sha256: string },
   approval: Approval,
   fingerprint: RenderingFingerprint,
-): ScreenshotCheckpoint {
+): CheckScreenshot {
   requireUserDecision("approve a baseline", approval.actor);
   if (approval.revisionId === null) {
     throw new ApprovalRefused("Publish this case before approving a baseline for it.");
   }
   return {
-    ...checkpoint,
-    purpose: "visual",
+    area: "viewport",
+    ...check.screenshot,
     baseline: {
       assetId: image.assetId,
       sha256: image.sha256,
@@ -133,7 +130,7 @@ export function approveBaseline(
       sourceRunId: approval.sourceRunId,
       revisionId: approval.revisionId,
       reviewerOrigin: approval.actor.origin,
-      composition: compositionKey(checkpoint),
+      composition: compositionKey(check),
       fingerprint,
     },
   };

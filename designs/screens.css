@@ -18,7 +18,7 @@ a { color: var(--green); text-decoration: none; font-weight: 600 }
 a:hover { text-decoration: underline }
 :focus-visible { outline: 3px solid #3376c2; outline-offset: 3px }
 svg { flex: none; vertical-align: middle }
-.flex,.split,.button,.brand,header,label.check,.row,.strip,.tabs { display:flex; align-items:center; gap:12px }
+.flex,.split,.button,header,label.check,.row,.strip,.tabs { display:flex; align-items:center; gap:12px }
 .split { justify-content: space-between }
 .grow { flex: 1; min-width: 0 }
 .stack { display: grid; gap: 16px }
@@ -26,8 +26,7 @@ svg { flex: none; vertical-align: middle }
 .space { margin-block: 20px }
 hr { border:0; border-top: 1px solid var(--line); margin:0 }
 header { background: white; border-bottom: 1px solid var(--line); height: 64px; padding: 0 4% }
-.brand { font-size: 21px; color: #142f38; letter-spacing:-.7px; gap:9px; font-weight:750 }
-.brand svg { background: var(--green); border-radius: 9px; padding:5px; width:32px; height:32px; color:white }
+.brand { height:32px; width:auto }
 .container { width:min(92%,1096px); margin: 26px auto 110px }
 .narrow { max-width:790px }
 .center { min-height: calc(100vh - 64px); display:grid; place-content:center; text-align:center; justify-items:center; gap:18px }
@@ -82,8 +81,7 @@ label { display:grid; gap:5px; font-size:14px; font-weight:600 }
 .edge { border-left:1px solid #ffffff48; padding-left:5px }
 .panel { position:fixed; top:0; bottom:0; right:0; width:min(100%,436px); background:#fff; border-left:1px solid #ccd8e1; display:flex; flex-direction:column; box-shadow:-8px 0 32px #1c344217 }
 .panel > .split,.panel footer { padding:14px 20px; border-bottom:1px solid var(--line) }
-.panel .brand { font-size:18px }
-.panel .brand svg { width:27px; height:27px }
+.panel .brand { height:27px }
 .panel article { flex:1; min-height:0; overflow:auto; padding:18px 22px; align-content:start; gap:14px }
 .panel footer { border-top:1px solid var(--line); border-bottom:0 }
 .panel input,.panel select { font-size:14px; padding:7px 9px }

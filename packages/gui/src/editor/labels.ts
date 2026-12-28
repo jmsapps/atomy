@@ -3,7 +3,6 @@ import type { NumberedStep, Step } from "@atomy/core";
 const KINDS: Record<Step["kind"], string> = {
   action: "Action",
   assert: "Check",
-  screenshot: "Screenshot",
   block: "Block",
   manual: "Manual step",
 };

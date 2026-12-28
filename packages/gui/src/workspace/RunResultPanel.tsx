@@ -1,5 +1,6 @@
 import { verdictWording, type RunStepMessage, type RunSummaryMessage } from "@atomy/core";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { RunScreenshotDialog, screenshotUrl } from "./RunScreenshotDialog.js";
 
 const STATUS_WORDING: Record<string, string> = {
   passed: "Passed",
@@ -30,6 +31,8 @@ function wordingOf({ running, progress, summary }: RunResultPanelProps): string 
 
 export function RunResultPanel(props: RunResultPanelProps): ReactNode {
   const { summary, steps } = props;
+  const [viewing, setViewing] = useState<string | null>(null);
+  const reason = summary?.explanation ?? summary?.reason ?? "";
   const failed = steps.find((step) => step.status === "failed");
 
   return (
@@ -41,7 +44,7 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
             role="status"
             className={props.running || summary === null ? "" : summary.outcome === "passed" ? "good-text" : summary.outcome === "failed" ? "error" : ""}
           >{wordingOf(props)}</strong>
-          {summary?.reason != null && summary.reason !== "" && <p id="run-reason">{summary.reason}</p>}
+          {reason !== "" && <p id="run-reason" className="multiline">{reason}</p>}
           {props.diagnostic && (
             <small id="run-diagnostic">Diagnostic range: a partial run cannot earn a full pass.</small>
           )}
@@ -85,12 +88,31 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
                   )}
                 </td>
                 <td>
-                  {step.evidence === "available" ? "Available" : step.evidence === "expired" ? "Expired or removed" : ""}
+                  {step.evidence === "available" && summary !== null && step.occurrence !== undefined && (
+                    <button
+                      type="button"
+                      className="thumbnail"
+                      aria-label={`View screenshot: ${step.instruction}`}
+                      onClick={() => setViewing(step.occurrence ?? null)}
+                    >
+                      <img src={screenshotUrl(summary.runId, step.occurrence)} alt="" loading="lazy" />
+                    </button>
+                  )}
+                  {step.evidence === "expired" && "Expired or removed"}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {viewing !== null && summary !== null && (
+        <RunScreenshotDialog
+          runId={summary.runId}
+          steps={steps.filter((step) => step.evidence === "available")}
+          occurrence={viewing}
+          onShow={setViewing}
+          onClose={() => setViewing(null)}
+        />
       )}
     </section>
   );

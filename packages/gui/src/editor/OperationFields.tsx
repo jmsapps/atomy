@@ -7,14 +7,15 @@ import {
   isPageProperty,
   needsExpected,
   operatorsFor,
+  screenshotCaption,
+  screenshotNote,
   type AssertProperty,
   type CredentialEntry,
   type FieldError,
-  type NumberedStep,
   type Step,
 } from "@atomy/core";
 import type { ReactNode } from "react";
-import { ACTION_LABELS, VALUE_LABELS, stepLabel } from "./labels.js";
+import { ACTION_LABELS, VALUE_LABELS } from "./labels.js";
 
 const TARGET_ROLES = [
   "button",
@@ -39,7 +40,6 @@ const TARGETLESS: ReadonlySet<Step["action"]> = new Set(["goto", "press"]);
 
 export interface OperationFieldsProps {
   readonly step: Step;
-  readonly steps: readonly NumberedStep[];
   readonly errors: readonly FieldError[];
   readonly values: readonly CredentialEntry[];
   onChange(changes: Partial<Omit<Step, "id">>): void;
@@ -49,7 +49,6 @@ export function OperationFields(props: OperationFieldsProps): ReactNode {
   const { step } = props;
   if (step.kind === "action") return <ActionFields {...props} />;
   if (step.kind === "assert") return <CheckFields {...props} />;
-  if (step.kind === "screenshot") return <EvidenceLink {...props} />;
   return null;
 }
 
@@ -165,6 +164,7 @@ function CheckFields(props: OperationFieldsProps): ReactNode {
       {property === "options" && (
         <label className="check">
           <input
+            name="require-order"
             type="checkbox"
             checked={step.requireOrder === true}
             onChange={(event) => onChange({ requireOrder: event.target.checked })}
@@ -172,6 +172,7 @@ function CheckFields(props: OperationFieldsProps): ReactNode {
           Require this order
         </label>
       )}
+      <ScreenshotFields step={step} onChange={onChange} />
       <MoreOptions {...props} />
     </>
   );
@@ -258,6 +259,7 @@ function ValueField({ step, errors, values, label, onChange }: OperationFieldsPr
         <label>
           Or use a saved value
           <select
+            name="saved-value"
             value=""
             onChange={(event) => onChange({ value: `{credential: ${event.target.value}}`, unresolved: false })}
           >
@@ -272,19 +274,46 @@ function ValueField({ step, errors, values, label, onChange }: OperationFieldsPr
   );
 }
 
-function EvidenceLink({ step, steps, errors, onChange }: OperationFieldsProps): ReactNode {
-  const checks = steps.flatMap((entry) => entry.operations).filter((operation) => operation.kind === "assert");
-  const missing = step.after !== undefined && step.after !== "" && !checks.some((check) => check.id === step.after);
+function ScreenshotFields({ step, onChange }: Pick<OperationFieldsProps, "step" | "onChange">): ReactNode {
+  const { screenshot } = step;
   return (
-    <Field label="Shows the result of" field="after" errors={errors}>
-      {(attributes) => (
-        <select {...attributes} value={step.after ?? ""} onChange={(event) => onChange({ after: event.target.value })}>
-          <option value="">No check in particular</option>
-          {missing && <option value={step.after} disabled>A check that was removed</option>}
-          {checks.map((check) => <option key={check.id} value={check.id}>{stepLabel(steps, check.id)}</option>)}
-        </select>
+    <div className="stack" id="step-screenshot">
+      <label className="check">
+        <input
+          name="screenshot"
+          type="checkbox"
+          checked={screenshot !== undefined}
+          onChange={(event) => onChange({ screenshot: event.target.checked ? { area: "viewport" } : undefined })}
+        />
+        Take a screenshot
+      </label>
+      {screenshot !== undefined && (
+        <div className="stack picture-options">
+          <label className="check">
+            <input
+              name="full-page"
+              type="checkbox"
+              checked={screenshot.area === "fullPage"}
+              onChange={(event) =>
+                onChange({ screenshot: { ...screenshot, area: event.target.checked ? "fullPage" : "viewport" } })
+              }
+            />
+            Full page
+          </label>
+          <small>{screenshotNote(step)}</small>
+          <label>
+            Screenshot caption
+            <input
+              name="screenshot-caption"
+              type="text"
+              value={screenshot.caption ?? ""}
+              placeholder={screenshotCaption(step)}
+              onChange={(event) => onChange({ screenshot: { ...screenshot, caption: event.target.value } })}
+            />
+          </label>
+        </div>
       )}
-    </Field>
+    </div>
   );
 }
 
@@ -315,6 +344,7 @@ function MoreOptions({ step, onChange }: OperationFieldsProps): ReactNode {
           <>
             <label className="check">
               <input
+                name="case-sensitive"
                 type="checkbox"
                 checked={step.caseSensitive ?? true}
                 onChange={(event) => onChange({ caseSensitive: event.target.checked })}
@@ -323,6 +353,7 @@ function MoreOptions({ step, onChange }: OperationFieldsProps): ReactNode {
             </label>
             <label className="check">
               <input
+                name="normalize-whitespace"
                 type="checkbox"
                 checked={step.normalizeWhitespace ?? true}
                 onChange={(event) => onChange({ normalizeWhitespace: event.target.checked })}
@@ -333,6 +364,7 @@ function MoreOptions({ step, onChange }: OperationFieldsProps): ReactNode {
         )}
         <label className="check">
           <input
+            name="pause-before"
             type="checkbox"
             checked={step.pauseBefore === true}
             onChange={(event) => onChange({ pauseBefore: event.target.checked })}

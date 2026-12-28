@@ -71,6 +71,7 @@ import {
   type CollectionPreview,
   type CollectionMember,
   type ServerEvent,
+  explainOutcome,
   rollUpVerdicts,
   type BatchMessage,
   type BatchProgressEvent,
@@ -83,11 +84,10 @@ import { NoProtectedStore, SecretMissing, type ProtectedStore } from "./secret-s
 import { startPageHtml } from "./start-page.js";
 import type { NeededValue, PublishedRecording, RecorderDesk, RecordingPublication } from "./recorder-desk.js";
 import type { RecorderSession, RecordingCheckpoint } from "./recorder-session.js";
-import type { ScreenshotCheckpoint } from "@atomy/core";
 import {
   StaleWriteError,
   type ProjectView,
-  type StoredRunSummary,
+  type StoredRun,
   type StoredBatch,
   type WorkspaceStore,
 } from "./workspace-store.js";
@@ -99,7 +99,9 @@ import {
   settle,
   type ExecutionContext,
   locatorFor,
+  StepFailure,
 } from "./step-execution.js";
+import { bringIntoView } from "./check-screenshot.js";
 import {
   freezePlan,
   resolveSetup,
@@ -107,18 +109,19 @@ import {
   type RunRange,
   type SetupBoundary,
 } from "@atomy/core";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { exportRunFolder } from "./report-export.js";
 import { selectBatch, selectLatest, selectRun } from "./report-selection.js";
 import { renderInstructions } from "./report-documents.js";
 import type { Page } from "playwright";
 
-function summaryOf(run: StoredRunSummary | (RunRecord & { stale: boolean })) {
+function summaryOf(run: StoredRun | (RunRecord & { stale: boolean })) {
   return {
     runId: run.runId,
     outcome: run.outcome,
     reason: run.reason,
+    explanation: explainOutcome(run),
     startedAt: run.startedAt,
     environmentLabel: run.environmentLabel,
     stale: run.stale,
@@ -140,6 +143,7 @@ function batchMessage(batch: StoredBatch): BatchMessage {
     state,
     outcome: run?.outcome ?? null,
     reason: run?.reason ?? null,
+    explanation: run === null ? null : explainOutcome(run),
     runId: run?.runId ?? null,
     stale: run?.stale ?? false,
   }));
@@ -191,8 +195,14 @@ function stepMessage(step: RunStepRecord) {
     ...(step.expected === undefined ? {} : { expected: step.expected }),
     ...(step.observed === undefined ? {} : { observed: step.observed }),
     ...(step.reason === undefined ? {} : { reason: step.reason }),
+    ...evidenceOf(step.evidencePath),
     durationMs: step.durationMs,
   };
+}
+
+function evidenceOf(path: string | undefined): { readonly evidence?: "available" | "expired" } {
+  if (path === undefined || path === "") return {};
+  return { evidence: existsSync(path) ? "available" : "expired" };
 }
 
 const MEDIA_TYPES: Record<string, string> = {
@@ -229,6 +239,7 @@ export interface EditorServerOptions {
   /** Prefills the target field from the --url launch argument (GUI-01). */
   readonly prefillUrl?: string;
   readonly openManager?: (url: string) => void;
+  readonly openFolder?: (folder: string) => Promise<void>;
 }
 
 export interface EditorAddress {
@@ -267,15 +278,31 @@ async function readImportPackage(request: IncomingMessage) {
   return { graph: confirmMigration(staged), migration: describeMigration(staged.summary) };
 }
 
-async function insertionProblem(page: Page, step: NewStep, cause: unknown): Promise<string> {
+async function replayProblem(page: Page, step: NewStep, cause: unknown): Promise<string> {
   const message = cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
-  if (step.target === undefined || !/Timeout \d+ms exceeded/.test(message)) return message;
-  const found = await locatorFor(page, step.target, step.scope).count().catch(() => 0);
-  const name = step.target.name ?? step.target.label ?? "the element";
   const path = new URL(page.url()).pathname;
+  const name = step.target?.name ?? step.target?.label ?? "the element";
+  const timedOut = /Timeout \d+ms exceeded/.test(message);
+  if (cause instanceof StepFailure && cause.expected !== undefined) {
+    return cause.observed === "no matching element" || cause.observed === "detached"
+      ? `Couldn’t find ${name} on ${path}.`
+      : `The check on ${name} did not pass: ${message}.`;
+  }
+  if (step.target === undefined) return timedOut ? "The page took too long to respond." : message;
+  if (!timedOut) return message;
+  const found = await locatorFor(page, step.target, step.scope).count().catch(() => 0);
   if (found === 0) return `Couldn’t find ${name} on ${path}.`;
   if (found > 1) return `Found ${found} elements named ${name} on ${path}.`;
   return `${name} on ${path} could not be used.`;
+}
+
+async function replayStep(execution: ExecutionContext, step: Step): Promise<void> {
+  if (step.kind === "manual") {
+    throw new StepFailure("This step is done by hand. Do it in the browser and get to the page you want, then resume.");
+  }
+  if (step.kind !== "assert") return executeAction(execution, step);
+  await executeAssertion(execution, step);
+  await bringIntoView(execution.page, step).catch(() => null);
 }
 
 export class EditorServer {
@@ -288,6 +315,7 @@ export class EditorServer {
   #cancelRun: AbortController | null = null;
   #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
+  readonly #reportFolders = new Set<string>();
   #importSession: { workspaceId: string; session: ImportSession; migration: readonly string[] } | null = null;
   readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview; draftVersions: string }>();
   #unsubscribe: (() => void) | null = null;
@@ -360,10 +388,31 @@ export class EditorServer {
   }
 
   #authorized(request: IncomingMessage): boolean {
-    const requested = new URL(request.url ?? "/", this.#editorOrigin());
-    const token = requested.searchParams.get("token");
-    if (token === null) return false;
-    return constantTimeEquals(token, this.#token);
+    const site = request.headers["sec-fetch-site"];
+    if (site !== undefined && site !== "same-origin" && site !== "none") return false;
+    const prefix = `${this.#cookieName()}=`;
+    const session = request.headers.cookie?.split("; ").find((entry) => entry.startsWith(prefix));
+    return session !== undefined && constantTimeEquals(session.slice(prefix.length), this.#token);
+  }
+
+  #cookieName(): string {
+    return `atomy_session_${this.#address?.port ?? 0}`;
+  }
+
+  #signIn(requested: URL, response: ServerResponse): void {
+    const accepted = constantTimeEquals(requested.searchParams.get("token") ?? "", this.#token);
+    const destination = new URL(requested);
+    destination.searchParams.delete("token");
+    response
+      .writeHead(303, {
+        location: destination.href,
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        ...(accepted
+          ? { "set-cookie": `${this.#cookieName()}=${this.#token}; Path=/; HttpOnly; SameSite=Strict` }
+          : {}),
+      })
+      .end();
   }
 
   async #serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -383,7 +432,6 @@ export class EditorServer {
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(
         JSON.stringify({
           protocolVersion: PROTOCOL_VERSION,
-          editorUrl: this.#address?.url ?? "",
           prefillUrl: this.#options.prefillUrl ?? null,
         }),
       );
@@ -564,6 +612,11 @@ export class EditorServer {
     }
 
     // NAV-01: the start page Open browser lands on when nothing is chosen yet.
+    if (requested.pathname === "/run-screenshot") {
+      this.#serveRunScreenshot(request, requested, response);
+      return;
+    }
+
     if (requested.pathname === "/start") {
       const project = this.#projectStartUrl();
       response
@@ -572,20 +625,8 @@ export class EditorServer {
       return;
     }
 
-    // SHOT-01: previews are local files served only to the authenticated editor.
-    if (requested.pathname.startsWith("/preview/")) {
-      if (!this.#authorized(request)) {
-        response.writeHead(401, { "content-type": "text/plain" }).end("unauthorized");
-        return;
-      }
-      const id = decodeURIComponent(requested.pathname.slice("/preview/".length));
-      const preview = this.#options.recorder?.previewFor(id);
-      if (preview === undefined) {
-        response.writeHead(404, { "content-type": "text/plain" }).end("no preview");
-        return;
-      }
-      response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
-      createReadStream(preview).pipe(response);
+    if (requested.searchParams.has("token")) {
+      this.#signIn(requested, response);
       return;
     }
 
@@ -613,6 +654,24 @@ export class EditorServer {
         response.writeHead(404, { "content-type": "text/plain" }).end("not found");
       }
     }
+  }
+
+  #serveRunScreenshot(request: IncomingMessage, requested: URL, response: ServerResponse): void {
+    if (!this.#authorized(request)) {
+      response.writeHead(401).end();
+      return;
+    }
+    const run = this.#store().readRun(requested.searchParams.get("run") ?? "");
+    const path =
+      run !== null && this.#project().owns(run.caseUuid)
+        ? run.steps.find((step) => step.occurrence === requested.searchParams.get("occurrence"))?.evidencePath
+        : undefined;
+    if (path === undefined || !existsSync(path)) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { "content-type": MEDIA_TYPES[".png"], "cache-control": "no-store" });
+    createReadStream(path).on("error", () => response.destroy()).pipe(response);
   }
 
   #upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -650,7 +709,6 @@ export class EditorServer {
     this.#send(socket, {
       type: "hello",
       protocolVersion: PROTOCOL_VERSION,
-      editorUrl: this.#address?.url ?? "",
     });
     const snapshot = this.#options.controller.snapshot();
     this.#send(socket, {
@@ -1002,6 +1060,7 @@ export class EditorServer {
           } finally {
             this.#publishCollections(socket);
           }
+          this.#publishLibrary({});
           return ok();
 
         case "preview-collection": {
@@ -1154,8 +1213,18 @@ export class EditorServer {
           this.#publishLibrary({});
           return ok();
 
+        case "move-case-to-new-group":
+          this.#project().moveCaseToNewGroup(command.body.caseUuid, command.body.name);
+          this.#publishLibrary({});
+          return ok();
+
         case "reorder-groups":
           this.#project().reorderGroups(command.body.groupIds);
+          this.#publishLibrary({});
+          return ok();
+
+        case "reorder-cases":
+          this.#project().reorderCases(command.body.caseUuids);
           this.#publishLibrary({});
           return ok();
 
@@ -1380,6 +1449,19 @@ export class EditorServer {
           return ok();
         }
 
+        case "delete-case": {
+          if (this.#cancelRun !== null) throw new Error("Finish or cancel the run before deleting a case.");
+          const mode = recorder?.mode;
+          if (mode === "recording" || mode === "paused") {
+            throw new Error("Finish or cancel the recording before deleting a case.");
+          }
+          const evidence = this.#project().deleteCase(command.body.caseUuid);
+          this.#publishRecordings();
+          this.#publishLibrary({});
+          await Promise.all(evidence.map((path) => rm(path, { force: true }).catch(() => undefined)));
+          return ok();
+        }
+
         case "archive-case":
           this.#store().setArchived(command.body.caseUuid, command.body.archived);
           this.#publishLibrary({});
@@ -1439,33 +1521,6 @@ export class EditorServer {
           this.#publishCase(command.body.caseUuid, socket);
           return ok();
 
-        case "capture-checkpoint": {
-          const checkpoint = await this.#recorderOrThrow().captureCheckpoint(page(), {
-            ...(command.body.caption === undefined ? {} : { caption: command.body.caption }),
-          });
-          this.#send(socket, {
-            type: "checkpoint",
-            reason: "captured",
-            checkpoint,
-            previewUrl: `/preview/${checkpoint.id}`,
-          });
-          return ok();
-        }
-
-        case "recapture-checkpoint": {
-          const previous = command.body.checkpoint as ScreenshotCheckpoint;
-          const checkpoint = await this.#recorderOrThrow().captureCheckpoint(page(), {
-            preserve: previous,
-          });
-          this.#send(socket, {
-            type: "checkpoint",
-            reason: "recaptured",
-            checkpoint,
-            previewUrl: `/preview/${checkpoint.id}`,
-          });
-          return ok();
-        }
-
         case "export-report": {
           const store = this.#store();
           const { batchId, runId, caseUuids } = command.body;
@@ -1488,11 +1543,23 @@ export class EditorServer {
             },
           });
 
+          this.#reportFolders.add(result.folder);
           this.#send(socket, {
             type: "export-finished",
             folder: result.folder,
             workbook: result.workbook,
             cases: result.cases,
+          });
+          return ok();
+        }
+
+        case "open-report-folder": {
+          const { folder } = command.body;
+          if (!this.#reportFolders.has(folder)) throw new Error("Export the report again to open its folder.");
+          if (!existsSync(folder)) throw new Error("This report folder was moved or deleted. Export the report again.");
+          if (this.#options.openFolder === undefined) throw new Error("Atomy can’t open folders here. Use the path shown.");
+          await this.#options.openFolder(folder).catch(() => {
+            throw new Error("The folder could not be opened. Use the path shown.");
           });
           return ok();
         }
@@ -1525,7 +1592,7 @@ export class EditorServer {
             revisionNumber: this.#store().history(stored.caseUuid).find((entry) => entry.revisionId === stored.revisionId)?.number ?? null,
             steps: stored.steps.map(({ evidencePath, ...step }) => ({
               ...step,
-              ...(evidencePath === undefined || evidencePath === "" ? {} : { evidence: existsSync(evidencePath) ? "available" as const : "expired" as const }),
+              ...evidenceOf(evidencePath),
             })),
           });
           return ok();
@@ -1840,10 +1907,9 @@ export class EditorServer {
       for (const [index, entry] of runnable.entries()) {
         if (recorder.insertionCancelled) return;
         try {
-          if (entry.step.kind === "assert") await executeAssertion(execution, entry.step);
-          else await executeAction(execution, entry.step);
+          await replayStep(execution, entry.step);
         } catch (cause) {
-          const reason = await insertionProblem(page, entry.step, cause);
+          const reason = await replayProblem(page, entry.step, cause);
           // MVP-26: the failure names the block, the action and the page it is on.
           // Nothing partial is recorded and no retry is attempted.
           decided = true;
@@ -1973,11 +2039,9 @@ export class EditorServer {
       for (const [index, planned] of setup.setup.entries()) {
         if (recorder.insertionCancelled) return;
         try {
-          if (planned.step.kind === "assert") await executeAssertion(execution, planned.step);
-          else await executeAction(execution, planned.step);
+          await replayStep(execution, planned.step);
         } catch (cause) {
-          const reason =
-            cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+          const reason = await replayProblem(page, planned.step, cause);
           // REC-04: the draft is untouched and capture waits, paused, for the
           // analyst to put the page right by hand.
           decided = true;
@@ -2728,10 +2792,6 @@ export class EditorServer {
             : { value: entry.step.description }
           : { value: entry.step.value }),
         ...(entry.step.unresolved === true ? { unresolved: true } : {}),
-        ...(entry.step.checkpoint === undefined
-          ? {}
-          : { checkpointId: entry.step.checkpoint.id }),
-        ...(entry.step.caption === undefined ? {} : { caption: entry.step.caption }),
         ...(entry.step.blockRef === undefined ? {} : { blockRef: entry.step.blockRef }),
         ...(entry.step.bindings === undefined ? {} : { bindings: entry.step.bindings }),
         ...(entry.step.occurrenceId === undefined ? {} : { occurrenceId: entry.step.occurrenceId }),

@@ -27,7 +27,7 @@ export function StepSummary({ step }: { step: StepSummaryView }) {
         </button>
       </div>
       {step.expected !== "" && <div>Expected · {step.expected}</div>}
-      {step.evidence !== "" && <small>Evidence · {step.evidence}</small>}
+      {step.evidence !== "" && <small>Screenshot · {step.evidence}</small>}
       {step.block !== null && <small>Block · {step.block}</small>}
     </div>
   );

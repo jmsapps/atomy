@@ -13,8 +13,8 @@ export interface ConnectionHandlers {
 }
 
 /** The editor's half of GUI-07: one authenticated loopback channel, typed both ways. */
-export function connect(token: string, handlers: ConnectionHandlers): Connection {
-  const socket = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(token)}`);
+export function connect(handlers: ConnectionHandlers): Connection {
+  const socket = new WebSocket(`ws://${location.host}/ws`);
   const pending = new Map<string, (result: { ok: boolean; error?: string }) => void>();
   let sequence = 0;
 

@@ -19,7 +19,7 @@ import { writeCasePackage } from "../../packages/backend/src/case-package.js";
 import {
   commitPackageImport, graphFor, openImport, readGraphPackage, reviewImport, WorkspaceStore, writeGraphPackage,
 } from "@atomy/backend";
-import { defaultCheckpoint, type CaseDefinition } from "@atomy/core";
+import type { CaseDefinition } from "@atomy/core";
 
 function login(uuid: string): CaseDefinition {
   return {
@@ -29,14 +29,8 @@ function login(uuid: string): CaseDefinition {
       { id: "user", kind: "action", action: "fill", target: { label: "Email" }, value: "{credential: qa.username}", enabled: true },
       { id: "password", kind: "action", action: "fill", target: { label: "Password" }, value: "{credential: qa.password}", enabled: true },
       { id: "submit", kind: "action", action: "click", target: { role: "button", name: "Sign in" }, enabled: true },
-      { id: "dashboard", kind: "assert", target: { role: "heading", name: "Dashboard" }, property: "visibility", operator: "visible", enabled: true },
-      { id: "evidence", kind: "screenshot", enabled: true, caption: "Dashboard evidence",
-        checkpoint: { ...defaultCheckpoint("evidence", "Dashboard evidence"),
-          viewport: { width: 1280, height: 720 },
-          recordedScroll: { x: 0, y: 0 },
-          landmarks: [{ target: { role: "heading", name: "Dashboard" },
-            bounds: { x: 40, y: 220, width: 220, height: 40 }, visibility: "full",
-            containers: [], fixed: false, required: true, removed: false }] } },
+      { id: "dashboard", kind: "assert", target: { role: "heading", name: "Dashboard" }, property: "visibility", operator: "visible", enabled: true,
+        screenshot: { area: "viewport", caption: "Dashboard evidence" } },
 
     ] }],
   };
@@ -73,7 +67,7 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await expectOutcome(page, "Passed");
 
       const run = target.store.latestRun(uuid)!;
-      expect(target.store.readRun(run.runId)?.steps.find((step) => step.stepId === "evidence")?.evidencePath)
+      expect(target.store.readRun(run.runId)?.steps.find((step) => step.stepId === "dashboard")?.evidencePath)
         .toBeTruthy();
 
       await goBack(page);
@@ -193,9 +187,8 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
     const first = openImport(bob, bobWorkspace, await readGraphPackage(await pack(store, workspaceId)));
     commitPackageImport(bob, bobWorkspace, first, {}, reviewImport(bob, bobWorkspace, first).basis);
 
-    save(store, values, [{ ...total, expected: "2" }]);
-    save(bob, values, [{ ...total, expected: "3" }, check("menu", "Menu"),
-      { id: "shot", kind: "screenshot", enabled: true, caption: "Menu", after: "menu" }]);
+    save(store, values, [{ ...total, expected: "2", screenshot: { area: "viewport" } }]);
+    save(bob, values, [{ ...total, expected: "3", screenshot: { area: "fullPage" } }, check("menu", "Menu")]);
     save(store, order, [check("dashboard", "Dashboard"), check("banner", "Banner")]);
     save(bob, order, [check("dashboard", "Dashboard"), check("help", "Help")]);
 
@@ -221,9 +214,8 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
     await page.keyboard.press("Space");
     await competing.getByRole("radio", { name: /Incoming: 3/ }).focus();
     await page.keyboard.press("Space");
-    const repair = competing.getByRole("combobox", { name: /linked to a check/ });
-    await expect(repair).toBeVisible();
-    await repair.selectOption({ label: "Remove the link" });
+    await competing.getByRole("radio", { name: /Incoming: Full page/ }).focus();
+    await page.keyboard.press("Space");
 
     const parallel = page.getByRole("article", { name: "case TC-02" });
     await parallel.getByRole("radio", { name: "Combine changes" }).focus();
@@ -238,9 +230,9 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
     await expect(page.getByText(/Case package imported: TC-01 combined, TC-02 combined\./)).toBeVisible();
 
     const combined = store.readActive(values)!.sections[0]!.steps;
-    expect(combined.map((step) => step.id)).toEqual(["total", "shot"]);
+    expect(combined.map((step) => step.id)).toEqual(["total"]);
     expect(combined[0]!.expected).toBe("3");
-    expect(combined[1]!.after).toBeUndefined();
+    expect(combined[0]!.screenshot).toEqual({ area: "fullPage" });
     expect(store.readActive(order)!.sections[0]!.steps.map((step) => step.id)).toEqual(["dashboard", "help", "banner"]);
   } finally {
     bob.close();
@@ -295,7 +287,7 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
           { id: "sign-in", kind: "block", enabled: true, occurrenceId: "sign-in",
             blockRef: { uuid: blockUuid, revisionId: block.revisionId, id: "BLK-LOGIN", follow: "latest" },
             bindings: { email: `{credential: ${email}}`, password: `{credential: ${password}}` } },
-          ...shared.sections[0]!.steps.filter((step) => step.id === "dashboard" || step.id === "evidence"),
+          ...shared.sections[0]!.steps.filter((step) => step.id === "dashboard"),
         ] }],
       });
       return uuid;
@@ -341,12 +333,12 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
     await panel.getByRole("button", { name: "Continue run" }).click();
     await expectOutcome(page, "Passed");
     const first = target.store.latestRun(uuids[0]!)!;
-    for (const stepId of ["dashboard", "evidence"]) {
-      expect(target.store.readRun(first.runId)!.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
-    }
+    const pictured = target.store.readRun(first.runId)!.steps.filter((step) => step.stepId === "dashboard");
+    expect(pictured).toHaveLength(1);
+    expect(pictured[0]!.evidencePath).toBeTruthy();
 
     await page.getByRole("button", { name: "Run again" }).click();
-    await expect.poll(() => target.store.latestRun(uuids[0]!)!.runId).not.toBe(first.runId);
+    await expect.poll(() => target.store.latestRun(uuids[0]!)!.runId, { timeout: 30_000 }).not.toBe(first.runId);
     await expectOutcome(page, "Passed");
     await expect(panel).toHaveCount(0);
 

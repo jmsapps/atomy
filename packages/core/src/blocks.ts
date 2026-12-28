@@ -601,11 +601,6 @@ export function occurrenceOutline(
   }));
 }
 
-/** The occurrence key a step's own sibling would have, inside the same block use. */
-function siblingOccurrence(occurrence: string, stepId: string): string {
-  return [...occurrence.split("/").slice(0, -1), stepId].join("/");
-}
-
 /**
  * BLK-02: a detached copy becomes independent steps that remember where they came
  * from. A nested reference is expanded too, so the copy depends on nothing.
@@ -641,28 +636,13 @@ export function detachOccurrence(
         });
         replaced = step.id;
 
-        // PROJ-05: a link inside the copy has to follow the copy. The same block
-        // used twice inside this occurrence produces two copies of the same step,
-        // so a link is keyed by the occurrence chain it sits in, not by step ID.
-        const copiedIds = new Map<string, string>();
-        for (const [index, entry] of expanded.entries()) {
-          copiedIds.set(entry.occurrence, `${occurrenceId}-${index + 1}`);
-        }
-
         return expanded.map((entry, index) => {
           const id = `${occurrenceId}-${index + 1}`;
           detached.push(id);
-          // A link that pointed outside the copy is left as it was, so the editor
-          // asks for it to be repaired rather than silently dropping the evidence.
-          const after =
-            entry.step.after === undefined
-              ? undefined
-              : copiedIds.get(siblingOccurrence(entry.occurrence, entry.step.after));
           return {
             ...entry.step,
             id,
             enabled: entry.step.enabled !== false,
-            ...(after === undefined ? {} : { after }),
             detachedFrom: {
               uuid: entry.blockUuid!,
               revisionId: entry.blockRevisionId!,

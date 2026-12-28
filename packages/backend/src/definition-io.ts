@@ -1,5 +1,6 @@
 import {
   SCHEMA_VERSION,
+  SCREENSHOT_AREAS,
   validateBlock,
   validateDataset,
   validateDefinition,
@@ -18,47 +19,11 @@ const TARGET_SCHEMA = {
   additionalProperties: false,
   properties: { role: { type: "string" }, name: { type: "string" }, label: { type: "string" } },
 };
-const DIMENSION = { type: "number", minimum: 0 };
-const RECT = {
-  type: "object", additionalProperties: false, required: ["x", "y", "width", "height"],
-  properties: { x: { type: "number" }, y: { type: "number" }, width: DIMENSION, height: DIMENSION },
-};
-const CHECKPOINT = {
-  type: "object", additionalProperties: false,
-  required: ["id", "caption", "purpose", "framing", "scope", "profile", "viewport", "landmarks",
-    "required", "masks", "onFailure", "mustAlreadyBeInFrame", "timeoutMs", "recordedScroll"],
+const SCREENSHOT = {
+  type: "object", additionalProperties: false, required: ["area"],
   properties: {
-    id: { type: "string", minLength: 1 }, caption: { type: "string" },
-    purpose: { enum: ["evidence", "visual"] }, framing: { enum: ["automatic", "custom"] },
-    scope: { enum: ["viewport", "element", "region", "fullPage"] }, profile: { type: "string" },
-    viewport: {
-      type: "object", additionalProperties: false, required: ["width", "height"],
-      properties: { width: { type: "integer", minimum: 1 }, height: { type: "integer", minimum: 1 } },
-    },
-    landmarks: {
-      type: "array", maxItems: 20,
-      items: {
-        type: "object", additionalProperties: false,
-        required: ["target", "bounds", "visibility", "containers", "fixed", "required", "removed"],
-        properties: {
-          target: TARGET_SCHEMA, bounds: RECT, visibility: { enum: ["full", "partial"] },
-          containers: {
-            type: "array",
-            items: {
-              type: "object", additionalProperties: false, required: ["target", "selector", "bounds"],
-              properties: { target: TARGET_SCHEMA, selector: { type: "string" }, bounds: RECT },
-            },
-          },
-          fixed: { type: "boolean" }, required: { type: "boolean" }, removed: { type: "boolean" },
-        },
-      },
-    },
-    required: { type: "array", items: TARGET_SCHEMA }, masks: { type: "array", items: TARGET_SCHEMA },
-    onFailure: { enum: ["fail", "warn"] }, mustAlreadyBeInFrame: { type: "boolean" },
-    timeoutMs: { type: "integer", minimum: 1 },
-    anchor: TARGET_SCHEMA,
-    alignment: { enum: ["start", "centered", "end"] },
-    paddingPx: { type: "number", minimum: 0 },
+    area: { enum: SCREENSHOT_AREAS },
+    caption: { type: "string" },
     baseline: {
       type: "object", additionalProperties: false, required: ["assetId", "sha256", "approved"],
       properties: {
@@ -90,10 +55,6 @@ const CHECKPOINT = {
           },
         },
       },
-    },
-    recordedScroll: {
-      type: "object", additionalProperties: false, required: ["x", "y"],
-      properties: { x: { type: "number" }, y: { type: "number" } },
     },
   },
 };
@@ -202,8 +163,7 @@ export const CASE_SCHEMA = {
                 action: { type: "string" },
                 target: TARGET_SCHEMA,
                 scope: TARGET_SCHEMA,
-                checkpoint: CHECKPOINT,
-                after: { type: "string" },
+                screenshot: SCREENSHOT,
                 descriptionBasis: { type: "string" },
                 caseSensitive: { type: "boolean" },
                 normalizeWhitespace: { type: "boolean" },
@@ -214,7 +174,6 @@ export const CASE_SCHEMA = {
                 property: { type: "string" },
                 operator: { type: "string" },
                 expected: { type: "string" },
-                caption: { type: "string" },
                 blockRef: BLOCK_REFERENCE,
                 detachedFrom: BLOCK_REFERENCE,
                 occurrenceId: { type: "string", minLength: 1 },

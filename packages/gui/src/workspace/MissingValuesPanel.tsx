@@ -49,12 +49,12 @@ function MissingValue({ entry, entries, bound, disabled, onCreate, onUse }: {
       <div className="missing-value-row">
         <label>
           New value
-          <input type={hidden ? "password" : "text"} autoComplete="off" data-lpignore="true" value={value}
+          <input name="new-value" type={hidden ? "password" : "text"} autoComplete="off" data-lpignore="true" value={value}
             onChange={(event) => setValue(event.target.value)} />
         </label>
         <label>
           New local name
-          <input type="text" autoComplete="off" value={localName} onChange={(event) => setLocalName(event.target.value)} />
+          <input name="value-name" type="text" autoComplete="off" value={localName} onChange={(event) => setLocalName(event.target.value)} />
         </label>
         <button type="button" disabled={disabled || localName.trim() === "" || value === ""} onClick={() => {
           onCreate(entry, localName.trim(), value);
@@ -64,7 +64,7 @@ function MissingValue({ entry, entries, bound, disabled, onCreate, onUse }: {
       {choices.length > 0 && <div className="missing-value-row">
         <label>
           Existing value
-          <select value={existing} onChange={(event) => setExisting(event.target.value)}>
+          <select name="saved-value" value={existing} onChange={(event) => setExisting(event.target.value)}>
             <option value="">Choose a saved value</option>
             {choices.map((saved) => <option key={saved.valueId} value={saved.valueId}>
               {saved.localName} ({saved.role}, {saved.site})

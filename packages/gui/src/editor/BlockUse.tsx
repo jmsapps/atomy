@@ -54,12 +54,13 @@ export function BlockUse({ step, blocks, expansion, busy, onChange, onEdit, onDe
           <label key={input.name}>
             {`${input.label ?? input.name}${input.required ? "" : " (optional)"}`}
             {input.type === "choice" ? (
-              <select value={value} onChange={(event) => bind(event.target.value)}>
+              <select name="input-value" value={value} onChange={(event) => bind(event.target.value)}>
                 <option value="">Choose…</option>
                 {(input.allowed ?? []).map((choice) => <option key={choice} value={choice}>{choice}</option>)}
               </select>
             ) : (
               <input
+                name="input-value"
                 type={input.type === "number" ? "number" : "text"}
                 value={value}
                 onChange={(event) => bind(event.target.value)}

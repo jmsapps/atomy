@@ -32,7 +32,12 @@ const WELCOME_CHECK: Step = {
   operator: "equals",
   expected: "Hello Ada",
 };
-const EVIDENCE: Step = { id: "shot", kind: "screenshot", enabled: true, caption: "the dashboard", after: "heading" };
+const EVIDENCE: Step = {
+  ...HEADING_CHECK,
+  id: "shot",
+  target: { role: "heading", name: "Recent activity" },
+  screenshot: { area: "viewport", caption: "the dashboard" },
+};
 const IMPORTED = [FILL_EMAIL, HEADING_CHECK, EVIDENCE];
 
 let editor: RunningEditor;
@@ -235,7 +240,7 @@ test.describe("reviewed instruction wording (ST-10.5, ST-25.3)", () => {
     expect(snapshot.row).toBe(2);
   });
 
-  test("the instructions carry preconditions, evidence links and steps that are off", async ({ page }) => {
+  test("the instructions carry preconditions, screenshots and steps that are off", async ({ page }) => {
     await openSeeded(page);
     await stepRows(page).first().click();
     await stepAction(page, "Turn off");
@@ -250,7 +255,7 @@ test.describe("reviewed instruction wording (ST-10.5, ST-25.3)", () => {
     const lines = readFileSync((await (await downloading).path())!, "utf8").split("\n");
 
     expect(lines).toContain("- An active test account is available.");
-    expect(lines.find((line) => line.includes("Check that the heading"))).toContain("the dashboard");
+    expect(lines.find((line) => line.includes("Recent activity"))).toContain("the dashboard");
     expect(lines.find((line) => line.includes("qa@example.test"))).toContain("(disabled)");
   });
 });
@@ -317,10 +322,8 @@ test.describe("extracting a block on request (ST-25.3)", () => {
     await expect(page.locator("#extract-preview").getByRole("listitem")).toHaveText([
       "Check that the heading “Dashboard” is visible.",
     ]);
-    await expect(page.locator("#extract-links")).toContainText("Step 3 is linked to these steps");
     await page.getByRole("checkbox", { name: "Include step 3" }).check();
     await expect(page.locator("#extract-preview").getByRole("listitem")).toHaveCount(2);
-    await expect(page.locator("#extract-links")).toHaveCount(0);
 
     await extraction(page).getByRole("button", { name: "Cancel" }).click();
     await expect(extraction(page)).toHaveCount(0);
@@ -330,7 +333,7 @@ test.describe("extracting a block on request (ST-25.3)", () => {
     expect(JSON.stringify(savedCase())).toBe(before);
   });
 
-  test("keeps the evidence linked to its check inside the new block", async ({ page }) => {
+  test("keeps a check’s screenshot inside the new block", async ({ page }) => {
     await openSeeded(page);
     await stepRows(page).nth(1).click();
     await stepAction(page, "Extract block");
@@ -351,7 +354,7 @@ test.describe("extracting a block on request (ST-25.3)", () => {
     expect(savedSteps()[1]!.blockRef).toMatchObject({ uuid: blocks()[0]!.uuid, follow: "latest" });
   });
 
-  test("leaves evidence links in the case alone when other steps are extracted", async ({ page }) => {
+  test("leaves screenshots in the case alone when other steps are extracted", async ({ page }) => {
     await openSeeded(page);
     await stepRows(page).first().click();
     await stepAction(page, "Extract block");

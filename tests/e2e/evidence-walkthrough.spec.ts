@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { WorkspaceStore } from "@atomy/backend";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
@@ -72,9 +72,9 @@ for (const target of TARGETS) {
 
       await panel.pick(notice);
       await panel.choose("Property", "Visibility");
+      await panel.check("Take a screenshot");
       await panel.click("Add check");
-
-      await panel.press("Take Screenshot");
+      await panel.waitForText("Check with screenshot added", "toast");
       await saveStep(editor, { instruction: "Edit the customer." });
       await panel.press("Stop");
       await publishCase(editor, "Edit a customer", "CUST-001");
@@ -82,28 +82,22 @@ for (const target of TARGETS) {
       await openProject(page, editor);
       await editCase(page, "CUST-001");
       await expandStep(page, 2);
-      await stepRows(page).filter({ hasText: "Capture" }).click();
-      await page.locator("#landmark-review summary").click();
-      await expect(page.locator("#checkpoint-preview")).toBeVisible();
-      await page.getByRole("checkbox", { name: "Require Account menu" }).check();
+      await stepRows(page).filter({ hasText: "Customer saved." }).click();
+      await expect(page.getByRole("checkbox", { name: "Take a screenshot" })).toBeChecked();
+      await page.getByLabel("Screenshot caption").fill("The saved customer");
       await saveCase(page);
 
       await goBack(page);
       await runCase(page, "CUST-001");
-      await expect(page.locator("#run-outcome")).toContainText(/Passed|Failed|Incomplete/, {
+      await expect(page.locator("#run-outcome")).toContainText("Passed", {
         timeout: 90_000,
       });
 
-      // The evidence checkpoint reports how much of its framing survived.
-      const results = page.getByRole("table", { name: "Run results" });
-      const evidence = results.getByRole("row").filter({ hasText: "Capture" });
-      await expect(evidence).toContainText(/\d+ of \d+ in frame/);
-
       const caseUuid = store.listCases(editor.workspaceId)[0]!.uuid;
       const run = store.readRun(store.listRuns(caseUuid)[0]!.runId)!;
-      const shot = run.steps.find((step) => step.instruction.startsWith("Capture"));
-      expect(shot).toBeDefined();
-      expect(shot!.observed).toMatch(/\d+ of \d+ in frame/);
+      const shot = run.steps.find((step) => step.screenshotRequested === true);
+      expect(shot?.status).toBe("passed");
+      expect(existsSync(shot!.evidencePath!)).toBe(true);
       const saved = store.readActive(caseUuid)!.sections.flatMap((section) => section.steps);
       expect(saved.filter((step) => step.action === "fill" || step.action === "select").map((step) => step.value).slice(2))
         .toEqual(["Ada Reframed", "Starter"]);

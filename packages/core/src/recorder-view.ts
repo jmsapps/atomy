@@ -19,13 +19,14 @@ export interface StripView {
   readonly kindLocked: boolean;
   readonly activity: RecorderActivity;
   readonly canSaveStep: boolean;
+  readonly picking: "check" | "screenshot" | null;
   readonly dock: DockEdge;
   readonly attention: string | null;
   readonly notice: string | null;
 }
 
 export type ToastContent =
-  | { readonly kind: "captured"; readonly caption: string; readonly thumbnail: string | null }
+  | { readonly kind: "captured"; readonly caption: string; readonly thumbnail: string | null; readonly problem: string | null }
   | { readonly kind: "saved"; readonly title: string; readonly blocks: readonly string[]; readonly viewable: boolean }
   | { readonly kind: "offer"; readonly fields: readonly string[] }
   | { readonly kind: "stored"; readonly title: string; readonly detail: string }
@@ -38,8 +39,9 @@ export interface ToastView {
 
 export interface OperationView {
   readonly key: number;
-  readonly kind: "action" | "check" | "screenshot" | "block" | "manual";
+  readonly kind: "action" | "check" | "block" | "manual";
   readonly text: string;
+  readonly screenshot: boolean;
   readonly issue: string | null;
   readonly refinements: readonly Choice[];
   readonly source: ValueSource | null;
@@ -99,24 +101,13 @@ export interface CheckScreen {
   readonly options: readonly { readonly label: string; readonly checked: boolean }[] | null;
   readonly requireOrder: boolean;
   readonly instruction: string;
+  readonly screenshot: { readonly on: boolean; readonly fullPage: boolean; readonly note: string };
   readonly timeoutSeconds: string;
   readonly refinements: readonly Choice[];
   readonly within: string;
   readonly problem: string | null;
   readonly canAdd: boolean;
   readonly savedValues: boolean;
-}
-
-export interface FramingScreen {
-  readonly id: "framing";
-  readonly caption: string;
-  readonly thumbnail: string | null;
-  readonly area: "viewport" | "fullPage";
-  readonly landmarks: readonly {
-    readonly name: string;
-    readonly required: boolean;
-    readonly removed: boolean;
-  }[];
 }
 
 export interface InsertScreen {
@@ -191,7 +182,6 @@ export type PanelScreen =
   | { readonly id: "idle"; readonly recordings: readonly RecoverableView[] }
   | TimelineScreen
   | CheckScreen
-  | FramingScreen
   | InsertScreen
   | { readonly id: "stopped"; readonly insertion: InsertionStopView }
   | { readonly id: "preparing"; readonly label: string }
@@ -228,7 +218,7 @@ const PLAIN_CONTROLS = [
   "screenshot",
   "save-step",
   "escape",
-  "framing",
+  "cancel-pick",
   "dismiss-toast",
   "view-saved",
   "save-typed",

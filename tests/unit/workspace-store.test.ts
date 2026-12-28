@@ -1139,6 +1139,27 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
     const foreign = store.createWorkspace("Other").id;
     expect(() => store.saveSelectionSuite(foreign, { name: "No", caseUuids: [first] })).toThrow();
   });
+  it("deletes a case with everything that hangs off it, including a suite left empty", () => {
+    const kept = store.createCase(workspace, "A", "Kept");
+    const gone = store.createCase(workspace, "B", "Gone");
+    store.saveSnapshot(kept, definitionFor(kept, "A"));
+    store.saveSnapshot(gone, definitionFor(gone, "B"));
+    store.saveDraft(gone, "{}", null);
+    store.checkpointRecording(workspace, "session", "{}", gone);
+    const both = store.saveSelectionSuite(workspace, { name: "Both", caseUuids: [kept, gone] });
+    const only = store.saveSelectionSuite(workspace, { name: "Only", caseUuids: [gone] });
+
+    store.deleteCase(gone);
+
+    expect(store.listCases(workspace).map((row) => row.uuid)).toEqual([kept]);
+    expect(store.history(gone)).toHaveLength(0);
+    expect(store.readDraft(gone)).toBeNull();
+    expect(store.listRecordings(workspace)).toHaveLength(0);
+    expect(store.readActiveSuite(both.uuid)?.entries.map((entry) => entry.caseUuid)).toEqual([kept]);
+    expect(store.getCase(only.uuid)).toBeNull();
+    expect(store.createCase(workspace, "B", "Reuses the ID")).not.toBe(gone);
+    expect(() => store.deleteCase(gone)).toThrow();
+  });
   it("resolves following suites at launch while preserving legacy pins and project boundaries", () => {
     const uuid = store.createCase(workspace, "A", "First");
     const first = store.saveSnapshot(uuid, definitionFor(uuid, "A"), { expectedActiveRevisionId: null });
@@ -1234,6 +1255,45 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
     ]);
     expect(project.getCase(uuid)?.activeRevisionId).toBe(second.revisionId);
     expect(project.readActive(uuid)?.name).toBe("Renamed");
+  });
+
+  it("keeps the chosen case order within a group and puts newcomers last", () => {
+    const project = store.project(workspace);
+    const [first, second, third] = ["ACC-001", "ACC-002", "ACC-003"].map((tcid) => project.createCase(tcid, tcid));
+    const listed = (): readonly string[] => project.listCases().map((row) => row.tcid);
+    expect(listed()).toEqual(["ACC-001", "ACC-002", "ACC-003"]);
+
+    project.reorderCases([third!, first!, second!]);
+    expect(listed()).toEqual(["ACC-003", "ACC-001", "ACC-002"]);
+    expect(store.collectionCases(workspace).map((row) => row.uuid)).toEqual([third, first, second]);
+
+    project.createCase("AAA-001", "Newcomer");
+    expect(listed()).toEqual(["ACC-003", "ACC-001", "ACC-002", "AAA-001"]);
+
+    project.moveCase(first!, null);
+    expect(listed()).toEqual(["ACC-003", "ACC-001", "ACC-002", "AAA-001"]);
+
+    const accounts = project.createGroup("Accounts");
+    project.moveCase(second!, accounts);
+    project.reorderCases([second!]);
+    project.moveCase(third!, accounts);
+    const grouped = store.collectionCases(workspace).filter((row) => row.groupId === accounts);
+    expect(grouped.map((row) => row.uuid)).toEqual([second, third]);
+  });
+
+  it("moves a case into a group it creates, or changes nothing when the name is taken", () => {
+    const project = store.project(workspace);
+    const uuid = project.createCase("ACC-001", "Check account types");
+
+    project.moveCaseToNewGroup(uuid, "Accounts");
+    const [accounts] = project.listGroups();
+    expect(accounts).toMatchObject({ name: "Accounts", cases: 1 });
+    expect(project.groupOf(uuid)).toBe(accounts!.id);
+
+    expect(() => project.moveCaseToNewGroup(uuid, "Accounts")).toThrow(DuplicateGroupError);
+    expect(() => project.moveCaseToNewGroup("missing", "Customers")).toThrow();
+    expect(project.listGroups()).toHaveLength(1);
+    expect(project.groupOf(uuid)).toBe(accounts!.id);
   });
 
   it("shows what a removal would move and sends the cases to the chosen destination", () => {

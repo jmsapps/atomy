@@ -114,7 +114,7 @@ export function reviewPackage(
   for (const asset of graph.assets) {
     const bytes = assets.readAsset(asset.assetId);
     if (bytes === null) {
-      missing.push(`image ${asset.assetId} for checkpoint ${asset.checkpointId} is not on disk`);
+      missing.push(`image ${asset.assetId} for check ${asset.stepId} is not on disk`);
       continue;
     }
     assetBytes += bytes.length;
@@ -459,7 +459,7 @@ export function verifyComplete(
   const carried = new Map(assets.map((asset) => [asset.assetId, createHash("sha256").update(asset.bytes).digest("hex")]));
   for (const asset of needed.assets) {
     if (carried.get(asset.assetId) !== asset.sha256) {
-      throw new Error(`The package is missing the approved image for checkpoint ${asset.checkpointId}, or it was altered.`);
+      throw new Error(`The package is missing the approved image for check ${asset.stepId}, or it was altered.`);
     }
   }
 }

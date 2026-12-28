@@ -8,6 +8,7 @@ import {
 } from "./case-draft.js";
 import { stepForEvent, type RecorderEvent } from "./recorder.js";
 import { stageBlock, type BlockDefinition } from "./blocks.js";
+import type { CheckScreenshot } from "./screenshots.js";
 
 export interface ReduceOptions {
   /**
@@ -24,8 +25,8 @@ export interface ReducedStep {
 }
 
 export type OperationRevision = Partial<
-  Pick<NewStep, "description" | "scope" | "caption" | "checkpoint" | "value" | "unresolved">
-> & { readonly removed?: boolean };
+  Pick<NewStep, "description" | "scope" | "value" | "unresolved">
+> & { readonly removed?: boolean; readonly screenshot?: CheckScreenshot | null };
 
 export function operationKey(entry: ReducedStep): number {
   return entry.sequences.length === 0 ? 0 : Math.max(...entry.sequences);
@@ -42,14 +43,16 @@ export function reviseOperations(
   return steps.flatMap((entry) => {
     const revision = revisions.get(operationKey(entry));
     if (revision === undefined) return [entry];
-    const { removed, description, unresolved, ...rest } = revision;
+    const { removed, description, unresolved, screenshot, ...rest } = revision;
     if (removed === true) return [];
-    const { unresolved: wasUnresolved, ...unmarked } = entry.step;
+    const { unresolved: wasUnresolved, screenshot: wasScreenshot, ...unmarked } = entry.step;
     const marked = unresolved ?? wasUnresolved;
+    const picture = screenshot === undefined ? wasScreenshot : (screenshot ?? undefined);
     const step: NewStep = {
       ...unmarked,
       ...rest,
       ...(marked === undefined || marked === false ? {} : { unresolved: marked }),
+      ...(picture === undefined ? {} : { screenshot: picture }),
     };
     if (description === undefined) return [{ ...entry, step }];
     return [

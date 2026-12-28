@@ -18,11 +18,13 @@ export function startPageHtml(projectUrl: string | null): string {
 <head>
 <meta charset="utf-8" />
 <title>Atomy start page</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>
   body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 3rem 1.5rem; color: #111827;
          background: #f9fafb; }
   main { max-width: 34rem; margin: 0 auto; }
-  h1 { font-size: 1.4rem; margin: 0 0 0.25rem; }
+  h1 { margin: 0 0 0.75rem; line-height: 0; }
+  .brand { height: 32px; width: auto; }
   .muted { color: #4b5563; }
   form { display: flex; gap: 0.5rem; margin: 1.5rem 0 0.5rem; }
   input { flex: 1; font: inherit; padding: 0.5rem; border: 1px solid #9ca3af; border-radius: 4px; }
@@ -33,7 +35,7 @@ export function startPageHtml(projectUrl: string | null): string {
 </head>
 <body>
 <main>
-  <h1>Atomy</h1>
+  <h1><img class="brand" src="/atomy-logo.svg" alt="Atomy" /></h1>
   <p class="muted">Enter an address to explore. Nothing here is recorded.</p>
   <form id="go">
     <label for="address" class="muted">Address</label>

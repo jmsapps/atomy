@@ -190,8 +190,8 @@ test.describe("reviewing an imported case before its first use (ST-5.2, NAV-01)"
     await openProject(page, editor);
     const origin = editor.url.split("/?")[0]!;
     const review = async (): Promise<Record<string, unknown>> => {
-      const params = new URLSearchParams({ token: editor!.token, case: uuid });
-      const response = await fetch(`${origin}/case-package/run-review?${params}`);
+      const params = new URLSearchParams({ case: uuid });
+      const response = await fetch(`${origin}/case-package/run-review?${params}`, { headers: { cookie: editor!.cookie } });
       return (await response.json()) as Record<string, unknown>;
     };
 
@@ -202,12 +202,14 @@ test.describe("reviewing an imported case before its first use (ST-5.2, NAV-01)"
 
     const approve = async (): Promise<number> => {
       const params = new URLSearchParams({
-        token: editor!.token,
         case: uuid,
         revision: String(first["revisionId"]),
         origin: VITE_URL,
       });
-      const response = await fetch(`${origin}/case-package/run-review?${params}`, { method: "POST" });
+      const response = await fetch(`${origin}/case-package/run-review?${params}`, {
+        method: "POST",
+        headers: { cookie: editor!.cookie },
+      });
       return response.status;
     };
 

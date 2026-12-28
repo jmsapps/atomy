@@ -33,6 +33,8 @@ interface Browsers {
 }
 
 interface ProjectContents {
+  readonly projectId: string | null;
+  readonly complete: boolean;
   readonly cases: readonly LibraryCaseRow[];
   readonly groups: readonly LibraryGroupRow[];
   readonly loaded: boolean;
@@ -48,6 +50,8 @@ interface ProjectContents {
 }
 
 const EMPTY: ProjectContents = {
+  projectId: null,
+  complete: false,
   cases: [],
   groups: [],
   loaded: false,
@@ -94,15 +98,22 @@ export function useProject(server: Server): ProjectState {
   const keep = (change: Partial<ProjectContents>): void =>
     setContents((held) => ({ ...held, ...change }));
 
+  const current = projects?.find((project) => project.current) ?? null;
+  const projectId = current?.id ?? null;
+
   useServerEvents(server, (event) => {
     switch (event.type) {
       case "projects":
         return setProjects(event.projects);
       case "library":
         keep({ cases: event.cases, groups: event.groups ?? [], loaded: true });
-        void server.sendQuietly({ type: "list-collections" });
-        void server.sendQuietly({ type: "list-batches" });
-        void server.sendQuietly({ type: "list-blocks" });
+        void Promise.all([
+          server.sendQuietly({ type: "list-collections" }),
+          server.sendQuietly({ type: "list-batches" }),
+          server.sendQuietly({ type: "list-blocks" }),
+        ]).then(() =>
+          setContents((held) => (held.loaded && held.projectId === projectId ? { ...held, complete: true } : held)),
+        );
         return;
       case "collections":
         return keep({ suites: event.suites });
@@ -153,7 +164,6 @@ export function useProject(server: Server): ProjectState {
 
   const hideRevealed = useCallback(() => setRevealed(null), []);
   const clearExport = useCallback(() => setExported(null), []);
-  const current = projects?.find((project) => project.current) ?? null;
   const { connected, sendQuietly } = server;
 
   useEffect(() => {
@@ -161,17 +171,18 @@ export function useProject(server: Server): ProjectState {
   }, [connected, sendQuietly]);
 
   useEffect(() => {
-    setContents(EMPTY);
+    setContents({ ...EMPTY, projectId });
     setProgress(null);
     setExported(null);
-    if (!connected || current === null) return;
+    if (!connected || projectId === null) return;
     void sendQuietly({ type: "list-cases" });
     void sendQuietly({ type: "list-datasets" });
     void sendQuietly({ type: "list-credentials" });
-  }, [connected, current?.id, sendQuietly]);
+  }, [connected, projectId, sendQuietly]);
 
   return {
     ...contents,
+    complete: contents.complete && contents.projectId === projectId,
     projects,
     current,
     progress,

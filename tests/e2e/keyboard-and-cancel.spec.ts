@@ -21,7 +21,9 @@ test.afterEach(async () => {
 });
 
 async function pressButton(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name, exact: true }).focus();
+  const button = page.getByRole("button", { name, exact: true });
+  await expect(button).toBeEnabled();
+  await button.focus();
   await page.keyboard.press("Enter");
 }
 
@@ -54,7 +56,7 @@ test("authors, reorders and saves a case with the keyboard alone (OPS-02)", asyn
   await pressButton(page, "Details for KEY-001");
   await pressButton(page, "Edit KEY-001");
   for (const [item, element] of [["Add step", "Email"], ["Add after", "Password"]] as const) {
-    await pressMenuItem(page, "Insert step", item);
+    await pressMenuItem(page, "Insert", item);
     await pressButton(page, "Add action");
     await page.getByLabel("Element", { exact: true }).focus();
     await page.keyboard.type(element);
@@ -236,12 +238,12 @@ test("walks to every issue and repairs a broken evidence link by keyboard (ST-11
               operator: "visible",
             },
             {
-              id: "shot",
-              kind: "screenshot",
+              id: "wording",
+              kind: "assert",
               enabled: true,
-              caption: "the sign-in page",
-              // EDIT-02: the check this evidence followed was replaced away.
-              after: "gone",
+              target: { role: "heading", name: "Sign in" },
+              property: "text",
+              operator: "equals",
             },
           ],
         },
@@ -274,13 +276,12 @@ test("walks to every issue and repairs a broken evidence link by keyboard (ST-11
   await expect(next).toHaveText("Next issue");
   await page.keyboard.press("Enter");
 
-  // The second is the broken evidence link, reachable directly and repairable here.
-  const link = page.locator("#step-after");
-  await expect(link).toHaveAttribute("aria-invalid", "true");
-  await expect(link).toBeFocused();
-  await expect(page.locator("#step-after-error")).toContainText("Link it to a check");
-  await link.selectOption("heading");
-  await expect(link).toHaveAttribute("aria-invalid", "false");
+  // The second is the check with nothing to compare against, reachable directly.
+  const expected = page.locator("#step-expected");
+  await expect(expected).toHaveAttribute("aria-invalid", "true");
+  await expect(expected).toBeFocused();
+  await page.keyboard.type("Sign in");
+  await expect(expected).toHaveAttribute("aria-invalid", "false");
 
   // Nothing left to fix, and Save goes through from where the repair happened.
   await expect(page.locator("#issue-bar")).toHaveCount(0);
@@ -288,6 +289,6 @@ test("walks to every issue and repairs a broken evidence link by keyboard (ST-11
   await save.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#unsaved-state")).toHaveCount(0);
-  expect(editor.store.readActive(uuid)!.sections[0]!.steps.find((step) => step.id === "shot")?.after)
-    .toBe("heading");
+  expect(editor.store.readActive(uuid)!.sections[0]!.steps.find((step) => step.id === "wording")?.expected)
+    .toBe("Sign in");
 });

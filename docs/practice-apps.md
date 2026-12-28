@@ -40,11 +40,11 @@ Use the practice app directly to set or clear its variations.
 | Control | Effect | Practise |
 |---|---|---|
 | Delayed content (ms) | How long the activity panel takes to arrive. Default 600. | Waiting for content instead of racing it. |
-| Extra spacing above the heading (px) | Pushes the page title down. | Re-framing a screenshot after the layout moves. |
+| Extra spacing above the heading (px) | Pushes the page title down. | A screenshot that still finds its element after the layout moves. |
 | Rename the save button | *Save changes* becomes *Save customer*. | A step that breaks when wording changes. |
 | Remove the account menu | The account menu disappears. | A missing control, and the failure it produces. |
 | Make saving fail | Saving reports *Saving failed. Try again.* and changes nothing. | Telling a real failure from a flaky one. |
-| Cover the dashboard heading | A notice sits exactly on top of the page title. | An obstructed capture. |
+| Cover the dashboard heading | A notice sits exactly on top of the page title. | A screenshot that fails because its element is covered. |
 
 ## Reset boundary
 

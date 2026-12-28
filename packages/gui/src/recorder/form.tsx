@@ -52,6 +52,7 @@ export function TextInput({ field, value, name, placeholder, type = "text" }: Te
   const [local, change] = useField(field, value);
   return (
     <input
+      name={field}
       type={type}
       aria-label={name}
       placeholder={placeholder}
@@ -74,6 +75,7 @@ export function ProseField({ label, field, value }: { label: string; field: stri
     <label>
       {label}
       <textarea
+        name={field}
         rows={1}
         value={local}
         onKeyDown={onKeyDown}
@@ -97,7 +99,7 @@ export function SelectField(props: { label: string; field: string; value: string
   return (
     <label>
       {props.label}
-      <select value={local} onChange={(event) => change(event.target.value)}>
+      <select name={props.field} value={local} onChange={(event) => change(event.target.value)}>
         {props.choices.map((choice) => (
           <option key={choice.value} value={choice.value}>
             {choice.label}
@@ -112,7 +114,7 @@ export function CheckField({ label, field, value }: { label: string; field: stri
   const [local, change] = useField(field, value);
   return (
     <label className="check">
-      <input type="checkbox" checked={local} onChange={(event) => change(event.target.checked)} />
+      <input name={field} type="checkbox" checked={local} onChange={(event) => change(event.target.checked)} />
       <span>{label}</span>
     </label>
   );

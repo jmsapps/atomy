@@ -52,29 +52,12 @@ function definition(over: Partial<CaseDefinition> = {}): CaseDefinition {
           },
           {
             id: "shot",
-            kind: "screenshot",
+            kind: "assert",
             enabled: true,
-            caption: "the dashboard",
-            after: "heading",
-            checkpoint: {
-              id: "shot-1",
-              caption: "the dashboard",
-              purpose: "evidence",
-              framing: "automatic",
-              scope: "viewport",
-              profile: "desktop",
-              viewport: { width: 1280, height: 720 },
-              landmarks: [],
-              required: [
-                { role: "heading", name: "Dashboard" },
-                { role: "button", name: "Account menu" },
-              ],
-              masks: [],
-              onFailure: "fail",
-              mustAlreadyBeInFrame: false,
-              timeoutMs: 10_000,
-              recordedScroll: { x: 0, y: 0 },
-            },
+            target: { role: "button", name: "Account menu" },
+            property: "visibility",
+            operator: "visible",
+            screenshot: { area: "viewport", caption: "The dashboard" },
           },
         ],
       },
@@ -119,7 +102,7 @@ function run(over: Partial<StoredRun> = {}): StoredRun {
       {
         occurrence: "case/verify/shot",
         stepId: "shot",
-        instruction: "Capture the dashboard.",
+        instruction: "Check that the button “Account menu” is visible.",
         status: "unexecuted",
         reason: "An earlier step failed, so this one did not run.",
         durationMs: 0,
@@ -142,9 +125,8 @@ describe("Instructions.md (DOC-02, ST-11.2)", () => {
   it("numbers every step in runner order with its expectation and evidence", () => {
     const document = renderInstructions(definition(), CONTEXT);
     expect(document).toContain("| 1 | Enter credentials | Open /login. |");
-    expect(document).toContain("| 4 | Sign in and verify | Capture the dashboard.");
-    // The checkpoint's evidence is shown against the check it follows.
-    expect(document).toMatch(/\| 3 \|.*The element is visible\..*the dashboard \|/);
+    expect(document).toMatch(/\| 3 \|.*The element is visible\. \|  \|/);
+    expect(document).toMatch(/\| 4 \|.*The element is visible\. \| The dashboard \|/);
   });
 
   it("shows a friendly alias for a credential, never a value", () => {
@@ -153,12 +135,10 @@ describe("Instructions.md (DOC-02, ST-11.2)", () => {
     expect(document).not.toContain("{credential:");
   });
 
-  it("describes the framing requirement in words", () => {
+  it("says in words what each screenshot has to show", () => {
     const document = renderInstructions(definition(), CONTEXT);
-    expect(document).toContain("## Screenshot checkpoints");
-    expect(document).toContain(
-      "**shot** — Capture the dashboard in one frame, with Dashboard and Account menu fully visible together.",
-    );
+    expect(document).toContain("## Screenshots");
+    expect(document).toContain("- **The dashboard** — Capture the screen with Account menu fully visible.");
   });
 
   it("marks a disabled step rather than dropping it", () => {
@@ -261,10 +241,10 @@ describe("Results.md (REPORT-01, ST-11.2)", () => {
 });
 
 describe("an observation keeps the reason behind it", () => {
-  const warning =
-    "Framing changed: 1 of 4 landmarks remain (missing View Bruno Castellan, View Cleo Nakamura)";
+  const problem =
+    "The check passed, but the screenshot could not be taken: “Account menu” is covered by something else on the page.";
 
-  it("carries both the framing ratio and the landmarks that went missing", () => {
+  it("carries both what the check saw and why the screenshot is missing", () => {
     const document = renderResults(
       definition(),
       run({
@@ -272,18 +252,19 @@ describe("an observation keeps the reason behind it", () => {
           {
             occurrence: "case/verify/shot",
             stepId: "shot",
-            instruction: "Capture the current view.",
-            status: "passed",
-            expected: "4 landmarks",
-            observed: "1 of 4 in frame",
-            reason: warning,
+            instruction: "Check that the button “Account menu” is visible.",
+            status: "failed",
+            expected: "visible",
+            observed: "visible",
+            reason: problem,
+            errorCategory: "capture",
             durationMs: 836,
           },
         ],
       }),
       CONTEXT,
     );
-    expect(document).toContain(`1 of 4 in frame — ${warning}`);
+    expect(document).toContain(`visible — ${problem}`);
   });
 
   it("still shows a lone reason when there is no reading", () => {
@@ -294,7 +275,7 @@ describe("an observation keeps the reason behind it", () => {
           {
             occurrence: "case/verify/shot",
             stepId: "shot",
-            instruction: "Capture the current view.",
+            instruction: "Check that the button “Account menu” is visible.",
             status: "failed",
             reason: "the target was not found",
             durationMs: 12,

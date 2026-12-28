@@ -7,6 +7,9 @@ import {
   needsExpected,
   operationCounts,
   operatorsFor,
+  screenshotCaption,
+  screenshotNote,
+  screenshotSubject,
   suggestedExpectation,
   suggestedInstruction,
   suggestedStepInstruction,
@@ -36,6 +39,9 @@ export interface CheckForm {
   options: { label: string; checked: boolean }[] | null;
   requireOrder: boolean;
   instruction: string | null;
+  screenshot: boolean;
+  fullPage: boolean;
+  readonly tallerThanScreen: boolean;
   timeoutSeconds: string;
   within: string;
 }
@@ -84,7 +90,7 @@ function defaultExpectation(form: Pick<CheckForm, "event" | "pageUrl" | "matchCo
   return "";
 }
 
-export function openCheck(event: RecorderEvent, pageUrl: string, matchCount: number): CheckForm {
+export function openCheck(event: RecorderEvent, pageUrl: string, matchCount: number, tallerThanScreen: boolean): CheckForm {
   const property = propertiesFor(event)[0]!;
   const seed = { event, pageUrl, matchCount };
   return {
@@ -95,6 +101,9 @@ export function openCheck(event: RecorderEvent, pageUrl: string, matchCount: num
     options: event.observed?.options?.map((label) => ({ label, checked: true })) ?? null,
     requireOrder: false,
     instruction: null,
+    screenshot: false,
+    fullPage: tallerThanScreen,
+    tallerThanScreen,
     timeoutSeconds: "5",
     within: "",
   };
@@ -134,7 +143,15 @@ export function checkStep(form: CheckForm): NewStep {
       : {}),
     ...(form.property === "options" && form.requireOrder ? { requireOrder: true } : {}),
     ...(scope === undefined ? {} : { scope }),
+    ...(form.screenshot ? { screenshot: { area: form.fullPage ? "fullPage" : "viewport" } } : {}),
   };
+}
+
+function screenshotAdvice(form: CheckForm, step: NewStep): string {
+  const subject = screenshotSubject(step);
+  return form.tallerThanScreen && !form.fullPage && subject !== null
+    ? `${subject.name ?? subject.label ?? "This element"} is taller than the screen. Tick Full page to show all of it.`
+    : screenshotNote(step);
 }
 
 export function checkTimeout(form: CheckForm): number | null {
@@ -184,6 +201,7 @@ export function checkScreen(form: CheckForm): CheckScreen {
     options: form.property === "options" ? form.options : null,
     requireOrder: form.requireOrder,
     instruction: form.instruction ?? suggestedInstruction(step),
+    screenshot: { on: form.screenshot, fullPage: form.fullPage, note: screenshotAdvice(form, step) },
     timeoutSeconds: form.timeoutSeconds,
     refinements: refinementChoices(target?.within ?? []),
     within: form.within,
@@ -196,7 +214,6 @@ export function checkScreen(form: CheckForm): CheckScreen {
 const OPERATION_KINDS: Readonly<Record<NewStep["kind"], OperationView["kind"]>> = {
   action: "action",
   assert: "check",
-  screenshot: "screenshot",
   block: "block",
   manual: "manual",
 };
@@ -220,7 +237,8 @@ export function operationView(operation: RecordedOperation, savedName: SavedName
   return {
     key: operation.key,
     kind: OPERATION_KINDS[step.kind],
-    text: step.kind === "screenshot" ? `Screenshot · ${step.caption ?? "Current view"}` : wordingOf(operation),
+    text: wordingOf(operation),
+    screenshot: step.screenshot !== undefined,
     issue: issue?.message ?? null,
     refinements: issue?.field === "scope" ? refinementChoices(operation.within) : [],
     source: sourceOf(operation, savedName),
@@ -243,15 +261,11 @@ export function openStep(
     finishing: position.finishing,
     text: position.text ?? inserted ?? suggestedStepInstruction(steps),
     expected: position.expected ?? steps.map(suggestedExpectation).filter((text) => text !== "").join(" "),
-    actions: new Map(
-      operations
-        .filter((operation) => operation.step.kind !== "screenshot")
-        .map((operation) => [operation.key, wordingOf(operation)]),
-    ),
+    actions: new Map(operations.map((operation) => [operation.key, wordingOf(operation)])),
     captions: new Map(
       operations
-        .filter((operation) => operation.step.kind === "screenshot")
-        .map((operation) => [operation.key, operation.step.caption ?? ""]),
+        .filter((operation) => operation.step.screenshot !== undefined)
+        .map((operation) => [operation.key, screenshotCaption(operation.step)]),
     ),
     blockOn: false,
     blockName: "",
@@ -273,15 +287,16 @@ export function stepScreen(
     editing: form.index !== null,
     counts: operationCounts(operations.map((operation) => operation.step)),
     details: operations
-      .filter((operation) => operation.step.kind === "assert" || operation.step.kind === "screenshot")
-      .map((operation) =>
-        operation.step.kind === "screenshot"
-          ? "Screenshot · Current viewport"
-          : suggestedExpectation(operation.step),
-      ),
+      .filter((operation) => operation.step.kind === "assert")
+      .flatMap(({ step }) => [
+        suggestedExpectation(step),
+        ...(step.screenshot === undefined
+          ? []
+          : [`Screenshot · ${step.screenshot.area === "fullPage" ? "Full page" : "Current screen"}`]),
+      ]),
     text: form.text,
     expected: form.expected,
-    actions: views.filter((view) => view.kind !== "screenshot" && view.kind !== "check"),
+    actions: views.filter((view) => view.kind !== "check"),
     checks: views.filter((view) => view.kind === "check"),
     captions: [...form.captions].map(([key, text]) => ({ key, text })),
     block: options.offersBlock

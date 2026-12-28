@@ -21,7 +21,7 @@ summary { color: var(--green); cursor: pointer; }
 fieldset { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
 legend { padding: 0 0 8px; font-size: 14px; font-weight: 600; }
 
-.flex, .split, .brand, button, label.check { display: flex; align-items: center; }
+.flex, .split, button, label.check { display: flex; align-items: center; }
 .flex { flex-wrap: wrap; gap: 8px; }
 .flex.tight { gap: 0; }
 .split { justify-content: space-between; gap: 12px; }
@@ -54,6 +54,15 @@ input, select, textarea {
   width: 100%; min-width: 0; padding: 7px 9px; font: inherit; font-size: 14px; font-weight: 400;
   color: #192e3d; background: white; border: 1px solid #b9c7d0; border-radius: 7px;
 }
+select {
+  appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23172936' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-position: right 12px center;
+  background-size: 16px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
 textarea { display: block; resize: none; overflow: hidden; line-height: 21px; field-sizing: content; }
 input[type="checkbox"], input[type="radio"] { width: 17px; height: 17px; flex: none; margin: 0; accent-color: var(--green); }
 
@@ -64,8 +73,7 @@ input[type="checkbox"], input[type="radio"] { width: 17px; height: 17px; flex: n
 .notice { padding: 12px 14px; border-radius: 9px; font-size: 14px; overflow-wrap: anywhere; }
 .notice .link { color: inherit; }
 
-.brand { gap: 9px; flex: 1; font-size: 18px; font-weight: 750; letter-spacing: -0.7px; color: #142f38; }
-.brand svg { width: 27px; height: 27px; padding: 5px; color: white; background: var(--green); border-radius: 9px; }
+.brand { height: 27px; width: auto; margin-right: auto; }
 
 .panel-surface { background: white; }
 .panel { display: flex; flex-direction: column; height: 100vh; }
@@ -98,9 +106,7 @@ details label { color: #172936; }
 .choice { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .choices { display: grid; gap: 6px; }
 .choices button { justify-content: flex-start; }
-.landmark { display: grid; gap: 6px; }
-.landmark label + label { padding-left: 27px; }
-.preview { width: 100%; max-height: 220px; object-fit: contain; object-position: top; border: 1px solid var(--line); border-radius: 7px; }
+.picture label + label, .picture small { padding-left: 27px; }
 
 .strip-surface { background: transparent; overflow: hidden; }
 .fit { width: max-content; }

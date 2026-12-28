@@ -24,7 +24,7 @@ export function refusalOf(reply: Reply, fallback = "That did not work. Try again
   return reply.ok ? null : (reply.error ?? fallback);
 }
 
-export function useServer(token: string): Server {
+export function useServer(): Server {
   const channel = useRef<Connection | null>(null);
   const listeners = useRef(new Set<(event: ServerEvent) => void>());
   const [state, setState] = useState<ConnectionState>("connecting");
@@ -32,7 +32,7 @@ export function useServer(token: string): Server {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const live = connect(token, {
+    const live = connect({
       onEvent: (event) => {
         for (const listener of listeners.current) listener(event);
       },
@@ -43,7 +43,7 @@ export function useServer(token: string): Server {
       channel.current = null;
       live.close();
     };
-  }, [token]);
+  }, []);
 
   const sendQuietly = useCallback(
     async (body: CommandBody): Promise<Reply> => (await channel.current?.send(body)) ?? OFFLINE,

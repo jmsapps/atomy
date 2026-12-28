@@ -47,7 +47,7 @@ export function Step({ screen }: { screen: StepScreen }) {
       {screen.captions.map((caption, index) => (
         <TextField
           key={caption.key}
-          label={screen.captions.length === 1 ? "Evidence caption" : `Evidence caption ${index + 1}`}
+          label={screen.captions.length === 1 ? "Screenshot caption" : `Screenshot caption ${index + 1}`}
           field={`caption:${caption.key}`}
           value={caption.text}
         />

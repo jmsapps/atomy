@@ -14,7 +14,7 @@ synthetic practice account.
 ## Set up repeated uses
 
 1. Record the practice sign-in into a new case and save it as a block named **Login**.
-2. Edit the case, choose **Insert step ▸ Add after**, pick **Login** under **Insert block** and
+2. Edit the case, choose **Insert ▸ Add after**, pick **Login** under **Insert block** and
    choose **Save Step**, so the case uses it twice.
 3. Record a second case that uses **Login**, then pin it: edit it, select the block, set
    **More options ▸ Version** to **Stay on v1** and save.

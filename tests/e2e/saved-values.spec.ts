@@ -637,8 +637,9 @@ test.describe("no bound value escapes (ST-6.2, CRED-02)", () => {
     expect(held).not.toContain(CANARY.password);
 
     // A capture taken with the value on screen masks the control it sits in.
-    const capture = await editor.recorder.captureCheckpoint(target, { caption: "the form" });
-    expect(JSON.stringify(capture)).not.toContain(CANARY.password);
+    await editor.recorder.preview(target, 1, { area: "viewport" });
+    expect(await target.locator("[data-atomy-mask]").count()).toBe(0);
+    expect(JSON.stringify(editor.recorder.snapshot())).not.toContain(CANARY.password);
 
     await stopRecording(editor, page, "Fill the saved password.");
     await publishCase(editor, "Saved password only", "CANARY-001");

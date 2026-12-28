@@ -38,7 +38,7 @@ export function SuiteDialog({ title, name, cases, members, choosing, onClose, on
       >
         <label>
           Suite name
-          <input type="text" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} />
+          <input name="suite-name" type="text" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} />
         </label>
         <strong>{chosen.length} selected</strong>
         <ul className="members" aria-label="Cases in this suite">
@@ -47,6 +47,7 @@ export function SuiteDialog({ title, name, cases, members, choosing, onClose, on
               <li key={row.uuid}>
                 <label className="check">
                   <input
+                    name="suite-case"
                     type="checkbox"
                     checked={chosen.includes(row.uuid)}
                     onChange={(event) =>

@@ -83,7 +83,7 @@ export async function exportRunFolder(
     for (const run of selection.runs.length === 0 ? [null] : selection.runs) {
       const evidence: EvidenceLink[] = [];
       for (const step of run?.steps ?? []) {
-        if (!step.instruction.startsWith("Capture") && step.evidencePath === undefined) continue;
+        if (step.screenshotRequested !== true && step.evidencePath === undefined) continue;
         const source = step.evidencePath;
         if (source === undefined || !existsSync(source)) {
           evidence.push({

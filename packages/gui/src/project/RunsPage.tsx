@@ -65,6 +65,7 @@ export function CaseRuns({ row, runs, busy, onFind, onOpen }: {
         <label>
           Result
           <select
+            name="result"
             value={filter.outcome}
             onChange={(event) => setFilter({ ...filter, outcome: event.target.value })}
           >
@@ -77,6 +78,7 @@ export function CaseRuns({ row, runs, busy, onFind, onOpen }: {
         <label>
           On or after
           <input
+            name="from-date"
             type="date"
             value={filter.from}
             onChange={(event) => setFilter({ ...filter, from: event.target.value })}
@@ -85,6 +87,7 @@ export function CaseRuns({ row, runs, busy, onFind, onOpen }: {
         <label>
           Revision
           <select
+            name="revision"
             value={filter.current ? "active" : "case"}
             onChange={(event) => setFilter({ ...filter, current: event.target.value === "active" })}
           >
@@ -106,7 +109,7 @@ export function CaseRuns({ row, runs, busy, onFind, onOpen }: {
                   {run.datasetRowId != null && <small>Row {run.datasetRowId}</small>}
                 </strong>
                 <small>{run.environmentLabel}</small>
-                <VerdictBadge outcome={run.outcome} stale={run.stale} />
+                <VerdictBadge outcome={run.outcome} stale={run.stale} explanation={run.explanation} />
                 <button
                   type="button"
                   className="ghost compact"

@@ -65,7 +65,6 @@ export interface CaseEditing {
   readonly recordingAt: RecordingPlace | null;
   readonly setup: SetupPreviewEvent | null;
   readonly replacement: readonly RecorderStep[] | null;
-  readonly usableReplacement: readonly RecorderStep[];
   readonly recovered: RecoveredEdit | null;
   open(caseUuid: string): Promise<boolean>;
   forget(caseUuid: string): void;
@@ -179,15 +178,6 @@ export function useCaseEditing(
         if (shared.from !== null) return workspace.replace(shared.from.draft);
         workspace.replace(createDraft());
         return onBlockPublished();
-      case "checkpoint": {
-        const checkpoint = event.checkpoint as { id: string };
-        if (event.reason === "captured") return;
-        const step = workspace.steps
-          .flatMap((entry) => entry.operations)
-          .find((operation) => operation.checkpoint?.id === checkpoint.id);
-        if (step !== undefined) workspace.update(step.id, { checkpoint: event.checkpoint as never });
-        return;
-      }
       case "setup-preview":
         return setSetup(event);
       case "recording-recovered":
@@ -351,12 +341,6 @@ export function useCaseEditing(
     extract(block.name, stepIds ?? [], landed.draft);
   };
 
-  const replacesScreenshot =
-    workspace.steps
-      .flatMap((entry) => entry.operations)
-      .find((operation) => operation.id === recordingAt?.stepId)?.kind === "screenshot";
-  const usableReplacement = (replacement ?? []).filter((step) => replacesScreenshot || step.kind !== "screenshot");
-
   return {
     workspace,
     openCase,
@@ -369,7 +353,6 @@ export function useCaseEditing(
     recordingAt,
     setup,
     replacement,
-    usableReplacement,
     recovered,
     open,
     forget: (caseUuid) => {
@@ -468,13 +451,7 @@ export function useCaseEditing(
     },
     acceptReplacement: () => {
       if (recordingAt === null || replacement === null) return;
-      const broken = workspace.replaceRange(
-        [recordingAt.stepId],
-        usableReplacement.map((step) => step.recorded),
-      );
-      if (broken.length > 0) {
-        setError("Evidence that followed the old step has lost its link. Use Go to first issue to fix it.");
-      }
+      workspace.replaceRange([recordingAt.stepId], replacement.map((step) => step.recorded));
       setReplacement(null);
       setRecordingAt(null);
       void sendQuietly({ type: "cancel-recording" });

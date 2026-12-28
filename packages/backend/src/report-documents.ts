@@ -1,10 +1,13 @@
 import {
   definitionToDraft,
   manualRows,
+  screenshotCaption,
+  screenshotSubject,
   verdictWording,
   type BlockResolver,
   type CaseDefinition,
   type DatasetDefinition,
+  type Step,
 } from "@atomy/core";
 import type { StoredRun } from "./workspace-store.js";
 
@@ -21,10 +24,11 @@ function escapeCell(value: string): string {
   return value.replace(/\|/g, "\\|").replace(/\n/g, "<br>");
 }
 
-function framingSentence(caption: string, required: readonly string[]): string {
-  if (required.length === 0) return `Capture ${caption} in one frame.`;
-  const names = required.join(" and ");
-  return `Capture ${caption} in one frame, with ${names} fully visible together.`;
+function screenshotSentence(step: Step): string {
+  const subject = screenshotSubject(step);
+  const area = step.screenshot?.area === "fullPage" ? "the whole page" : "the screen";
+  const shown = subject?.name ?? subject?.label;
+  return shown === undefined ? `Capture ${area} as it is.` : `Capture ${area} with ${shown} fully visible.`;
 }
 
 /**
@@ -55,9 +59,9 @@ export function renderInstructions(
     for (const precondition of definition.preconditions) lines.push(`- ${precondition}`);
   }
 
-  const checkpoints = draft.sections
+  const screenshots = draft.sections
     .flatMap((section) => section.steps)
-    .filter((step) => step.kind === "screenshot");
+    .filter((step) => step.screenshot !== undefined);
 
   for (const data of manualRows(definition, sources.resolveBlock, sources.dataset)) {
     lines.push("", data.rowId === null ? "## Instructions" : `## Instructions — row ${data.rowId}`, "");
@@ -71,15 +75,9 @@ export function renderInstructions(
     }
   }
 
-  if (checkpoints.length > 0) {
-    lines.push("", "## Screenshot checkpoints", "");
-    for (const checkpoint of checkpoints) {
-      const caption = checkpoint.caption ?? "the current view";
-      const required = (checkpoint.checkpoint?.required ?? []).map(
-        (target) => target.name ?? target.label ?? "an element",
-      );
-      lines.push(`- **${checkpoint.id}** — ${framingSentence(caption, required)}`);
-    }
+  if (screenshots.length > 0) {
+    lines.push("", "## Screenshots", "");
+    for (const step of screenshots) lines.push(`- **${screenshotCaption(step)}** — ${screenshotSentence(step)}`);
   }
 
   return `${lines.join("\n")}\n`;
@@ -144,9 +142,7 @@ export function renderResults(
         : link.path !== null
           ? `[image](${link.path})`
           : `no image: ${link.reason ?? "not captured"}`;
-    // REPORT-03: a reading and the reason behind it are different facts. A framing
-    // warning names the landmarks that went missing, which the ratio alone does not.
-    // A reason that only restates expected against observed adds nothing.
+    // REPORT-03: a reading and the reason behind it are different facts. A reason that only restates expected against observed adds nothing.
     const restatement =
       step.expected === undefined || step.observed === undefined
         ? undefined

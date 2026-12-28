@@ -196,7 +196,7 @@ await writeFile(
     "- `docs/mvp-practice.md` — the acceptance walkthrough, practice data and resets",
     "- `docs/practice-apps.md` — the practice application and what it is for",
     "- `docs/quickstart-login-001.md` — the first case, start to finish",
-    "- `docs/walkthrough-customer-evidence.md` — recording, framing and evidence",
+    "- `docs/walkthrough-customer-evidence.md` — recording, screenshots and evidence",
     "- `docs/practice-workbook-guide.md` — workbooks and an offline report",
     "- `docs/case-exchange.md` — sending a case to a colleague and getting it back",
     "",

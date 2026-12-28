@@ -1,7 +1,7 @@
 import type { ActionName, AssertOperator, NewStep, StepTarget } from "./case-draft.js";
 import type { BlockBinding } from "./blocks.js";
 import { ASSERT_PROPERTIES, OPERATORS_BY_PROPERTY, type AssertProperty } from "./assertions.js";
-import type { ScreenshotCheckpoint } from "./screenshots.js";
+import type { CheckScreenshot } from "./screenshots.js";
 
 export type RecorderEventType =
   | "click"
@@ -14,8 +14,6 @@ export type RecorderEventType =
   | "gap"
   /** REC-03: a reviewed gap that becomes a manual step in the case. */
   | "manual-gap"
-  /** SHOT-01: a one-click evidence checkpoint. */
-  | "screenshot"
   /** CRED-01: the analyst asked for a saved value at a control. */
   | "credential-request"
   /** CHECK-01: a check the analyst confirmed in the element menu. */
@@ -79,14 +77,13 @@ export interface RecorderEvent {
    * analyst typed. Only the last of those becomes a step of its own.
    */
   readonly navigationKind?: "initial" | "caused" | "deliberate";
-  /** Present on a screenshot event. */
-  readonly checkpoint?: ScreenshotCheckpoint;
   /** CHECK-01: present on a confirmed check. */
   readonly operator?: AssertOperator;
   readonly property?: AssertProperty;
   readonly expected?: string;
   /** CHECK-01: compare a dropdown's options in the order they are offered. */
   readonly requireOrder?: boolean;
+  readonly screenshot?: CheckScreenshot;
   readonly scope?: StepTarget;
   readonly timeoutMs?: number;
   readonly observed?: PickObservation;
@@ -148,7 +145,6 @@ const EVENT_TYPES = new Set<string>([
   "credential-request",
   "gap",
   "manual-gap",
-  "screenshot",
 ]);
 
 function isTarget(raw: unknown): raw is SerializedTarget {
@@ -211,13 +207,13 @@ export function parseRecorderEvent(raw: unknown): RecorderEvent | null {
     return null;
   }
 
-  // CRED-02: a binding, a confirmation and a checkpoint are the controller's to
+  // CRED-02: a binding, a confirmation and a screenshot are the controller's to
   // record. A page claiming any of them is proposing a privileged edit, not an
   // interaction, so the whole delivery is refused rather than quietly stripped.
   if (
     record["credential"] !== undefined ||
     record["confirmed"] !== undefined ||
-    record["checkpoint"] !== undefined
+    record["screenshot"] !== undefined
   ) {
     return null;
   }
@@ -285,7 +281,7 @@ export function admit(state: AdmissionState, raw: unknown, source?: EventSource)
     raw !== null &&
     ((raw as Record<string, unknown>)["credential"] !== undefined ||
       (raw as Record<string, unknown>)["confirmed"] !== undefined ||
-      (raw as Record<string, unknown>)["checkpoint"] !== undefined);
+      (raw as Record<string, unknown>)["screenshot"] !== undefined);
 
   const event = parseRecorderEvent(raw);
   if (event === null) return { ok: false, reason: privileged ? "privileged-field" : "malformed" };
@@ -380,12 +376,6 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
     }
     case "key-commit":
       return { kind: "action", action: "press", value: event.key ?? "Enter" };
-    case "screenshot":
-      return {
-        kind: "screenshot",
-        caption: event.checkpoint?.caption ?? "the current view",
-        ...(event.checkpoint === undefined ? {} : { checkpoint: event.checkpoint }),
-      };
     case "manual-gap":
       return {
         kind: "manual",
@@ -406,6 +396,7 @@ export function stepForEvent(event: RecorderEvent): NewStep | null {
         property: event.property ?? "visibility",
         ...(event.expected === undefined ? {} : { expected: event.expected }),
         ...(event.requireOrder === true ? { requireOrder: true } : {}),
+        ...(event.screenshot === undefined ? {} : { screenshot: event.screenshot }),
       };
     // PROJ-05: one reference stands for everything the block did, bound as it ran.
     case "block-insert":

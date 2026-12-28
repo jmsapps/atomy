@@ -303,9 +303,7 @@ test.describe("one recorder through navigation (ST-23.1)", () => {
     await panel.press("Record");
     await panel.press("Expand recorder");
     await panel.waitForTitle("Recording");
-    const checkpoint = await editor.recorder.captureCheckpoint(target, { caption: "login" });
-
-    const image = readFileSync(editor.recorder.previewFor(checkpoint.id)!);
+    const image = readFileSync(await editor.recorder.preview(target, 1, { area: "viewport" }));
     expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([1280, 720]);
     expect(await target.locator("body").boundingBox()).toEqual(clean);
     expect(await target.evaluate(() => (window as never as { seen: string[] }).seen)).toContain("hidden");

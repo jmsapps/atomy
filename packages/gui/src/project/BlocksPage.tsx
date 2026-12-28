@@ -37,6 +37,7 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
     <div className="stack">
       {blocks.length >= SEARCHABLE_FROM && (
         <input
+          name="search-blocks"
           type="search"
           className="search"
           aria-label="Search blocks"
@@ -130,6 +131,7 @@ function BlockDetails({ block, usage, upgrade, busy, onUpgrade }: {
           {behind.map((entry) => (
             <label className="check" key={entry.caseUuid}>
               <input
+                name="update-case"
                 type="checkbox"
                 aria-label={`Update ${entry.tcid}`}
                 checked={chosen.includes(entry.caseUuid)}

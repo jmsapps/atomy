@@ -28,11 +28,10 @@ import {
 import type { Frame, Page } from "playwright";
 import { join } from "node:path";
 import {
-  defaultCheckpoint,
-  type Landmark,
-  type ScreenshotCheckpoint,
+  screenshotCaption,
+  type CheckScreenshot,
 } from "@atomy/core";
-import { captureViewport, CaptureSuppressed } from "./capture.js";
+import { captureViewport } from "./capture.js";
 import { bridgeFor } from "./page-bridge.js";
 import type { CredentialPair } from "./step-execution.js";
 
@@ -266,8 +265,6 @@ export class RecorderSession {
   #edit: RecordingEdit | null = null;
   readonly #listeners = new Set<(snapshot: RecorderSnapshot) => void>();
   readonly #pickListeners = new Set<(event: RecorderEvent) => void>();
-  /** SHOT-01: previews stay local and never enter a definition. */
-  readonly #previews = new Map<string, string>();
   #artifactsRoot = join(process.cwd(), "artifacts", "previews");
 
   constructor(options: { now?: () => number } = {}) {
@@ -394,103 +391,15 @@ export class RecorderSession {
     this.#artifactsRoot = root;
   }
 
-  previewFor(checkpointId: string): string | undefined {
-    return this.#previews.get(checkpointId);
-  }
-
-  /**
-   * SHOT-01: one click captures the current view once, without moving the page, and
-   * inserts one evidence checkpoint. Recording continues in whatever mode it was in.
-   */
-  async captureCheckpoint(
-    page: Page,
-    options: {
-      caption?: string;
-      checkpointId?: string;
-      preserve?: ScreenshotCheckpoint;
-      insert?: boolean;
-    } = {},
-  ): Promise<ScreenshotCheckpoint> {
-    await this.flushPendingEdits(page);
-    const resumeTo = this.#mode;
-    // SHOT-01: a recapture refreshes the same checkpoint and keeps its ID.
-    const id = options.preserve?.id ?? options.checkpointId ?? `shot-${this.#previews.size + 1}`;
-    // REC-03: the checkpoint's position is reserved when the analyst asks for it.
-    // Capture is asynchronous, so anything the page does while it runs must land
-    // after this screenshot, not before it.
-    const reserved = this.#mode === "recording" && options.insert !== false ? ++this.#ordinal : null;
-    const path = join(this.#artifactsRoot, `${id}.png`);
-
-    // CRED-02: every bound value is masked in evidence, not only the session pair.
+  async preview(page: Page, key: number, screenshot: CheckScreenshot): Promise<string> {
+    const path = join(this.#artifactsRoot, this.sessionId, `${key}.png`);
     const echoes = [
       this.#credentials?.username ?? "",
       this.#credentials?.password ?? "",
       ...this.#maskedValues,
     ].filter((value) => value !== "");
-
-    try {
-      const result = await captureViewport(page, {
-        path,
-        echoes,
-        ...(options.preserve?.scope === "fullPage" ? { fullPage: true } : {}),
-      });
-      const previous = options.preserve;
-      // A recapture keeps the analyst's required and removed choices, matched by name.
-      const choices = new Map(
-        (previous?.landmarks ?? []).map((landmark) => [
-          landmark.target.name ?? "",
-          { required: landmark.required, removed: landmark.removed },
-        ]),
-      );
-      const landmarks = (result.survey.landmarks as readonly Landmark[]).map((landmark) => {
-        const choice = choices.get(landmark.target.name ?? "");
-        return choice === undefined ? landmark : { ...landmark, ...choice };
-      });
-
-      const checkpoint: ScreenshotCheckpoint = {
-        ...defaultCheckpoint(id, options.caption ?? previous?.caption ?? "the current view"),
-        ...(previous === undefined
-          ? {}
-          : {
-              purpose: previous.purpose,
-              framing: previous.framing,
-              scope: previous.scope,
-              profile: previous.profile,
-              required: previous.required,
-              masks: previous.masks,
-              onFailure: previous.onFailure,
-              mustAlreadyBeInFrame: previous.mustAlreadyBeInFrame,
-              timeoutMs: previous.timeoutMs,
-            }),
-        viewport: result.survey.viewport,
-        landmarks,
-        // Diagnostics only: never replayed as a fixed offset (SHOT-03).
-        recordedScroll: result.survey.scroll,
-      };
-      this.#previews.set(id, result.path);
-
-      if (reserved !== null) {
-        this.#events.push({
-          sessionId: this.sessionId,
-          documentId: `shot:${id}`,
-          frameUrl: page.url(),
-          sequence: reserved,
-          type: "screenshot",
-          checkpoint,
-        });
-      }
-      this.#publish();
-      return checkpoint;
-    } finally {
-      // GUI-05: restore the prior inspection mode after success or failure.
-      this.#mode = resumeTo;
-      await this.#applyMode(page).catch(() => undefined);
-    }
-
-  }
-
-  recapture(page: Page, preserve: ScreenshotCheckpoint): Promise<ScreenshotCheckpoint> {
-    return this.captureCheckpoint(page, { preserve, insert: false });
+    await captureViewport(page, { path, echoes, fullPage: screenshot.area === "fullPage" });
+    return path;
   }
 
   approves(url: string): boolean {
@@ -809,13 +718,10 @@ export class RecorderSession {
       if (text.trim() !== "" && !showsCredentialAlias) this.#revise(key, { description: text.trim() });
     }
     for (const [key, caption] of details.captions ?? []) {
-      const checkpoint = recorded.get(key)?.checkpoint;
+      const step = recorded.get(key);
       const trimmed = caption.trim();
-      if (trimmed === "") continue;
-      this.#revise(key, {
-        caption: trimmed,
-        ...(checkpoint === undefined ? {} : { checkpoint: { ...checkpoint, caption: trimmed } }),
-      });
+      if (step?.screenshot === undefined || trimmed === "" || trimmed === screenshotCaption(step)) continue;
+      this.#revise(key, { screenshot: { ...step.screenshot, caption: trimmed } });
     }
   }
 
@@ -874,10 +780,10 @@ export class RecorderSession {
   addCheck(
     page: Page,
     target: SerializedTarget | undefined,
-    check: Pick<RecorderEvent, "property" | "operator" | "expected" | "requireOrder" | "scope" | "timeoutMs"> & {
+    check: Pick<RecorderEvent, "property" | "operator" | "expected" | "requireOrder" | "screenshot" | "scope" | "timeoutMs"> & {
       readonly instruction?: string;
     },
-  ): void {
+  ): number {
     if (this.#mode !== "recording") throw new Error("Resume recording before adding a check.");
     const { instruction, ...details } = check;
     this.#ordinal += 1;
@@ -893,7 +799,9 @@ export class RecorderSession {
     if (instruction !== undefined && instruction.trim() !== "") {
       this.#revise(this.#ordinal, { description: instruction.trim() });
     }
+    const key = this.#ordinal;
     this.#publish();
+    return key;
   }
 
   requestCredential(event: RecorderEvent, mode: "use" | "create"): boolean {
@@ -937,8 +845,8 @@ export class RecorderSession {
     this.#publish();
   }
 
-  replaceCheckpoint(key: number, checkpoint: ScreenshotCheckpoint): void {
-    this.#revise(key, { checkpoint, caption: checkpoint.caption });
+  removeScreenshot(key: number): void {
+    this.#revise(key, { screenshot: null });
     this.#publish();
   }
 
@@ -1078,7 +986,7 @@ export class RecorderSession {
       return;
     }
 
-    if (result.event.type === "check" || result.event.type === "credential-request" || result.event.type === "screenshot") {
+    if (result.event.type === "check" || result.event.type === "credential-request") {
       this.#rejected.push("privileged-field");
       this.#publish();
       return;

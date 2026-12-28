@@ -283,6 +283,7 @@ export function StepList(props: StepListProps): ReactNode {
       >
         {extracting !== null && row.child === undefined && (
           <input
+            name="include-step"
             type="checkbox"
             aria-label={`Include step ${row.number}`}
             checked={isPicked(row)}
@@ -352,6 +353,7 @@ export function StepList(props: StepListProps): ReactNode {
               <Icon name={section.collapsed === true ? "right" : "down"} />
             </button>
             <input
+              name="section-name"
               className="section-name grow"
               aria-label={`Name of section ${at + 1}`}
               value={section.name}

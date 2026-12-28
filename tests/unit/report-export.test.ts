@@ -130,9 +130,10 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
             {
               occurrence: "c",
               stepId: "shot",
-              instruction: "Capture the dashboard.",
+              instruction: "Check that the dashboard is visible.",
+              screenshotRequested: true,
               status: "passed",
-              observed: "4 of 4 in frame",
+              observed: "visible",
               evidencePath: image,
               durationMs: 30,
             },
@@ -167,9 +168,10 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
             {
               occurrence: "c",
               stepId: "shot",
-              instruction: "Capture the dashboard.",
+              instruction: "Check that the dashboard is visible.",
+              screenshotRequested: true,
               status: "failed",
-              reason: "Capture suppressed: a mask could not be applied",
+              reason: "a saved value shown on this page could not be hidden from the picture.",
               errorCategory: "capture",
               durationMs: 10,
             },
@@ -182,7 +184,7 @@ describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
     const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
     const results = readFileSync(join(result.folder, result.cases[0]!.folder, "Results.md"), "utf8");
 
-    expect(results).toContain("no image: Capture suppressed");
+    expect(results).toContain("no image: a saved value shown on this page could not be hidden");
     expect(results).toContain("## Missing evidence");
     expect(results).not.toContain("Screenshots/");
   });

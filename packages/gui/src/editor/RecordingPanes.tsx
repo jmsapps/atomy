@@ -99,7 +99,7 @@ export function ReplacementPane({ editing }: { editing: CaseEditing }): ReactNod
   const original = editing.workspace.steps
     .flatMap((step) => step.operations)
     .find((operation) => operation.id === editing.recordingAt?.stepId);
-  const usable = editing.usableReplacement;
+  const usable = editing.replacement ?? [];
   return (
     <section className="sheet pad stack" id="replacement" aria-labelledby="replacement-heading">
       <h2 id="replacement-heading">Replace {placeOf(editing)}?</h2>

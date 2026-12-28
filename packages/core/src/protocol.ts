@@ -291,6 +291,11 @@ export interface ArchiveCaseCommand {
   readonly archived: boolean;
 }
 
+export interface DeleteCaseCommand {
+  readonly type: "delete-case";
+  readonly caseUuid: string;
+}
+
 export interface DuplicateCaseCommand {
   readonly type: "duplicate-case";
   readonly caseUuid: string;
@@ -305,14 +310,9 @@ export interface ExportReportCommand {
   readonly runId?: string;
 }
 
-export interface CaptureCheckpointCommand {
-  readonly type: "capture-checkpoint";
-  readonly caption?: string;
-}
-
-export interface RecaptureCheckpointCommand {
-  readonly type: "recapture-checkpoint";
-  readonly checkpoint: unknown;
+export interface OpenReportFolderCommand {
+  readonly type: "open-report-folder";
+  readonly folder: string;
 }
 
 export interface RunCaseCommand {
@@ -426,14 +426,14 @@ export type CommandBody =
   | SaveCaseCommand
   | RestoreRevisionCommand
   | ArchiveCaseCommand
+  | DeleteCaseCommand
   | DuplicateCaseCommand
   | SaveDraftCommand
   | RunCaseCommand
   | CollectionCommand
   | OpenRunCommand
-  | CaptureCheckpointCommand
-  | RecaptureCheckpointCommand
   | ExportReportCommand
+  | OpenReportFolderCommand
   | ProjectCommand
   | CreateProjectCommand
   | SwitchProjectCommand
@@ -441,7 +441,9 @@ export type CommandBody =
   | CreateGroupCommand
   | RenameGroupCommand
   | MoveCaseCommand
+  | MoveCaseToNewGroupCommand
   | ReorderGroupsCommand
+  | ReorderCasesCommand
   | RemoveGroupCommand;
 
 export interface Command {
@@ -467,7 +469,6 @@ export interface StatusEvent {
 export interface HelloEvent {
   readonly type: "hello";
   readonly protocolVersion: number;
-  readonly editorUrl: string;
 }
 
 export interface RecorderStep {
@@ -485,9 +486,6 @@ export interface RecorderStep {
   readonly provisional?: boolean;
   /** REC-03: which confirmed step this operation belongs to, if any. */
   readonly boundary?: number;
-  /** SHOT-01: which checkpoint this screenshot step carries, in stream order. */
-  readonly checkpointId?: string;
-  readonly caption?: string;
   /** PROJ-05: the block an executed insertion stands for. */
   readonly blockRef?: {
     readonly uuid: string;
@@ -562,6 +560,7 @@ export interface RunSummaryMessage {
   readonly runId: string;
   readonly outcome: string;
   readonly reason: string | null;
+  readonly explanation: string | null;
   readonly startedAt: string;
   readonly environmentLabel: string;
   readonly stale: boolean;
@@ -582,6 +581,7 @@ export interface BatchRowMessage {
   readonly state: "queued" | "active" | "completed";
   readonly outcome: string | null;
   readonly reason: string | null;
+  readonly explanation: string | null;
   readonly runId: string | null;
   readonly stale: boolean;
 }
@@ -659,13 +659,6 @@ export interface ExportFinishedEvent {
   readonly folder: string;
   readonly workbook: string;
   readonly cases: readonly { tcid: string; folder: string; images: number }[];
-}
-
-export interface CheckpointEvent {
-  readonly type: "checkpoint";
-  readonly reason: "captured" | "recaptured";
-  readonly checkpoint: unknown;
-  readonly previewUrl: string;
 }
 
 export interface RunOpenedEvent {
@@ -903,9 +896,20 @@ export interface MoveCaseCommand {
   readonly groupId: string | null;
 }
 
+export interface MoveCaseToNewGroupCommand {
+  readonly type: "move-case-to-new-group";
+  readonly caseUuid: string;
+  readonly name: string;
+}
+
 export interface ReorderGroupsCommand {
   readonly type: "reorder-groups";
   readonly groupIds: readonly string[];
+}
+
+export interface ReorderCasesCommand {
+  readonly type: "reorder-cases";
+  readonly caseUuids: readonly string[];
 }
 
 export interface RemoveGroupCommand {
@@ -1087,7 +1091,6 @@ export type ServerEvent =
   | RunProgressEvent
   | RunFinishedEvent
   | RunOpenedEvent
-  | CheckpointEvent
   | ExportProgressEvent
   | BlocksEvent
   | BlockUsageEvent
@@ -1323,7 +1326,7 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type: "switch-project", projectId: record["projectId"] } };
   }
 
-  if (type === "rename-case") {
+  if (type === "rename-case" || type === "move-case-to-new-group") {
     if (typeof record["caseUuid"] !== "string" || typeof record["name"] !== "string") return null;
     return { id, body: { type, caseUuid: record["caseUuid"], name: record["name"] } };
   }
@@ -1357,6 +1360,12 @@ export function parseCommand(raw: unknown): Command | null {
     const groupIds = record["groupIds"];
     if (!Array.isArray(groupIds) || !groupIds.every((entry) => typeof entry === "string")) return null;
     return { id, body: { type, groupIds } };
+  }
+
+  if (type === "reorder-cases") {
+    const caseUuids = record["caseUuids"];
+    if (!Array.isArray(caseUuids) || !caseUuids.every((entry) => typeof entry === "string")) return null;
+    return { id, body: { type, caseUuids } };
   }
 
   if (type === "remove-group") {
@@ -1622,19 +1631,9 @@ export function parseCommand(raw: unknown): Command | null {
     };
   }
 
-  if (type === "capture-checkpoint") {
-    return {
-      id,
-      body: {
-        type: "capture-checkpoint",
-        ...(typeof record["caption"] === "string" ? { caption: record["caption"] } : {}),
-      },
-    };
-  }
-
-  if (type === "recapture-checkpoint") {
-    if (typeof record["checkpoint"] !== "object" || record["checkpoint"] === null) return null;
-    return { id, body: { type: "recapture-checkpoint", checkpoint: record["checkpoint"] } };
+  if (type === "open-report-folder") {
+    const folder = record["folder"];
+    return typeof folder === "string" && folder !== "" ? { id, body: { type, folder } } : null;
   }
 
   if (type === "run-case") {
@@ -1661,6 +1660,11 @@ export function parseCommand(raw: unknown): Command | null {
       id,
       body: { type: "restore-revision", caseUuid: record["caseUuid"], revisionId: record["revisionId"] },
     };
+  }
+
+  if (type === "delete-case") {
+    const caseUuid = record["caseUuid"];
+    return typeof caseUuid === "string" ? { id, body: { type, caseUuid } } : null;
   }
 
   if (type === "archive-case") {

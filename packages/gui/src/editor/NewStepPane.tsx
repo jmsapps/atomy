@@ -1,8 +1,6 @@
 import {
-  defaultCheckpoint,
   draftErrors,
   generatedInstruction,
-  newUuid,
   suggestedBindings,
   type BlockSummary,
   type CaseDraft,
@@ -14,25 +12,9 @@ import { useState, type ReactNode } from "react";
 import type { Workspace } from "../workspace/useWorkspace.js";
 import { OperationFields } from "./OperationFields.js";
 
-const DEFAULT_CAPTION = "the current view";
-
-function newScreenshot(): NewStep {
-  return {
-    kind: "screenshot",
-    caption: DEFAULT_CAPTION,
-    checkpoint: {
-      ...defaultCheckpoint(newUuid(), DEFAULT_CAPTION),
-      viewport: { width: 1280, height: 720 },
-      landmarks: [],
-      recordedScroll: { x: 0, y: 0 },
-    },
-  };
-}
-
 const UNFINISHED: Record<Step["kind"], string> = {
   action: "New action",
   assert: "New check",
-  screenshot: "New screenshot",
   block: "Block",
   manual: "New step",
 };
@@ -102,7 +84,7 @@ export function NewStepPane({ workspace, placement, blocks, values, reusable, bu
   return (
     <section className="sheet pad stack" id="new-step" aria-labelledby="new-step-heading">
       <h2 id="new-step-heading">
-        {anchor === undefined ? "New step" : `New step ${placement} step ${anchor.number}`}
+        {anchor === undefined ? "New step" : `Insert ${placement} step ${anchor.number}`}
       </h2>
       <div className="flex">
         <button
@@ -119,18 +101,12 @@ export function NewStepPane({ workspace, placement, blocks, values, reusable, bu
         >
           Add check
         </button>
-        <button
-          type="button"
-          className="secondary compact"
-          onClick={() => add(newScreenshot())}
-        >
-          Add screenshot
-        </button>
       </div>
       {reusable && blocks.length > 0 && (
         <label>
           Insert block
           <select
+            name="block"
             value=""
             onChange={(event) => {
               const block = blocks.find((entry) => entry.uuid === event.target.value);
@@ -185,25 +161,7 @@ export function NewStepPane({ workspace, placement, blocks, values, reusable, bu
                   </button>
                 </div>
                 {current === entry.key && (
-                  <>
-                    {step.kind === "screenshot" && (
-                      <label>
-                        Evidence caption
-                        <input
-                          type="text"
-                          value={step.caption ?? ""}
-                          onChange={(event) => change({ caption: event.target.value })}
-                        />
-                      </label>
-                    )}
-                    <OperationFields
-                      step={step}
-                      steps={workspace.steps}
-                      errors={[]}
-                      values={values}
-                      onChange={change}
-                    />
-                  </>
+                  <OperationFields step={step} errors={[]} values={values} onChange={change} />
                 )}
               </li>
             );
@@ -214,22 +172,22 @@ export function NewStepPane({ workspace, placement, blocks, values, reusable, bu
         <>
           <label>
             Instruction
-            <textarea rows={2} value={text} placeholder={suggested} onChange={(event) => setText(event.target.value)} />
+            <textarea name="instruction" rows={2} value={text} placeholder={suggested} onChange={(event) => setText(event.target.value)} />
           </label>
           <label>
             Expected result
-            <textarea rows={2} value={expected} placeholder="Optional" onChange={(event) => setExpected(event.target.value)} />
+            <textarea name="expected-result" rows={2} value={expected} placeholder="Optional" onChange={(event) => setExpected(event.target.value)} />
           </label>
           {reusable && (
             <label className="check">
-              <input type="checkbox" checked={asBlock} onChange={(event) => setAsBlock(event.target.checked)} />
+              <input name="save-as-block" type="checkbox" checked={asBlock} onChange={(event) => setAsBlock(event.target.checked)} />
               Save as Block
             </label>
           )}
           {asBlock && (
             <label>
               Block name
-              <input type="text" value={blockName} aria-invalid={taken} onChange={(event) => setBlockName(event.target.value)} />
+              <input name="block-name" type="text" value={blockName} aria-invalid={taken} onChange={(event) => setBlockName(event.target.value)} />
               {taken && <span className="error" role="alert">A block already has that name.</span>}
             </label>
           )}

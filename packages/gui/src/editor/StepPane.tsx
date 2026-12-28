@@ -2,37 +2,29 @@ import {
   generatedInstruction,
   isInstructionStale,
   isOverrideStale,
+  screenshotCaption,
   type CredentialEntry,
   type NumberedStep,
   type Step,
 } from "@atomy/core";
 import type { ReactNode } from "react";
 import type { Workspace } from "../workspace/useWorkspace.js";
-import { FramingReview } from "./FramingReview.js";
 import { OperationFields } from "./OperationFields.js";
 import { WordingField } from "./WordingField.js";
 import { stepLabel } from "./labels.js";
 
-export function StepPane({ workspace, step, operation, values, token, canRecapture, blockDetails, onRecapture }: {
+export function StepPane({ workspace, step, operation, values, blockDetails }: {
   workspace: Workspace;
   step: NumberedStep;
   operation: Step | undefined;
   values: readonly CredentialEntry[];
-  token: string;
-  canRecapture: boolean;
   blockDetails: ReactNode;
-  onRecapture(checkpoint: unknown): Promise<boolean>;
 }): ReactNode {
   const { steps } = workspace;
   const alone = step.operations.length === 1;
   const edited = alone ? step.operations[0] : operation;
   const wholeStep = alone || operation === undefined;
   const label = edited === undefined ? `Step ${step.number}` : stepLabel(steps, edited.id);
-  const shots = wholeStep
-    ? step.operations.filter((entry) => entry.kind === "screenshot")
-    : operation.kind === "screenshot"
-      ? [operation]
-      : [];
   const errors = edited === undefined ? [] : (workspace.errors.get(edited.id) ?? []);
 
   return (
@@ -69,14 +61,17 @@ export function StepPane({ workspace, step, operation, values, token, canRecaptu
           />
         </label>
       )}
-      {shots.map((shot) => (
-        <label key={shot.id}>
-          Evidence caption
+      {edited === undefined && step.operations.map((check) => check.screenshot !== undefined && (
+        <label key={check.id}>
+          Screenshot caption
           <input
+            name="screenshot-caption"
             type="text"
-            data-evidence={shot.id}
-            value={shot.caption ?? ""}
-            onChange={(event) => workspace.update(shot.id, { caption: event.target.value })}
+            value={check.screenshot.caption ?? ""}
+            placeholder={screenshotCaption(check)}
+            onChange={(event) =>
+              workspace.update(check.id, { screenshot: { ...check.screenshot!, caption: event.target.value } })
+            }
           />
         </label>
       ))}
@@ -86,21 +81,11 @@ export function StepPane({ workspace, step, operation, values, token, canRecaptu
           <OperationFields
             key={edited.id}
             step={edited}
-            steps={steps}
             errors={errors}
             values={values}
             onChange={(changes) => workspace.update(edited.id, changes)}
           />
         </>
-      )}
-      {edited?.checkpoint !== undefined && (
-        <FramingReview
-          checkpoint={edited.checkpoint}
-          token={token}
-          canRecapture={canRecapture}
-          onChange={(checkpoint) => workspace.update(edited.id, { checkpoint })}
-          onRecapture={() => onRecapture(edited.checkpoint)}
-        />
       )}
       {edited?.kind === "block" && blockDetails}
     </section>

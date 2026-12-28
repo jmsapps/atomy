@@ -210,7 +210,7 @@ describe("historical content by occurrence and revision (ST-22.4)", () => {
   });
 
   it("links each nested occurrence to its own image", async () => {
-    const shot = addBlock("SHOT", [{ id: "image", kind: "screenshot", enabled: true, caption: "Result" }]);
+    const shot = addBlock("SHOT", [{ id: "image", kind: "assert", enabled: true, target: { name: "Result" }, operator: "visible", screenshot: { area: "viewport" } }]);
     const wrap = addBlock("WRAP", [use("inner", shot, "pinned")]);
     const definition = saveSteps(addCase("SHOTS-001", store.createGroup(workspace, "Shots")), [use("one", wrap, "pinned"), use("two", wrap, "pinned")]);
     const batch = await runPlans([plan(definition)], (planned) => {

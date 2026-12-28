@@ -1,15 +1,13 @@
 // Local design states. Hashes are stable links for reviews, not application routes.
 const screenRoot = document.querySelector('#screen')
 const paths = {
-  logo: 'M3 19 11 4Q12 2 13 4L21 19M7 13h10M12 17v3',
-  gear: 'M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   back: 'M10 5 3 12l7 7M3 12h18', add: 'M12 4v16M4 12h16',
   down: 'M6 9l6 6 6-6', up: 'M6 15l6-6 6 6', right: 'M9 6l6 6-6 6', left:'M15 6l-6 6 6 6',
   run: 'M6 4v16l13-8z', browser:'M3 4h18v16H3zM3 9h18M6 6.5h1',
   camera:'M3 7h5l1-3h6l1 3h5v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0'
 }
 const icon = name => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`
-const brand = `<span class="brand">${icon('logo')}Atomy</span>`
+const brand = '<img class="brand" src="brand/atomy-logo.svg" alt="Atomy">'
 // Only link controls with a matching example. Static controls illustrate placement.
 const sample = (label,style='') => `<span class="sample ${style}" title="Layout example only">${label}</span>`
 const button = (label, to, style = '', aria = '') => !to ? sample(label,'button '+style) : `<a href="#${to}" class="button ${style}" ${aria ? `aria-label="${aria}"` : ''}>${label}</a>`
@@ -17,7 +15,7 @@ const field = (label,value='') => `<label>${label}<input value="${value}"></labe
 const select = (label,...values) => `<label>${label}<select>${values.map(v=>`<option>${v}</option>`).join('')}</select></label>`
 const link = (label,to) => !to ? sample(label,'link') : `<a href="#${to}">${label}</a>`
 const back = (label,to) => link(icon('back')+' '+label,to)
-const header = `<header>${brand}<div class="grow"></div>${button(icon('gear')+' Settings','settings','ghost')}</header>`
+const header = `<header>${brand}<div class="grow"></div>${button('<img src="brand/settings.svg" alt="" width="19" height="19"> Settings','settings','ghost')}</header>`
 const launch = button(icon('browser')+' Open browser','idle','primary')
 const save = (label,to) => button(label,to,'primary')
 const badge = (text,style='') => `<span class="badge ${style}">${text}</span>`
@@ -34,7 +32,7 @@ const views = {
   saved:'Saved in browser', ready:'Run immediately', standalone:'Standalone block', exchange:'Review team changes',
   passed:'First run', shared:'Shared block child', impact:'Publish a shared edit',
   inspect:'Inspect saved check', account:'Account settings', checked:'Options check added',
-  captured:'Options screenshot taken', visible:'Suggested visibility check', recording:'Recording on login', dashboard:'Signed in', verified:'Heading check added'
+  captured:'Options check with screenshot', visible:'Suggested visibility check', recording:'Recording on login', dashboard:'Signed in', verified:'Heading check added'
 }
 function guide() {
   return header+`<div class="container"><h1>Screen designs</h1>
@@ -122,7 +120,6 @@ function editor(id) {
     <div class="row ${issue||inspecting?'':'selected'}">${icon('down')} 2 <strong>Check available account types</strong></div>
     <div class="row"><span class="id">2.1</span>Open account settings</div>
     <div class="row ${issue||inspecting?'selected':''}"><span class="id">2.2</span>${link('Check available options','inspect')}</div>
-    <div class="row"><span class="id">2.3</span>Capture the account type options</div>
     <div class="row">${button('Move up',null,'compact')}${button('Move down',null,'compact')}${button('Step actions '+icon('down'),'actions','compact ghost')}</div></section>
     <section class="sheet stack pad"><div class="split"><h2>Properties</h2>${badge(issue||inspecting?'Check 2.2':'Step 2')}</div>
     ${inspecting?`<strong>Account type · Dropdown</strong>${select('Comparison','Contains exactly')}
@@ -132,7 +129,7 @@ function editor(id) {
       ${field('Instruction','Check the two available account types.')}`:
     issue?`${field('Instruction','Check the two available account types.')}<div class="notice warn stack"><strong>You edited the expected options.</strong><p>Suggested wording<br>Check that the only available option is Administrator.</p>
     ${save('Confirm wording',null)}<div class="split">${link('Keep wording',null)}${link('Reset wording',null)}</div></div>`:
-    `${field('Instruction','Check available account types.')}<label>Expected result<textarea rows="2">The only options are Administrator and Standard user.</textarea></label>${field('Evidence caption','Account type options')}`}</section></div></div>`
+    `${field('Instruction','Check available account types.')}<label>Expected result<textarea rows="2">The only options are Administrator and Standard user.</textarea></label>${field('Screenshot caption','Account type options')}`}</section></div></div>`
 }
 function secondary(id) {
   const bodies={
@@ -157,7 +154,7 @@ function secondary(id) {
       <div class="cols"><div><strong>Expected</strong><p>Administrator, Standard user</p></div><div><strong>Observed</strong><p>Administrator, Standard user, Guest</p></div></div>
       <p class="notice bad">Unexpected option “Guest”</p><div class="split">${link('View evidence',null)}${save('Edit failing step','inspect')}</div>`,
     exchange:`<div class="split"><h2>Check account types</h2>${badge('Both edited','warn')}</div><p>Step 2 · Keep both additions in this order</p>
-      <div class="row sheet">1 <strong class="grow">Account menu check</strong> Incoming</div><div class="row sheet">2 <strong class="grow">Screenshot</strong> Local</div>
+      <div class="row sheet">1 <strong class="grow">Account menu check</strong> Incoming</div><div class="row sheet">2 <strong class="grow">Plan check with a screenshot</strong> Local</div>
       <div class="split">${button('Swap order',null)}${save('Review combined case',null)}</div>`
   }
   return header+`<div class="container narrow">${back(id==='settings'?'Projects':'Customer Portal',id==='settings'?'projects':'cases')}<h1 class="space">${views[id]}</h1><section class="sheet stack pad">${bodies[id]}</section></div>`
@@ -187,8 +184,8 @@ function recorder(id) {
     const actions=mode+button('Stop',stopTo[id],'ghost')+button(icon('camera')+' Take Screenshot',captureTo[id],'ghost')+saveStep
     const feedback=['live','captured'].includes(id)?`<div class="capture sheet">
       <div class="thumbnail" aria-hidden="true"><b>Customer Portal</b><strong>${id==='live'?'Dashboard':'Account settings'}</strong></div>
-      <div><strong>Screenshot captured</strong><small>${id==='live'?'Dashboard after sign-in':'Account type options'}</small></div>
-      ${button('Framing',null,'compact ghost')}</div>`:''
+      <div><strong>Check with screenshot added</strong><small>${id==='live'?'Dashboard after sign-in':'Account type options'}</small></div>
+      ${button('Dismiss',null,'compact ghost')}</div>`:''
     return portal(id)+feedback+strip(id==='paused'?mode+save('Resume','live')+button('Stop',null,'ghost'):actions,id==='live'?'timeline':null)
   }
   const step = id==='step'||id==='block'
@@ -196,29 +193,29 @@ function recorder(id) {
   const block = id==='block'
   const instructions=['Open the login page.','Fill the Email field.','Fill the Password field.','Sign in to the portal.']
   const lines=items=>`<div class="lines">${items.map((s,i)=>`<label class="line">${i+1}<input aria-label="Action ${i+1} instruction" value="${s}"></label>`).join('')}</div>`
-  const review = (n,instruction,expected,evidence)=>`<div class="summary stack"><div class="split"><details><summary>${n} · ${instruction}</summary><small>${n===1?instructions.join(' ')+' '+headingCheck+' Take a screenshot.':'Open account settings. Check the available options. Take a screenshot.'}</small></details>${link('Edit',null)}</div><div>Expected · ${expected}<small>Evidence · ${evidence}</small></div></div>`
+  const review = (n,instruction,expected,evidence)=>`<div class="summary stack"><div class="split"><details><summary>${n} · ${instruction}</summary><small>${n===1?instructions.join(' ')+' '+headingCheck+' With a screenshot.':'Open account settings. Check the available options. With a screenshot.'}</small></details>${link('Edit',null)}</div><div>Expected · ${expected}<small>Evidence · ${evidence}</small></div></div>`
   const forms={
     value:['Save a value',`<p>Customer Portal<small>https://portal.example.test · Email</small></p>${select('Use as','Username','Sensitive value')}${field('Local name','Admin email')}<label>Value<input type="password" autocomplete="off"></label>`,'Save and fill','recording','recording'],
     password:['Save a value',`<p>Customer Portal<small>https://portal.example.test · Password</small></p>${select('Use as','Password')}${field('Local name','Admin password')}<label>Value<input type="password" autocomplete="off"></label>`,'Save and fill','recording','recording'],
     bind:['Connect saved values',`<p>Login · Used by 10 cases</p><p class="small">https://portal.example.test</p>${select('Email','Use saved value','Create saved value')}${select('Password','Create saved value','Use saved value')}${link('Review 10 uses',null)}`,'Confirm and continue',null,null],
-    visible:['Add a check',`<div class="split"><strong>Dashboard</strong>${badge('1 match','good')}</div><p class="small">Heading · Dashboard</p><div class="cols">${select('Property','Visibility','Text')}${select('Comparison','Visible')}</div><hr><strong>Check that the heading is visible.</strong><small>Timeout · 5 seconds</small>`,'Add check','verified','dashboard'],
-    check:['Add a check',`<div class="split"><strong>Dashboard</strong>${badge('1 match','good')}</div><p class="small">Heading · Dashboard</p><div class="cols">${select('Property','Text','Visibility')}${select('Comparison','Equals')}</div>${field('Expected text','Dashboard')}<hr><strong>Check that the heading reads “Dashboard”.</strong><small>Timeout · 5 seconds</small>`,'Add check','verified','dashboard'],
-    options:['Check available options',`${badge('Dropdown · Account type')}${select('Comparison','Contains exactly')}<label class="check"><input type="checkbox" checked>Administrator</label><label class="check"><input type="checkbox" checked>Standard user</label><hr><label class="check"><input type="checkbox">Require matching order</label>`,'Add check','checked','account'],
+    visible:['Add a check',`<div class="split"><strong>Dashboard</strong>${badge('1 match','good')}</div><p class="small">Heading · Dashboard</p><div class="cols">${select('Property','Visibility','Text')}${select('Comparison','Visible')}</div><label class="check"><input type="checkbox">Take a screenshot</label><hr><strong>Check that the heading is visible.</strong><small>Timeout · 5 seconds</small>`,'Add check','verified','dashboard'],
+    check:['Add a check',`<div class="split"><strong>Dashboard</strong>${badge('1 match','good')}</div><p class="small">Heading · Dashboard</p><div class="cols">${select('Property','Text','Visibility')}${select('Comparison','Equals')}</div>${field('Expected text','Dashboard')}<label class="check"><input type="checkbox" checked>Take a screenshot</label><hr><strong>Check that the heading reads “Dashboard”.</strong><small>Timeout · 5 seconds</small>`,'Add check','live','dashboard'],
+    options:['Check available options',`${badge('Dropdown · Account type')}${select('Comparison','Contains exactly')}<label class="check"><input type="checkbox" checked>Administrator</label><label class="check"><input type="checkbox" checked>Standard user</label><hr><label class="check"><input type="checkbox">Require matching order</label><label class="check"><input type="checkbox" checked>Take a screenshot</label>`,'Add check','captured','account'],
     data:['Review test data',`<p>Step 2 · Enter a city</p><p class="notice warn">Decide how to use this value before saving the step.</p>${field('City','Toronto')}<small>Test data travels with the case.</small>${button('Use saved value',null)}${button('Discard this edit',null)}`,'Save as test data',null,null],
     timeline:['Recording',`<div class="split">${button('Insert',null)}${button('Pick element',null)}${button('Pause','paused')}</div><hr>
-      <h3>Step 1 · In progress</h3>${instructions.map((s,i)=>`<p>${i+1}　${s}</p>`).join('')}<p>5　${headingCheck}</p><p>6　Dashboard screenshot</p><hr>${button('Cancel recording',null,'ghost danger')}`,'Save Step','step',null,'Stop'],
+      <h3>Step 1 · In progress</h3>${instructions.map((s,i)=>`<p>${i+1}　${s}</p>`).join('')}<p>5　${headingCheck}<small>With a screenshot · Remove</small></p><hr>${button('Cancel recording',null,'ghost danger')}`,'Save Step','step',null,'Stop'],
     failed:['Login stopped',`<p class="notice bad">Action 2 · Fill Email<br>Couldn’t find Email on /dashboard.</p><p>Capture is paused. Fix the page, then resume recording.</p><small>No actions added.</small>`,'Resume',null,null,'Cancel recording'],
-    second:['Save Step 2',`<small>1 action · 1 check · 1 screenshot</small>${field('Instruction','Check available account types.')}<strong>Action instructions</strong>${lines(['Open account settings.'])}${field('Expected result','Only Administrator and Standard user are available.')}${field('Evidence caption','Account type options')}<label class="check"><input id="reuseOptions" type="checkbox">Save as Block</label><div class="cols" id="optionsBlock" hidden>${field('Block name','Account options')}${select('Start','Start on current page','Open recorded page')}</div>`,'Save Step',id==='finishSecond'?'stop':'complete',id==='finishSecond'?'unfinished':'captured'],
-    unfinished:['Finish this step?',`<p>Step 2 has one action, one check and one screenshot. Step 1 is already in the draft.</p>${button('Discard these operations','oneStep','danger')}`,'Save Step','finishSecond','captured','Continue recording'],
+    second:['Save Step 2',`<small>1 action · 1 check · 1 screenshot</small>${field('Instruction','Check available account types.')}<strong>Action instructions</strong>${lines(['Open account settings.'])}${field('Expected result','Only Administrator and Standard user are available.')}${field('Screenshot caption','Account type options')}<label class="check"><input id="reuseOptions" type="checkbox">Save as Block</label><div class="cols" id="optionsBlock" hidden>${field('Block name','Account options')}${select('Start','Start on current page','Open recorded page')}</div>`,'Save Step',id==='finishSecond'?'stop':'complete',id==='finishSecond'?'unfinished':'captured'],
+    unfinished:['Finish this step?',`<p>Step 2 has one action and one check with a screenshot. Step 1 is already in the draft.</p>${button('Discard these operations','oneStep','danger')}`,'Save Step','finishSecond','captured','Continue recording'],
     standalone:['Save block',`${field('Block name','Fill customer details')}${select('Start','Start on current page','Open the recorded page')}<h3>2 steps</h3><p>1　Enter contact details</p><p>2　Enter billing address</p>`,'Save',null,null,'Discard']
   }
   if(id==='finishSecond') forms[id]=forms.second
   const blockCount=Number(stagedLogin)+Number(stagedOptions && id!=='oneStep')
   const blockSummary=blockCount?' and '+blockCount+' new block'+(blockCount===1?'':'s'):''
-  if(step) forms[id]=['Save Step 1',`<details class="small"><summary>4 actions · 1 check · 1 screenshot</summary><p>${headingCheck}</p><p>Screenshot · Current viewport</p></details>
+  if(step) forms[id]=['Save Step 1',`<details class="small"><summary>4 actions · 1 check · 1 screenshot</summary><p>${headingCheck}</p><p>Screenshot · Dashboard after sign-in</p></details>
     ${field('Instruction','Sign in with an administrator account.')}
     <div class="lines"><strong class="small">Action instructions</strong>${lines(instructions)}</div>
-    ${field('Expected result',headingCheck)}${field('Evidence caption','Dashboard after sign-in')}
+    ${field('Expected result',headingCheck)}${field('Screenshot caption','Dashboard after sign-in')}
     <label class="check"><input id="reuse" type="checkbox" ${block?'checked':''}>Save as Block</label>
     ${block?`<div class="cols">${field('Block name','Login')}${select('Start','Open recorded page','Start on current page')}</div>`:''}`,'Save Step','next']
   if(stop) forms[id]=['Review and save',`${field('Case name',id==='oneStep'?'Check sign-in':'Check account types')}

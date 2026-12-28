@@ -164,7 +164,7 @@ describe("preflight (RUN-01)", () => {
     const broken: CaseDefinition = {
       ...source,
       sections: [
-        { ...source.sections[0]!, steps: [{ id: "shot", kind: "screenshot", enabled: true }] },
+        { ...source.sections[0]!, steps: [{ id: "shot", kind: "screenshot" as never, enabled: true }] },
       ],
     };
     const blockers = preflight(freezePlan(broken, { baseUrl: "http://127.0.0.1:5174" }), BOTH);

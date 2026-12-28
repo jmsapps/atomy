@@ -1,13 +1,13 @@
 import type { PanelScreen, PanelView } from "@atomy/core";
 import { useEffect, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import logo from "../../../../designs/brand/atomy-logo.svg";
 import { connect, send, useView } from "./channel";
 import { FormProvider, useAct } from "./form";
 import { Icon } from "./Icon";
 import "./recorder.css";
 import { Check } from "./screens/Check";
 import { Credential, enteredValue } from "./screens/Credential";
-import { Framing } from "./screens/Framing";
 import { Insert } from "./screens/Insert";
 import { Review } from "./screens/Review";
 import { Step } from "./screens/Step";
@@ -23,8 +23,6 @@ function Body({ view }: { view: PanelView }): ReactNode {
       return <Timeline view={view} screen={screen} />;
     case "check":
       return <Check screen={screen} />;
-    case "framing":
-      return <Framing screen={screen} />;
     case "insert":
       return <Insert screen={screen} />;
     case "step":
@@ -103,8 +101,6 @@ function footerFor(view: PanelView, act: (action: string) => void): FooterAction
     }
     case "check":
       return { secondary: [cancel], primary: confirm("Add check", !screen.canAdd) };
-    case "framing":
-      return { secondary: [cancel], primary: confirm("Save framing") };
     case "insert":
       return { secondary: [cancel], primary: confirm("Insert", screen.selected === null) };
     case "stopped":
@@ -177,10 +173,7 @@ function Panel({ view }: { view: PanelView }) {
   return (
     <form className="panel" onSubmit={onSubmit} onKeyDown={onKeyDown}>
       <header className="split">
-        <span className="brand">
-          <Icon name="logo" />
-          Atomy
-        </span>
+        <img className="brand" src={logo} alt="Atomy" />
         <span className="badge">{view.badge}</span>
         <button
           type="button"

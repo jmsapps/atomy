@@ -177,9 +177,11 @@ sections:
         property: visibility
         operator: visible
       - id: shot
-        kind: screenshot
-        caption: Dashboard after sign-in
-        after: heading
+        kind: assert
+        target: {role: button, name: Account menu}
+        property: visibility
+        operator: visible
+        screenshot: {area: fullPage, caption: Dashboard after sign-in}
       - id: settings
         kind: action
         action: click
@@ -210,6 +212,13 @@ sections:
     expect(again.ok).toBe(true);
     if (!again.ok) return;
     expect(again.definition).toEqual(parsed.definition);
+  });
+
+  it("rejects a screenshot area it does not know, naming where it is", () => {
+    const parsed = parseCaseYaml(GROUPED.replace("area: fullPage", "area: element"));
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors[0]?.path).toBe("sections.0.steps.2.screenshot.area");
   });
 
   it("reads a schema 1 document as one instruction per operation", () => {

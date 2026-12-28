@@ -170,7 +170,7 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
         ? `Group ${item.placement.group} in this package.`
         : `Sheet ${item.placement.sheet}, row ${item.placement.row}${item.placement.from === null ? `. Goes into ${item.placement.group}.` : "."}`}</p>}
       {movable(item) && <label>
-        <input type="checkbox" checked={decisions[item.revisionId]?.move ?? item.placement!.move}
+        <input name="move" type="checkbox" checked={decisions[item.revisionId]?.move ?? item.placement!.move}
           onChange={(event) => decide(item.revisionId, { move: event.target.checked })} />
         {" "}Move from {item.placement!.from} to {item.placement!.group}
       </label>}
@@ -179,7 +179,7 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
         {item.needs.map((need) => <li key={need}>{need}</li>)}
       </ul>}
       {item.archived && <label>
-        <input type="checkbox" checked={decisions[item.revisionId]?.unarchive ?? false}
+        <input name="unarchive" type="checkbox" checked={decisions[item.revisionId]?.unarchive ?? false}
           onChange={(event) => decide(item.revisionId, { unarchive: event.target.checked })} /> Unarchive it
       </label>}
       <fieldset>
@@ -191,13 +191,13 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
       </fieldset>
       {item.choice === "copy" && <label>
         Copy ID for {item.id}
-        <input key={item.copyId} defaultValue={item.copyId}
+        <input name="copy-id" key={item.copyId} defaultValue={item.copyId}
           onBlur={(event) => event.target.value !== item.copyId && decide(item.revisionId, { copyId: event.target.value.trim() })} />
       </label>}
       {item.followsLocal.length > 0 && <div>
         <ul aria-label="Blocks that differ here">{item.followsLocal.map((line) => <li key={line}>{line}</li>)}</ul>
         <label>
-          <input type="checkbox" checked={decisions[item.revisionId]?.acceptLocal ?? item.acceptLocal}
+          <input name="accept-local" type="checkbox" checked={decisions[item.revisionId]?.acceptLocal ?? item.acceptLocal}
             onChange={(event) => decide(item.revisionId, { acceptLocal: event.target.checked })} /> Accept the local block version
         </label>
       </div>}
@@ -257,7 +257,7 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
     </article>)}
     {view.items.some((item) => item.reason?.includes("is not available")) && <label>
       Supply an earlier ZIP holding the shared version
-      <input type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {
+      <input name="package" type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         if (file) onSupply(file);
@@ -267,7 +267,7 @@ export function ImportReview({ view, decisions, busy, onDecide, onSupply, onConf
       <p>Baseline images are missing for {view.missingImages.join(", ")}.</p>
       <label>
         Supply the full ZIP holding the images
-        <input type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {
+        <input name="package" type="file" accept=".zip,application/zip" disabled={busy} onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (file) onSupply(file);
@@ -322,7 +322,7 @@ function Combine({ item, combination, decisions, onDecide }: {
           return <li key={change.key}>
             <label>
               {change.label}
-              <select value={decision.value ?? "?"} onChange={(event) => set(change.key, { value: event.target.value })}>
+              <select name="chosen-value" value={decision.value ?? "?"} onChange={(event) => set(change.key, { value: event.target.value })}>
                 <option value="?" disabled>Choose a repair</option>
                 {change.options?.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
@@ -341,7 +341,7 @@ function Combine({ item, combination, decisions, onDecide }: {
               </label>)}
               {change.editable && <label>
                 Edit the value
-                <input defaultValue={decision.value ?? ""} onBlur={(event) => {
+                <input name="edited-value" defaultValue={decision.value ?? ""} onBlur={(event) => {
                   if (event.target.value !== "" && event.target.value !== decision.value) set(change.key, { value: event.target.value });
                 }} />
               </label>}
@@ -350,7 +350,7 @@ function Combine({ item, combination, decisions, onDecide }: {
         }
         return <li key={change.key}>
           <label>
-            <input type="checkbox" checked={decision.include ?? change.included}
+            <input name="include-change" type="checkbox" checked={decision.include ?? change.included}
               onChange={(event) => set(change.key, { include: event.target.checked })} />
             {" "}{change.label} ({change.side === "both" ? "both" : change.side === "mine" ? "yours" : "incoming"})
           </label>

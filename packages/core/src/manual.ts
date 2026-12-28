@@ -3,6 +3,7 @@ import { definitionToDraft, instructionText, numberedSteps, type CaseDraft, type
 import { applyRow, selectedRows, type DatasetDefinition, type DatasetRow } from "./datasets.js";
 import type { CaseDefinition } from "./definition.js";
 import { resolveInstructions, type Instruction } from "./instructions.js";
+import { screenshotCaption } from "./screenshots.js";
 
 export interface ManualStep {
   readonly stepId: string;
@@ -55,17 +56,6 @@ interface Numbered {
 interface Context {
   readonly resolve: BlockResolver | undefined;
   readonly row: DatasetRow | null;
-  readonly evidenceAfter: ReadonlyMap<string, string>;
-}
-
-const caption = (step: Step): string => step.caption ?? "Captured view";
-
-function evidenceLinks(steps: readonly Step[]): ReadonlyMap<string, string> {
-  return new Map(
-    steps.flatMap((step) =>
-      step.kind === "screenshot" && step.after !== undefined && step.after !== "" ? [[step.after, caption(step)] as const] : [],
-    ),
-  );
 }
 
 function describe(entry: Numbered, context: Context): ManualStep[] {
@@ -75,9 +65,7 @@ function describe(entry: Numbered, context: Context): ManualStep[] {
   const live = enabled ? operations.filter((step) => step.enabled !== false) : operations;
 
   const expected = live.map(expectedText).filter((text) => text !== "");
-  const evidence = live.flatMap((step) =>
-    step.kind === "screenshot" ? [caption(step)] : (context.evidenceAfter.get(step.id) ?? []),
-  );
+  const evidence = live.flatMap((step) => (step.screenshot === undefined ? [] : [screenshotCaption(step)]));
   const nested: ManualStep[] = [];
   let adopted: string | null = null;
 
@@ -126,7 +114,6 @@ function blockSteps(
   if (depth > MAX_DEPTH) return [];
   const steps = bindBlockSteps(block, reference);
   const byId = new Map(steps.map((step) => [step.id, step]));
-  const within = { ...context, evidenceAfter: evidenceLinks(steps) };
   return resolveInstructions(block).flatMap((instruction, index) => {
     const number = `${prefix}.${index + 1}`;
     const operations = instruction.operationIds.flatMap((id) => byId.get(id) ?? []);
@@ -135,18 +122,14 @@ function blockSteps(
     const nestedBlock = inner?.blockRef === undefined ? null : (context.resolve?.(inner.blockRef) ?? null);
     const own = describe(
       { instruction, operations, number, section: parent.section, sectionEnabled: true },
-      { ...within, resolve: undefined },
+      { ...context, resolve: undefined },
     );
     return nestedBlock === null ? own : [...own, ...blockSteps(nestedBlock, inner!, number, parent, context, depth + 1)];
   });
 }
 
 export function manualSteps(draft: CaseDraft, resolve?: BlockResolver, row: DatasetRow | null = null): readonly ManualStep[] {
-  const context = {
-    resolve,
-    row,
-    evidenceAfter: evidenceLinks(draft.sections.flatMap((section) => section.steps)),
-  };
+  const context = { resolve, row };
   return numberedSteps(draft).flatMap((entry) => {
     const section = draft.sections.find((candidate) => candidate.id === entry.sectionId)!;
     return describe(
