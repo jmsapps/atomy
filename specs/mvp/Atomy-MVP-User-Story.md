@@ -276,7 +276,7 @@ For a quick release check I tick *Check account types* and *Find a customer*. I 
 2 selected   [Review selection]   [Run selected]   [Save as suite]   [Clear]
 ```
 
-I click **Run selected**. Only those two cases run. I can open either result to see which step failed and inspect its screenshots. I can find the run again in the project's run history. On the run detail page, **Export this run** downloads one Excel file with the steps, results and screenshots. I can open it offline. I can see the same information in Atomy without downloading anything.
+I click **Run selected**. Only those two cases run. I can open either result to see which step failed and inspect its screenshots. I can find the run again in the project's run history. On the run detail page, **Export this run** downloads one Excel file with the steps, results and screenshots. On the results page for both cases, **Export results** puts them in one Excel file with a tab for each group. I can open either file offline. I can see the same information in Atomy without downloading anything.
 
 With the same two cases checked, I click **Save as suite**, name it *Release smoke tests*, review the members and click **Save**. Both cases stay in their original groups. Next time I open **Suites**.
 

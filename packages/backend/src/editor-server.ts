@@ -1,29 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { AssetVault } from "./asset-vault.js";
-import { graphFor, writeGraphPackage } from "./graph-package.js";
-import { readDefinitionWorkbook, writeDefinitionWorkbook } from "./definition-workbook.js";
-import {
-  commitPackageImport,
-  openImport,
-  reviewImport,
-  supplyShared,
-  type ImportSession,
-  type PackageDecisions,
-} from "./import-review.js";
-import {
-  confirmMigration,
-  describeMigration,
-  MigrationRefused,
-  stageMigration,
-} from "./migration.js";
-import { toCaseYaml } from "./definition-io.js";
+import { readBundleFile } from "./bundle-file.js";
+import { importBundle, StaleImport } from "./bundle-import.js";
+import { openBundle, reviewBundle, supplyEarlier, type BundleSession } from "./bundle-review.js";
+import { bundleContents, projectBasis, writeProjectBundle, type BundleSource } from "./project-bundle.js";
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { BlockDefinition, CaseDefinition } from "@atomy/core";
+import type { BlockDefinition, BundleAnswers, CaseDefinition } from "@atomy/core";
 import {
   blockRevisionDiff,
   blockWording,
@@ -81,9 +68,9 @@ import {
   type PreparePositionCommand,
   type SetupPlan,
   valueRequest,
-  explainOutcome,
   rollUpVerdicts,
   type BatchMessage,
+  type LastRunMessage,
   type BatchProgressEvent,
 } from "@atomy/core";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -119,19 +106,17 @@ import {
   type RunRange,
   type SetupBoundary,
 } from "@atomy/core";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { exportRunFolder } from "./report-export.js";
-import { selectBatch, selectLatest, selectRun } from "./report-selection.js";
-import { renderInstructions } from "./report-documents.js";
+import { rm } from "node:fs/promises";
+import { explainRun, selectBatch, selectRun } from "./report-selection.js";
+import { batchWorkbookName, runWorkbookName, writeBatchWorkbook, writeRunWorkbook } from "./results-workbook.js";
 import type { Page } from "playwright";
 
-function summaryOf(run: StoredRun | (RunRecord & { stale: boolean })) {
+function summaryOf(store: WorkspaceStore, run: StoredRun) {
   return {
     runId: run.runId,
     outcome: run.outcome,
     reason: run.reason,
-    explanation: explainOutcome(run),
+    explanation: explainRun(store, run),
     startedAt: run.startedAt,
     environmentLabel: run.environmentLabel,
     stale: run.stale,
@@ -143,7 +128,7 @@ function summaryOf(run: StoredRun | (RunRecord & { stale: boolean })) {
   };
 }
 
-function batchMessage(batch: StoredBatch): BatchMessage {
+function batchMessage(store: WorkspaceStore, batch: StoredBatch): BatchMessage {
   const rows = batch.rows.map(({ state, groupName, planned, run }) => ({
     tcid: planned.tcid,
     caseName: planned.caseName,
@@ -153,7 +138,7 @@ function batchMessage(batch: StoredBatch): BatchMessage {
     state,
     outcome: run?.outcome ?? null,
     reason: run?.reason ?? null,
-    explanation: run === null ? null : explainOutcome(run),
+    explanation: run === null ? null : explainRun(store, run),
     runId: run?.runId ?? null,
     stale: run?.stale ?? false,
   }));
@@ -215,6 +200,32 @@ function evidenceOf(path: string | undefined): { readonly evidence?: "available"
   return { evidence: existsSync(path) ? "available" : "expired" };
 }
 
+function attachment(name: string): string {
+  return `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+const MAX_BUNDLE = 200_000_000;
+
+const NOTHING_ANSWERED: BundleAnswers = { picks: {}, accepted: [] };
+
+interface ProjectItem {
+  readonly uuid: string;
+  readonly name: string;
+  readonly activeRevisionId: string | null;
+}
+
+function projectItems(store: WorkspaceStore, workspaceId: string): readonly ProjectItem[] {
+  return (["case", "block", "dataset"] as const).flatMap((kind) =>
+    store.listCases(workspaceId, { kind, includeArchived: true }).map(({ uuid, name, activeRevisionId }) => ({ uuid, name, activeRevisionId })),
+  );
+}
+
+function whatChanged(before: readonly ProjectItem[], after: readonly ProjectItem[]): string {
+  const earlier = new Map(before.map((item) => [item.uuid, item]));
+  const updated = after.find((item) => earlier.get(item.uuid)?.activeRevisionId !== item.activeRevisionId);
+  return updated === undefined ? "Something in this project changed." : `${updated.name} has a newer version.`;
+}
+
 const MEDIA_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -242,14 +253,11 @@ export interface EditorServerOptions {
   readonly browsers?: BrowserService;
   /** CRED-01: where saved values are kept. Defaults to "no protected storage". */
   readonly secrets?: ProtectedStore;
-  /** Where REPORT-02 folders are written. */
-  readonly reportsRoot?: string;
   /** 0 selects a free loopback port (GUI-01). */
   readonly port?: number;
   /** Prefills the target field from the --url launch argument (GUI-01). */
   readonly prefillUrl?: string;
   readonly openManager?: (url: string) => void;
-  readonly openFolder?: (folder: string) => Promise<void>;
 }
 
 export interface EditorAddress {
@@ -303,12 +311,6 @@ function fills(use: NeededUse, need: Pick<MissingBinding, "referenceId" | "site"
   return use.referenceId === need.referenceId && sameSite(use.destination, need.site);
 }
 
-async function readImportPackage(request: IncomingMessage) {
-  const staged = await stageMigration(await readUpload(request, 50_200_000));
-  if (!staged.summary.ok) throw new MigrationRefused(staged.summary.problems);
-  return { graph: confirmMigration(staged), migration: describeMigration(staged.summary) };
-}
-
 export class EditorServer {
   readonly #options: EditorServerOptions;
   readonly #token = newSessionToken();
@@ -319,8 +321,7 @@ export class EditorServer {
   #cancelRun: AbortController | null = null;
   #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
-  readonly #reportFolders = new Set<string>();
-  #importSession: { workspaceId: string; session: ImportSession; migration: readonly string[] } | null = null;
+  #importSession: { workspaceId: string; session: BundleSession; seen: readonly ProjectItem[] } | null = null;
   readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview; draftVersions: string }>();
   readonly #askedValues = new WeakMap<WebSocket, readonly MissingBinding[]>();
   #targetOrigin: string | null = null;
@@ -493,128 +494,6 @@ export class EditorServer {
             revisionId: definition.revisionId, origin, credentialSteps });
           return;
         }
-        if (requested.pathname === "/case-package/export" && request.method === "GET") {
-          const uuid = requested.searchParams.get("case") ?? "";
-          if (!store.listCases(workspaceId).some((item) => item.uuid === uuid)) throw new Error("Case unavailable.");
-          const definition = store.readActive(uuid);
-          if (!definition) throw new Error("Save a case revision before exporting.");
-          const graph = graphFor([{ kind: "case", revisionId: definition.revisionId }], store.graphSources());
-          const source = graph.entities.map((entity) => toCaseYaml(entity.definition)).reverse().join("---\n");
-          const secrets = await this.#boundValues();
-          if (secrets.some((value) => source.includes(value))) {
-            throw new Error("The case contains a saved or session credential. Remove it and save before export.");
-          }
-          if (requested.searchParams.get("reviewed") !== "yes") {
-            json(200, { source, revisionId: definition.revisionId });
-            return;
-          }
-          if (requested.searchParams.get("revision") !== definition.revisionId) {
-            throw new Error("The active revision changed. Review it again before exporting.");
-          }
-          const group = store.collectionCases(workspaceId).find((member) => member.uuid === uuid);
-          const archive = await writeGraphPackage(
-            graph,
-            { readAsset: (assetId) => this.#options.assets?.read(assetId) ?? null },
-            {
-              echoes: secrets,
-              history: store.exportHistory(graph.entities.map((entity) => entity.revisionId)),
-              ...(group === undefined ? {} : { groups: new Map([[definition.revisionId, group.groupName]]) }),
-            },
-          );
-          response.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store",
-            "content-disposition": 'attachment; filename="atomy-case.zip"' }).end(archive);
-          return;
-        }
-        if (requested.pathname === "/case-package/workbook-export" && request.method === "GET") {
-          const chosen = requested.searchParams.getAll("case");
-          const workbook = await writeDefinitionWorkbook(store, workspaceId, {
-            ...(chosen.length === 0 ? {} : { caseUuids: chosen }),
-            secrets: await this.#boundValues(),
-          });
-          response.writeHead(200, {
-            "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "cache-control": "no-store",
-            "content-disposition": 'attachment; filename="atomy-cases.xlsx"',
-          }).end(workbook);
-          return;
-        }
-        if (requested.pathname === "/case-package/instructions" && request.method === "GET") {
-          const secrets = await this.#boundValues();
-          const document = selectLatest(store, workspaceId, requested.searchParams.getAll("case"))
-            .map((entry) => {
-              const active = store.readActive(entry.definition.uuid)!;
-              return renderInstructions(active, {
-                tcid: active.id,
-                revisionNumber: store.getCase(active.uuid)?.activeNumber ?? null,
-                revisionId: active.revisionId,
-                profile: "desktop",
-                environmentLabel: this.#options.controller.profile?.environmentLabel ?? "Local",
-                datasetLabel: null,
-              }, { resolveBlock: store.blockResolver(), dataset: store.datasetFor(active) });
-            })
-            .join("\n");
-          if (document === "") throw new Error("Select at least one saved case.");
-          if (secrets.some((value) => document.includes(value))) {
-            throw new Error("A selected case contains a saved or session credential.");
-          }
-          response.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store",
-            "content-disposition": 'attachment; filename="Instructions.md"' }).end(document);
-          return;
-        }
-        if (requested.pathname === "/case-package/workbook" && request.method === "POST") {
-          this.#importSession = null;
-          const reading = await readDefinitionWorkbook(
-            await readUpload(request, 50_000_000),
-            (assetId, sha256) => {
-              const bytes = this.#options.assets?.read(assetId);
-              return bytes != null && createHash("sha256").update(bytes).digest("hex") === sha256;
-            },
-          );
-          if (!reading.ok) {
-            json(200, { workbookProblems: reading.problems });
-            return;
-          }
-          const session = openImport(store, workspaceId, reading.graph, reading.placement);
-          this.#importSession = { workspaceId, session, migration: reading.notes };
-          json(200, { ...reviewImport(store, workspaceId, session, {}, this.#options.assets), migration: reading.notes });
-          return;
-        }
-        if (requested.pathname === "/case-package/preview" && request.method === "POST") {
-          this.#importSession = null;
-          const { graph, migration } = await readImportPackage(request);
-          const session = openImport(store, workspaceId, graph);
-          this.#importSession = { workspaceId, session, migration };
-          json(200, { ...reviewImport(store, workspaceId, session, {}, this.#options.assets), migration });
-          return;
-        }
-        if (request.method === "POST" &&
-            ["/case-package/review", "/case-package/supply", "/case-package/commit"].includes(requested.pathname)) {
-          const pending = this.#importSession;
-          if (!pending || pending.workspaceId !== workspaceId || requested.searchParams.get("id") !== pending.session.id) {
-            throw new Error("Review a package first.");
-          }
-          if (requested.pathname === "/case-package/supply") {
-            const { graph } = await readImportPackage(request);
-            pending.session = supplyShared(pending.session, graph);
-            json(200, { ...reviewImport(store, workspaceId, pending.session, {}, this.#options.assets), migration: pending.migration });
-            return;
-          }
-          const body = JSON.parse((await readUpload(request, 2_000_000)).toString("utf-8")) as {
-            decisions?: PackageDecisions;
-            basis?: string;
-          };
-          if (requested.pathname === "/case-package/review") {
-            json(200, {
-              ...reviewImport(store, workspaceId, pending.session, body.decisions, this.#options.assets),
-              migration: pending.migration,
-            });
-            return;
-          }
-          const receipt = commitPackageImport(store, workspaceId, pending.session, body.decisions ?? {}, body.basis ?? "", this.#options.assets);
-          this.#publishLibrary({});
-          json(200, receipt);
-          return;
-        }
         json(404, { error: "Unknown case package operation." });
       } catch (cause) {
         json(400, { error: cause instanceof Error ? cause.message : String(cause) });
@@ -622,9 +501,18 @@ export class EditorServer {
       return;
     }
 
-    // NAV-01: the start page Open browser lands on when nothing is chosen yet.
+    if (requested.pathname.startsWith("/project-bundle/")) {
+      await this.#serveProjectBundle(request, requested, response);
+      return;
+    }
+
     if (requested.pathname === "/run-screenshot") {
       this.#serveRunScreenshot(request, requested, response);
+      return;
+    }
+
+    if (requested.pathname === "/run-workbook") {
+      await this.#serveRunWorkbook(request, requested, response);
       return;
     }
 
@@ -664,6 +552,116 @@ export class EditorServer {
       } catch {
         response.writeHead(404, { "content-type": "text/plain" }).end("not found");
       }
+    }
+  }
+
+  async #bundleSource(): Promise<BundleSource> {
+    return {
+      store: this.#store(),
+      workspaceId: this.#workspaceId(),
+      assets: { readAsset: (assetId) => this.#options.assets?.read(assetId) ?? null },
+      secrets: await this.#boundValues(),
+    };
+  }
+
+  #hasImage(assetId: string, sha256: string): boolean {
+    const bytes = this.#options.assets?.read(assetId);
+    return bytes != null && createHash("sha256").update(bytes).digest("hex") === sha256;
+  }
+
+  async #serveProjectBundle(request: IncomingMessage, requested: URL, response: ServerResponse): Promise<void> {
+    if (!this.#authorized(request)) {
+      response.writeHead(401).end();
+      return;
+    }
+    const json = (status: number, body: unknown): void => {
+      response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+    };
+    const operation = `${request.method} ${requested.pathname.slice("/project-bundle/".length)}`;
+    try {
+      if (operation === "GET contents") return json(200, bundleContents(await this.#bundleSource()));
+      if (operation === "GET download") {
+        const { name, bytes } = await writeProjectBundle(await this.#bundleSource(), requested.searchParams.get("basis") ?? "");
+        response
+          .writeHead(200, { "content-type": "application/zip", "content-disposition": attachment(name), "cache-control": "no-store" })
+          .end(bytes);
+        return;
+      }
+      if (operation === "POST open") return json(200, await this.#openImport(request, requested));
+      if (["POST review", "POST supply", "POST commit"].includes(operation)) {
+        return json(200, await this.#continueImport(request, requested, operation));
+      }
+      json(404, { error: "Unknown project bundle operation." });
+    } catch (cause) {
+      if (cause instanceof StaleImport) return json(200, { stale: cause.message });
+      json(400, { error: cause instanceof Error ? cause.message : String(cause) });
+    }
+  }
+
+  async #openImport(request: IncomingMessage, requested: URL) {
+    this.#importSession = null;
+    const store = this.#store();
+    const workspaceId = this.#workspaceId();
+    const file = await readBundleFile(await readUpload(request, MAX_BUNDLE), (assetId, sha256) => this.#hasImage(assetId, sha256));
+    const session = openBundle(store, workspaceId, { ...file, fileName: requested.searchParams.get("name") ?? "" });
+    this.#importSession = { workspaceId, session, seen: projectItems(store, workspaceId) };
+    return reviewBundle(store, workspaceId, session, NOTHING_ANSWERED, this.#options.assets);
+  }
+
+  async #continueImport(request: IncomingMessage, requested: URL, operation: string) {
+    const store = this.#store();
+    const workspaceId = this.#workspaceId();
+    const pending = this.#importSession;
+    if (pending === null || pending.workspaceId !== workspaceId || requested.searchParams.get("id") !== pending.session.id) {
+      throw new Error("This review is no longer open. Choose the bundle again.");
+    }
+    if (operation === "POST supply") {
+      const { graph } = await readBundleFile(await readUpload(request, MAX_BUNDLE));
+      pending.session = supplyEarlier(pending.session, graph);
+      return reviewBundle(store, workspaceId, pending.session, NOTHING_ANSWERED, this.#options.assets);
+    }
+    const { basis, ...answers } = JSON.parse((await readUpload(request, 2_000_000)).toString("utf-8")) as BundleAnswers & {
+      basis: string | null;
+    };
+    if (basis !== null && basis !== projectBasis(store, workspaceId) && store.importReceipt(pending.session.id) === null) {
+      throw new StaleImport(whatChanged(pending.seen, projectItems(store, workspaceId)));
+    }
+    pending.seen = projectItems(store, workspaceId);
+    if (operation === "POST review") return reviewBundle(store, workspaceId, pending.session, answers, this.#options.assets);
+    const receipt = importBundle(store, workspaceId, pending.session, answers, basis ?? "", this.#options.assets);
+    this.#publishLibrary({});
+    return receipt;
+  }
+
+  async #resultsWorkbook(wanted: URLSearchParams): Promise<{ name: string; workbook: Buffer }> {
+    const secrets = await this.#boundValues();
+    const batchId = wanted.get("batch");
+    if (batchId !== null) {
+      const batch = selectBatch(this.#store(), this.#workspaceId(), batchId);
+      return { name: batchWorkbookName(batch), workbook: await writeBatchWorkbook(batch, secrets) };
+    }
+    const run = selectRun(this.#store(), this.#workspaceId(), wanted.get("run") ?? "");
+    return { name: runWorkbookName(run), workbook: await writeRunWorkbook(run, secrets) };
+  }
+
+  async #serveRunWorkbook(request: IncomingMessage, requested: URL, response: ServerResponse): Promise<void> {
+    if (!this.#authorized(request)) {
+      response.writeHead(401).end();
+      return;
+    }
+    try {
+      const { name, workbook } = await this.#resultsWorkbook(requested.searchParams);
+      response
+        .writeHead(200, {
+          "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "content-disposition": attachment(name),
+          "cache-control": "no-store",
+        })
+        .end(workbook);
+    } catch (cause) {
+      response
+        .writeHead(400, { "content-type": "application/json", "cache-control": "no-store" })
+        .end(JSON.stringify({ error: cause instanceof Error ? cause.message : String(cause) }));
     }
   }
 
@@ -1306,7 +1304,7 @@ export class EditorServer {
           const { type: _type, ...filter } = command.body;
           this.#send(socket, {
             type: "runs-found",
-            runs: this.#store().findRuns(this.#workspaceId(), filter).map(summaryOf),
+            runs: this.#store().findRuns(this.#workspaceId(), filter).map((run) => summaryOf(this.#store(), run)),
           });
           return ok();
         }
@@ -1517,49 +1515,6 @@ export class EditorServer {
           this.#publishCase(command.body.caseUuid, socket);
           return ok();
 
-        case "export-report": {
-          const store = this.#store();
-          const { batchId, runId, caseUuids } = command.body;
-          const selections = batchId !== undefined
-            ? selectBatch(store, this.#workspaceId(), batchId)
-            : runId !== undefined
-              ? selectRun(store, this.#workspaceId(), runId)
-              : selectLatest(store, this.#workspaceId(), caseUuids);
-          if (selections.length === 0) throw new Error("Select at least one case to export.");
-
-          // CRED-02: no bound value reaches an export, whether it came from the
-          // session pair or from this project's protected storage.
-          const secrets = await this.#boundValues();
-          const result = await exportRunFolder(selections, {
-            destination: this.#options.reportsRoot ?? join(homedir(), ".atomy", "reports"),
-            runId: batchId ?? selections.find((entry) => entry.runs.length > 0)?.runs[0]?.runId ?? newUuid(),
-            ...(secrets.length === 0 ? {} : { secrets }),
-            onProgress: (done, total, tcid) => {
-              this.#send(socket, { type: "export-progress", done, total, tcid });
-            },
-          });
-
-          this.#reportFolders.add(result.folder);
-          this.#send(socket, {
-            type: "export-finished",
-            folder: result.folder,
-            workbook: result.workbook,
-            cases: result.cases,
-          });
-          return ok();
-        }
-
-        case "open-report-folder": {
-          const { folder } = command.body;
-          if (!this.#reportFolders.has(folder)) throw new Error("Export the report again to open its folder.");
-          if (!existsSync(folder)) throw new Error("This report folder was moved or deleted. Export the report again.");
-          if (this.#options.openFolder === undefined) throw new Error("Atomy can’t open folders here. Use the path shown.");
-          await this.#options.openFolder(folder).catch(() => {
-            throw new Error("The folder could not be opened. Use the path shown.");
-          });
-          return ok();
-        }
-
         case "run-case":
           if (this.#cancelRun !== null) throw new Error("A run is already in progress.");
           await this.#run(command.body.caseUuid, socket, {
@@ -1579,12 +1534,13 @@ export class EditorServer {
           this.#releaseRun?.();
           return ok();
 
-        case "open-run": {
+        case "open-run":
+        case "read-run": {
           const stored = this.#store().readRun(command.body.runId);
           if (stored === null || !this.#project().owns(stored.caseUuid)) throw new Error(`unknown run ${command.body.runId}`);
           this.#send(socket, {
-            type: "run-opened",
-            summary: summaryOf(stored),
+            type: command.body.type === "open-run" ? "run-opened" : "run-details",
+            summary: summaryOf(this.#store(), stored),
             revisionNumber: this.#store().history(stored.caseUuid).find((entry) => entry.revisionId === stored.revisionId)?.number ?? null,
             steps: stored.steps.map(({ evidencePath, ...step }) => ({
               ...step,
@@ -1735,7 +1691,7 @@ export class EditorServer {
           type: "run-finished",
           diagnostic: false,
           caseUuid,
-          summary: summaryOf({ ...record, stale: false }),
+          summary: summaryOf(this.#store(), { ...record, stale: false }),
           steps: [],
         });
         this.#publishCase(caseUuid, socket, "saved");
@@ -1783,7 +1739,7 @@ export class EditorServer {
         type: "run-finished",
         diagnostic: plan.diagnostic,
         caseUuid,
-        summary: summaryOf({ ...record, stale: false }),
+        summary: summaryOf(this.#store(), { ...record, stale: false }),
         steps: record.steps.map(stepMessage),
       });
       this.#publishCase(caseUuid, socket, "saved");
@@ -2773,9 +2729,10 @@ export class EditorServer {
   }
 
   #publishBatches(socket: WebSocket): void {
+    const store = this.#store();
     this.#send(socket, {
       type: "batches",
-      batches: this.#store().listBatches(this.#workspaceId()).map(batchMessage),
+      batches: store.listBatches(this.#workspaceId()).map((batch) => batchMessage(store, batch)),
     });
   }
 
@@ -2801,16 +2758,26 @@ export class EditorServer {
         archived: row.archived,
         activeNumber: row.activeNumber,
         hasDraft: store.readDraft(row.uuid) !== null,
-        lastRun: (() => {
-          const latest = store.latestRun(row.uuid);
-          return latest === null ? null : summaryOf(latest);
-        })(),
+        lastRun: this.#lastRun(row.uuid),
         ...this.#missingDestination(row.uuid),
         ...this.#firstIssue(row.uuid),
       })),
     });
     this.#publishReadiness();
     this.#publishProjects();
+  }
+
+  #lastRun(caseUuid: string): LastRunMessage | null {
+    const store = this.#store();
+    const rows = store.latestRunRows(caseUuid);
+    const outcome = rollUpVerdicts(rows.map((run) => run.outcome));
+    const shown = rows.find((run) => run.outcome === outcome) ?? rows[0];
+    if (shown === undefined) return null;
+    return {
+      ...summaryOf(this.#store(), shown),
+      revisionNumber: store.revisionRow(caseUuid, shown.revisionId)?.number ?? null,
+      runIds: rows.map((run) => run.runId),
+    };
   }
 
   #firstIssue(caseUuid: string): { issue?: { stepId: string; message: string } } {
@@ -2915,7 +2882,7 @@ export class EditorServer {
       activeRevisionId: row.activeRevisionId,
       history: store.history(caseUuid),
       draftPayload: store.readDraft(caseUuid)?.payload ?? null,
-      runs: store.listRuns(caseUuid).map(summaryOf),
+      runs: store.listRuns(caseUuid).map((run) => summaryOf(this.#store(), run)),
     });
   }
 

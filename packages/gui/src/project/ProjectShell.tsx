@@ -5,7 +5,7 @@ import { BackLink } from "../ui/BackLink.js";
 import { Menu } from "../ui/Menu.js";
 
 export type Collection = "cases" | "blocks" | "suites";
-export type Tool = "details" | "values" | "data" | "runs" | "exchange";
+export type Tool = "details" | "values" | "data" | "runs" | "import" | "export";
 
 const TABS: readonly { id: Collection; label: string }[] = [
   { id: "cases", label: "Cases" },
@@ -18,7 +18,8 @@ const TOOLS: readonly { id: Tool; label: string }[] = [
   { id: "values", label: "Saved values" },
   { id: "data", label: "Datasets" },
   { id: "runs", label: "Run history" },
-  { id: "exchange", label: "Import and export" },
+  { id: "import", label: "Import project bundle" },
+  { id: "export", label: "Export project bundle" },
 ];
 
 export function ProjectShell({ project, current, recording, canOpenBrowser, onBack, onOpenBrowser, onTool, onTab, children }: {

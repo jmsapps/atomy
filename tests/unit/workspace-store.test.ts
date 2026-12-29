@@ -1257,6 +1257,22 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
     expect(project.readActive(uuid)?.name).toBe("Renamed");
   });
 
+  it("puts a duplicate in the same group as its source without adding a group", () => {
+    const project = store.project(workspace);
+    const accounts = project.createGroup("Accounts");
+    const grouped = project.createCase("ACC-001", "Check account types");
+    const ungrouped = project.createCase("ACC-002", "Check the sign-in page");
+    for (const [uuid, tcid] of [[grouped, "ACC-001"], [ungrouped, "ACC-002"]] as const) {
+      project.saveSnapshot(uuid, definitionFor(uuid, tcid), { expectedActiveRevisionId: null });
+    }
+    project.moveCase(grouped, accounts);
+
+    expect(project.groupOf(project.duplicateCase(grouped, "ACC-001-COPY"))).toBe(accounts);
+    expect(project.groupOf(project.duplicateCase(ungrouped, "ACC-002-COPY"))).toBeNull();
+    expect(project.groupOf(grouped)).toBe(accounts);
+    expect(project.listGroups()).toMatchObject([{ name: "Accounts", cases: 2 }]);
+  });
+
   it("keeps the chosen case order within a group and puts newcomers last", () => {
     const project = store.project(workspace);
     const [first, second, third] = ["ACC-001", "ACC-002", "ACC-003"].map((tcid) => project.createCase(tcid, tcid));

@@ -14,6 +14,7 @@ import {
   type CliIo,
 } from "@atomy/backend";
 import type { CaseDefinition, SuiteDefinition } from "@atomy/core";
+import { readRunWorkbook } from "../support/run-workbook.js";
 
 let root: string;
 let file: string;
@@ -53,12 +54,6 @@ function deps(over: Partial<CliDeps> = {}): CliDeps {
       steps: [],
     })) as unknown as CliDeps["runCase"],
     runSuite: vi.fn() as unknown as CliDeps["runSuite"],
-    exportRunFolder: vi.fn(async () => ({
-      folder: join(root, "QA-Report-1"),
-      workbook: join(root, "QA-Report-1", "Test-Results.xlsx"),
-      cases: [],
-      redactionChecked: true,
-    })) as unknown as CliDeps["exportRunFolder"],
     ...over,
   };
 }
@@ -418,7 +413,9 @@ describe("rendering and refusals (ST-18.1)", () => {
       deps(),
     );
     expect(code).toBe(EXIT_FAILED);
-    expect(JSON.parse(out[0]!).folder).toContain("QA-Report-");
+    const { workbook } = JSON.parse(out[0]!) as { workbook: string };
+    expect(workbook).toMatch(/reports.MANUAL-001-run-\d{4}-\d{2}-\d{2}-\d{6}\.xlsx$/);
+    expect((await readRunWorkbook(workbook)).summary[7]).toBe("Failed — a check failed");
   });
 
   it("says so when the run is not there", async () => {

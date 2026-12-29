@@ -160,8 +160,9 @@ export function groupsOf(manifest: Record<string, unknown>): { groups?: Readonly
   };
 }
 
-function carriedSources(definitions: readonly EntityDefinition[]): GraphSources {
+export function carriedSources(definitions: readonly EntityDefinition[], roots: readonly GraphRoot[]): GraphSources {
   const byRevision = new Map(definitions.map((definition) => [definition.revisionId, definition]));
+  const shared = new Set(roots.map((root) => root.revisionId));
   const read = <Kind extends EntityDefinition["kind"]>(kind: Kind) => (revisionId: string) => {
     const found = byRevision.get(revisionId);
     return found?.kind === kind ? (found as Extract<EntityDefinition, { kind: Kind }>) : null;
@@ -171,14 +172,17 @@ function carriedSources(definitions: readonly EntityDefinition[]): GraphSources 
     readBlock: read("block"),
     readDataset: read("dataset"),
     readSuite: read("suite"),
-    resolveBlock: (binding) =>
-      (definitions.findLast((entry) => entry.kind === "block" && entry.uuid === binding.uuid) ??
-        null) as BlockDefinition | null,
+    resolveBlock: (binding) => {
+      const carried = definitions.filter(
+        (entry): entry is BlockDefinition => entry.kind === "block" && entry.uuid === binding.uuid,
+      );
+      return carried.find((entry) => shared.has(entry.revisionId)) ?? carried.at(-1) ?? null;
+    },
   };
 }
 
 function resolutionsOf(graph: PackageGraph) {
-  const sources = carriedSources(graph.entities.map((entity) => entity.definition));
+  const sources = carriedSources(graph.entities.map((entity) => entity.definition), graph.roots);
   return graph.entities.flatMap(({ definition }) => {
     if (definition.kind !== "case") return [];
     const found: { root: string; occurrence: string; uuid: string; revisionId: string }[] = [];
@@ -272,9 +276,9 @@ export async function writeGraphPackage(
         assets: graph.assets.map((asset) => ({ assetId: asset.assetId, sha256: asset.sha256 })),
       },
       files,
-      groups: graph.entities
-        .filter((entity) => groups.has(entity.revisionId))
-        .map((entity) => ({ revisionId: entity.revisionId, group: groups.get(entity.revisionId) })),
+      groups: [...groups]
+        .filter(([revisionId]) => graph.entities.some((entity) => entity.revisionId === revisionId))
+        .map(([revisionId, group]) => ({ revisionId, group })),
       resolutions: resolutionsOf(graph),
       ...(history.length === 0 ? {} : { history }),
     }),
@@ -449,7 +453,7 @@ export function verifyComplete(
   definitions: readonly EntityDefinition[],
   assets: GraphPackage["assets"],
 ): void {
-  const needed = collectGraph(roots, carriedSources(definitions));
+  const needed = collectGraph(roots, carriedSources(definitions, roots));
   if (needed.problems.length > 0) throw new Error(`The package is incomplete: ${needed.problems.join("; ")}`);
   for (const definition of definitions) {
     if (definition.kind !== "case" && definition.kind !== "block") continue;

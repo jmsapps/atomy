@@ -100,7 +100,7 @@ export function BatchPanel({ batch, progress, shown, onShow, onOpenRun, onCancel
           <table className="grid" aria-label="Batch rows">
             <thead>
               <tr>
-                <th scope="col">Group</th>
+                <th scope="col" className="group-name">Group</th>
                 <th scope="col">Case</th>
                 <th scope="col">Result</th>
                 <th scope="col">Reason</th>

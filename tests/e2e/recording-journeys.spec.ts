@@ -1,13 +1,14 @@
 import { SavedValues, WorkspaceStore } from "@atomy/backend";
 import { resolveInstructions } from "@atomy/core";
+import JSZip from "jszip";
 import { expect, test, type Page } from "@playwright/test";
-import ExcelJS from "exceljs";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publishCase, reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
-import { caseRow, downloadCase, expectOutcome, neededValues, openExchange, openProject, runCase } from "../support/manager.js";
+import { caseRow, downloadRun, expectOutcome, exportBundle, neededValues, openProject, runCase } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { readRunWorkbook } from "../support/run-workbook.js";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
@@ -21,7 +22,7 @@ let store: WorkspaceStore;
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-journeys-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store, reportsRoot: join(root, "reports") });
+  editor = await startEditor({ store });
 });
 
 test.afterEach(async () => {
@@ -137,18 +138,12 @@ function expectOneSignIn(tcid: string): void {
   expect(run.steps.every((step) => step.status === "passed")).toBe(true);
 }
 
-function filesUnder(folder: string): readonly string[] {
-  return readdirSync(folder).flatMap((name) => {
-    const path = join(folder, name);
-    return statSync(path).isDirectory() ? filesUnder(path) : [path];
-  });
-}
-
-function expectNothingPrivate(paths: readonly string[]): void {
-  for (const path of paths) {
-    const bytes = readFileSync(path);
+async function expectNothingPrivate(bundle: string): Promise<void> {
+  const { files } = await JSZip.loadAsync(readFileSync(bundle));
+  for (const [name, file] of Object.entries(files)) {
+    const bytes = await file.async("nodebuffer");
     for (const secret of [...Object.values(PRACTICE_ACCOUNT), ...Object.values(LOCAL_NAMES)]) {
-      expect(bytes.includes(Buffer.from(secret)), `${path} holds a private value`).toBe(false);
+      expect(bytes.includes(Buffer.from(secret)), `${name} holds a private value`).toBe(false);
     }
   }
 }
@@ -177,7 +172,7 @@ test("Check account types: from an empty vault to a saved case that runs, restar
   const { secrets } = editor;
   const first = store.latestRun(uuidOf("ACC-001"))!.runId;
   await editor.stop();
-  editor = await startEditor({ store, secrets, reportsRoot: join(root, "reports") });
+  editor = await startEditor({ store, secrets });
   await openProject(page, editor);
   await runCase(page, "ACC-001");
   await expect.poll(() => store.latestRun(uuidOf("ACC-001"))!.runId, { timeout: 30_000 }).not.toBe(first);
@@ -186,18 +181,12 @@ test("Check account types: from an empty vault to a saved case that runs, restar
   expect(secrets.prompts).toBe(0);
   expectOneSignIn("ACC-001");
 
-  await openExchange(page, editor);
-  await page.getByRole("checkbox", { name: "Include ACC-001" }).check();
-  await page.getByRole("button", { name: "Export the report folder" }).click();
-  await expect(page.locator("#export-result")).toBeVisible({ timeout: 60_000 });
-  const folder = (await page.locator("#export-folder").textContent())!.trim();
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(join(folder, "Test-Results.xlsx"));
-  const row = workbook.worksheets[0]!.getRow(2);
-  const text = (row.values as unknown[]).map(String).join("\n");
-  expect(text).toMatch(/1\. Sign in with an administrator account\.[\s\S]+?\n2\. Open the customer and check the available plans\./);
-  expectNothingPrivate(filesUnder(folder));
-  expectNothingPrivate([await downloadCase(page, "ACC-001")]);
+  const workbook = await readRunWorkbook((await downloadRun(page)).path);
+  expect(workbook.summary.join("\n")).toMatch(/1\. Sign in with an administrator account\.[\s\S]+?\n2\. Open the customer and check the available plans\./);
+  for (const secret of [...Object.values(PRACTICE_ACCOUNT), ...Object.values(LOCAL_NAMES)]) {
+    expect(workbook.everything.includes(secret)).toBe(false);
+  }
+  await expectNothingPrivate(await exportBundle(page, editor));
 });
 
 test("View profile: Login stops while signed in, is retried by hand and becomes one reference", async ({ page }) => {

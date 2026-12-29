@@ -195,7 +195,7 @@ function separateCollisions(base: Shape, mine: Shape, theirs: Shape): ReadonlyMa
   return renamed;
 }
 
-function show(field: string, value: unknown): string {
+export function describeField(field: string, value: unknown): string {
   if (field === "screenshot") {
     const area = (value as CheckScreenshot | undefined)?.area;
     return area === undefined ? "No screenshot" : area === "fullPage" ? "Full page" : "Current screen";
@@ -217,7 +217,7 @@ const WORDS: Record<string, string> = {
   enabled: "enabled state",
 };
 
-function fieldWords(field: string): string {
+export function fieldWords(field: string): string {
   if (field.startsWith("bindings.")) return `input binding ${field.slice("bindings.".length)}`;
   if (field.startsWith("values.")) return `cell ${field.slice("values.".length)}`;
   return WORDS[field] ?? field;
@@ -281,9 +281,9 @@ export function combineRevisions(
           side,
           conflict,
           label: `${label(key)}: ${fieldWords(name)}`,
-          base: show(name, b),
-          mine: show(name, m),
-          theirs: show(name, t),
+          base: describeField(name, b),
+          mine: describeField(name, m),
+          theirs: describeField(name, t),
           ...(conflict && EDITABLE.has(name) ? { editable: true } : {}),
         });
         if (conflict) value = choice.value ?? (choice.side === "theirs" ? t : m);
@@ -387,6 +387,7 @@ export function combineRevisions(
           label: `Choose the order of additions ${anchor === "^" ? "at the start" : `after ${label(anchor)}`}`,
           options: inserted.map((key) => ({ id: key, label: label(key) })),
         });
+        if (choice.side === "theirs") inserted.unshift(...inserted.splice(run("mine", anchor).length));
         const wanted = choice.order ?? [];
         const position = (key: string): number => (wanted.includes(key) ? wanted.indexOf(key) : wanted.length);
         inserted.sort((left, right) => position(left) - position(right));

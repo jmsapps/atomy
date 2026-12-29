@@ -68,6 +68,18 @@ export function verdictWording(outcome: string): string {
   return VERDICT_WORDING[outcome as Verdict] ?? outcome;
 }
 
+const STEP_STATUS_WORDING: Readonly<Record<string, string>> = {
+  passed: "Passed",
+  failed: "Failed",
+  skipped: "Skipped",
+  unexecuted: "Not executed",
+  "manual-gap": "Manual gap",
+};
+
+export function stepStatusWording(status: string): string {
+  return STEP_STATUS_WORDING[status] ?? status;
+}
+
 export const INCOMPLETE_REASONS = {
   partialRun: "this was a diagnostic range, not a full run",
   disabledCheck: "a required check is disabled",
@@ -81,6 +93,7 @@ export interface ExplainableRun {
     readonly status: string;
     readonly instruction: string;
     readonly reason?: string;
+    readonly number?: string;
   }[];
 }
 
@@ -94,7 +107,7 @@ function explainFailure(steps: ExplainableRun["steps"]): string | null {
   const at = steps.findIndex((step) => step.status === "failed");
   const failed = steps[at];
   if (failed === undefined) return null;
-  return [`Failed at step ${at + 1}: ${failed.instruction}`, failed.reason ?? ""].filter((line) => line !== "").join("\n");
+  return [`Failed at step ${failed.number ?? at + 1}: ${failed.instruction}`, failed.reason ?? ""].filter((line) => line !== "").join("\n");
 }
 
 function explainIncomplete(reason: string | null, steps: ExplainableRun["steps"]): string | null {

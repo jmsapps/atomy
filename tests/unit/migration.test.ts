@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   cancelMigration,
   confirmMigration,
-  describeMigration,
   MigrationRefused,
   stageMigration,
   validateIncoming,
@@ -343,17 +342,6 @@ describe("rejecting what cannot be migrated", () => {
     const staged = await stageMigration(Buffer.from("not a zip"));
     expect(staged.summary.ok).toBe(false);
     expect(staged.summary.problems.join(" ")).toContain("cannot be read as a package");
-  });
-
-  it("summarises everything before any of it is committed", async () => {
-    const pinned = block();
-    const bytes = await writeCasePackage(caseUsing(pinned), () => pinned);
-    const lines = describeMigration((await stageMigration(bytes)).summary).join("\n");
-
-    expect(lines).toContain("Package format 1");
-    expect(lines).toContain("carry its pinned blocks as a graph");
-    expect(lines).toContain("case CUST-001");
-    expect(lines).toContain("block BLK-LOGIN");
   });
 });
 

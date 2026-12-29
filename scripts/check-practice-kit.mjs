@@ -3,18 +3,20 @@
  *
  * Installs the packaged editor into a fresh directory with no checkout of the
  * practice application present, launches it from an empty working directory, then
- * walks the whole kit: a new project, a workbook case for the Vite React practice
- * app, a check, a capture, a run, a forced failure and its fix, an exchange package, a report folder
- * with working links, a reset, and a clean shutdown.
+ * walks the whole kit: a new project, a project bundle for the Vite React practice
+ * app, a check, a capture, a run, a forced failure and its fix, a downloaded result, a returned
+ * bundle, a reset, and a clean shutdown.
  *
  *   npm run build:app && node scripts/check-practice-kit.mjs
  */
 import { spawn } from "node:child_process";
-import { access, cp, mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import ExcelJS from "exceljs";
 import { chromium } from "playwright";
 
@@ -97,45 +99,39 @@ async function startEditorFrom(installDir, cwd, extraArgs) {
   return { child, url };
 }
 
-async function writeSignInWorkbook(file) {
-  const reference = (id) => `"{credential: cred_0000000000000000000000000000000${id}}"`;
-  const yaml = `formatVersion: 2
-group:
-  name: Login
-  order: 1
-  sheet: Login
-caseOrder: 1
-case:
-  schemaVersion: 2
-  kind: case
-  uuid: 9a7b3c21-3a65-4e51-8c82-16307b60b7a1
-  id: KIT-001
-  name: Sign in and see the dashboard
-  revisionId: b8605fad-e6f3-4f82-a379-03c3a0dc88a1
-  credentials:
-    - {id: cred_00000000000000000000000000000001, role: username, site: "${PRACTICE}", field: Email}
-    - {id: cred_00000000000000000000000000000002, role: password, site: "${PRACTICE}", field: Password}
-  sections:
-    - id: main
-      name: Main
-      steps:
-        - {id: open, kind: action, enabled: true, action: goto, value: "${PRACTICE}/login"}
-        - {id: email, kind: action, enabled: true, action: fill, target: {label: Email}, value: ${reference(1)}}
-        - {id: password, kind: action, enabled: true, action: fill, target: {label: Password}, value: ${reference(2)}}
-        - {id: submit, kind: action, enabled: true, action: click, target: {role: button, name: Sign in}}
-dependencies: []
-resolutions: []
-assets: []
-history:
-  - entityId: 9a7b3c21-3a65-4e51-8c82-16307b60b7a1
-    revisionId: b8605fad-e6f3-4f82-a379-03c3a0dc88a1
-    parentRevisionIds: []
-`;
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("Login");
-  sheet.addRow(["YAML"]);
-  sheet.addRow([yaml]);
-  await workbook.xlsx.writeFile(file);
+async function writeSignInBundle(file) {
+  const { bundleContents, WorkspaceStore, writeProjectBundle } = await import(pathToFileURL(join(install, "server", "index.js")).href);
+  const store = new WorkspaceStore(":memory:");
+  const workspaceId = store.createWorkspace("Kit").id;
+  const uuid = store.createCase(workspaceId, "KIT-001", "Sign in and see the dashboard");
+  const [email, password] = ["cred_00000000000000000000000000000001", "cred_00000000000000000000000000000002"];
+  const act = (id, action, rest) => ({ id, kind: "action", enabled: true, action, ...rest });
+  store.saveSnapshot(uuid, {
+    schemaVersion: 2,
+    kind: "case",
+    uuid,
+    id: "KIT-001",
+    name: "Sign in and see the dashboard",
+    revisionId: randomUUID(),
+    credentials: [
+      { id: email, role: "username", site: PRACTICE, field: "Email" },
+      { id: password, role: "password", site: PRACTICE, field: "Password" },
+    ],
+    sections: [{
+      id: "main",
+      name: "Main",
+      steps: [
+        act("open", "goto", { value: `${PRACTICE}/login` }),
+        act("email", "fill", { target: { label: "Email" }, value: `{credential: ${email}}` }),
+        act("password", "fill", { target: { label: "Password" }, value: `{credential: ${password}}` }),
+        act("submit", "click", { target: { role: "button", name: "Sign in" } }),
+      ],
+    }],
+  });
+  const source = { store, workspaceId, assets: { readAsset: () => null }, secrets: [] };
+  const { bytes } = await writeProjectBundle(source, bundleContents(source).basis);
+  store.close();
+  await writeFile(file, bytes);
   return file;
 }
 
@@ -177,7 +173,6 @@ try {
   const editor = await startEditorFrom(install, workdir, [
     "--url", `${PRACTICE}/login`,
     "--workspace", library,
-    "--reports", join(exchange, "reports"),
     "--vault", join(exchange, "vault"),
     "--key-file", join(exchange, "vault.key"),
   ]);
@@ -201,12 +196,13 @@ try {
   await page.getByLabel("Project name").fill("Kit practice");
   await page.getByRole("button", { name: "Create project" }).click();
   await page.getByRole("heading", { name: "Kit practice", level: 1 }).waitFor({ timeout: 10_000 });
-  await chooseFromMenu("Project", "Import and export");
-  await page.getByLabel("Workbook (.xlsx)").setInputFiles(await writeSignInWorkbook(join(exchange, "kit-cases.xlsx")));
+  await chooseFromMenu("Project", "Import project bundle");
+  await page.getByLabel("Project bundle").setInputFiles(await writeSignInBundle(join(exchange, "kit-cases.atomy")));
+  await page.getByRole("button", { name: "Review changes" }).click();
   await page.getByRole("button", { name: "Confirm import" }).click();
-  await page.getByText(/KIT-001 added/).waitFor({ timeout: 20_000 });
+  await page.getByText("1 added.").waitFor({ timeout: 20_000 });
   await goBack();
-  step("created a project in an empty library and imported KIT-001 from a workbook");
+  step("created a project in an empty library and imported KIT-001 from a project bundle");
 
   await page.getByRole("button", { name: "Open browser", exact: true }).click();
   await page.locator("#open-browser:enabled").waitFor({ timeout: 30_000 });
@@ -290,40 +286,47 @@ try {
   await page.getByRole("button", { name: "Run again" }).click();
   await runResult("Passed");
   step("went from the failure to its step, corrected it and passed again");
+
+  // ---- the downloaded result, and the bundle ----------------------------------
+  async function download(button, file) {
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: button }).click();
+    await (await downloading).saveAs(file);
+    return file;
+  }
+
+  const result = new ExcelJS.Workbook();
+  await result.xlsx.readFile(await download("Export this run", join(exchange, "result.xlsx")));
+  const pictures = result.worksheets.flatMap((sheet) => sheet.getImages()).length;
+  if (pictures === 0) throw new Error("the downloaded result carries no screenshot");
+  const cells = JSON.stringify(result.worksheets.map((sheet) => sheet.getSheetValues()));
+  if (Object.values(ACCOUNT).some((value) => cells.includes(value))) throw new Error("the downloaded result holds a saved value");
+  step(`downloaded the run as one Excel file with ${pictures} screenshot(s) inside and no saved value`);
   await goBack();
 
-  // ---- exchange --------------------------------------------------------------
-  await chooseFromMenu("Project", "Import and export");
-  await page.getByLabel("Case to export").selectOption({ label: "KIT-001 · Sign in and see the dashboard" });
-  await page.getByRole("button", { name: "Review case export" }).click();
-  const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-  const zip = join(exchange, "KIT-001.zip");
-  await (await downloading).saveAs(zip);
-  await access(zip);
-  step(`exported an exchange package offline to ${zip}`);
+  await page.getByRole("button", { name: "Duplicate" }).first().click();
+  await page.getByRole("button", { name: "Run KIT-001-COPY" }).waitFor();
+  await page.getByRole("button", { name: "Run all" }).click();
+  await page.getByRole("button", { name: "Export results" }).waitFor({ timeout: 60_000 });
+  const combined = new ExcelJS.Workbook();
+  await combined.xlsx.readFile(await download("Export results", join(exchange, "all-results.xlsx")));
+  const exported = combined.worksheets.slice(0, -1).flatMap((sheet) => sheet.getColumn(1).values.slice(2));
+  if (exported.join() !== "KIT-001,KIT-001-COPY") throw new Error(`the combined results list ${exported.join()}`);
+  const combinedCells = JSON.stringify(combined.worksheets.map((sheet) => sheet.getSheetValues()));
+  if (Object.values(ACCOUNT).some((value) => combinedCells.includes(value))) throw new Error("the combined results hold a saved value");
+  step("ran two cases together and downloaded their results as one Excel file");
+  await goBack();
 
-  // ---- the report folder, and its links --------------------------------------
-  await page.getByRole("checkbox", { name: "Include KIT-001" }).check();
-  await page.getByRole("button", { name: "Export the report folder" }).click();
-  await page.locator("#export-folder").waitFor({ timeout: 60_000 });
-  const folder = (await page.locator("#export-folder").textContent())?.trim() ?? "";
-  const exported = page.getByRole("table", { name: "Exported cases" });
-  const relativeFolder = (await exported.locator("tbody tr code").first().textContent())?.trim() ?? "";
-  const results = join(folder, relativeFolder, "Results.md");
-  const document_ = await readFile(results, "utf8");
-  const links = [...document_.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]);
-  const relative = links.filter((link) => !link.startsWith("http"));
-  if (relative.length === 0) throw new Error("the report carried no evidence links");
-  for (const link of relative) {
-    await access(resolve(dirname(results), decodeURIComponent(link)));
-  }
-  step(`exported a report folder whose ${relative.length} evidence link(s) all resolve`);
-
-  const moved = join(exchange, "moved-report");
-  await rename(folder, moved);
-  for (const link of relative) await access(resolve(moved, relativeFolder, decodeURIComponent(link)));
-  step("moved the report folder and its evidence links still resolve");
+  await chooseFromMenu("Project", "Export project bundle");
+  const bundle = await download("Download bundle", join(exchange, "Kit practice.atomy"));
+  await goBack();
+  await chooseFromMenu("Project", "Import project bundle");
+  await page.getByLabel("Project bundle").setInputFiles(join(exchange, "result.xlsx"));
+  await page.getByText(/Results downloaded from a run cannot be imported/).waitFor();
+  await page.getByLabel("Project bundle").setInputFiles(bundle);
+  await page.getByText("Everything in this bundle is already here.").waitFor();
+  await goBack();
+  step("exported the project, saw the result file refused and the unchanged bundle recognised");
 
   // ---- reset -----------------------------------------------------------------
   // The practice app keeps its state per browser profile, so the documented reset

@@ -83,7 +83,8 @@ test.describe("first-run manager (PROJ-01, PROJ-02)", () => {
       ["Saved values", "Saved values"],
       ["Datasets", "Datasets"],
       ["Run history", "Run history"],
-      ["Import and export", "Import and export"],
+      ["Import project bundle", "Import project bundle"],
+      ["Export project bundle", "Export project bundle"],
     ] as const) {
       await page.getByRole("button", { name: "Project", exact: true }).click();
       await page.getByRole("menuitem", { name: item, exact: true }).click();

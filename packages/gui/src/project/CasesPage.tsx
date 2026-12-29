@@ -41,6 +41,7 @@ export interface CasesPageProps {
   readonly busy: boolean;
   readonly running: boolean;
   valuesNotice(caseUuid: string): ReactNode;
+  lastRun(row: LibraryCaseRow): ReactNode;
   onView(change: Partial<CasesView>): void;
   onSelect(caseUuids: readonly string[]): void;
   onRun(row: LibraryCaseRow): void;
@@ -143,7 +144,8 @@ export function CasesPage(props: CasesPageProps): ReactNode {
     const row =
       page.current?.querySelector(".case:has(> .expanded):focus-within") ??
       document.activeElement?.closest("#cases .case");
-    row?.scrollIntoView({ block: "nearest" });
+    const tall = row != null && row.clientHeight > window.innerHeight / 2;
+    (tall ? row.querySelector(".row") : row)?.scrollIntoView({ block: "nearest" });
   }, [view.expanded, chosen.length > 0]);
 
   const revealed = view.revealed;
@@ -212,6 +214,7 @@ export function CasesPage(props: CasesPageProps): ReactNode {
             <VerdictBadge
               outcome={row.lastRun?.outcome ?? null}
               stale={row.lastRun?.stale === true}
+              ranVersion={row.lastRun === null || row.lastRun.revisionNumber === row.activeNumber ? null : row.lastRun.revisionNumber}
               explanation={row.lastRun?.explanation ?? null}
             />
           </span>
@@ -241,59 +244,62 @@ export function CasesPage(props: CasesPageProps): ReactNode {
         {open && (
           <div className="expanded">
             {!row.archived && props.valuesNotice(row.uuid)}
-            <button
-              type="button"
-              className="compact"
-              aria-label={`Edit ${row.tcid}`}
-              disabled={props.busy}
-              onClick={() => props.onEdit(row.uuid)}
-            >
-              Edit
-            </button>
-            <button type="button" className="ghost compact" onClick={() => setAsking({ kind: "rename", row })}>
-              Rename
-            </button>
-            <button type="button" className="ghost compact" onClick={() => setAsking({ kind: "move", row })}>
-              Move to group
-            </button>
-            <button
-              type="button"
-              className="ghost compact"
-              disabled={siblings[0] === row}
-              onClick={() => shiftCase(row, siblings, -1)}
-            >
-              Move up
-            </button>
-            <button
-              type="button"
-              className="ghost compact"
-              disabled={siblings.at(-1) === row}
-              onClick={() => shiftCase(row, siblings, 1)}
-            >
-              Move down
-            </button>
-            <button
-              type="button"
-              className="ghost compact"
-              disabled={props.busy || row.activeNumber === null}
-              onClick={() => props.onDuplicate(row, copyId(row.tcid, new Set(props.cases.map((entry) => entry.tcid))))}
-            >
-              Duplicate
-            </button>
-            <button type="button" className="ghost compact" disabled={props.busy} onClick={() => props.onArchive(row)}>
-              {row.archived ? "Unarchive" : "Archive"}
-            </button>
-            <button
-              type="button"
-              className="ghost compact danger"
-              disabled={props.busy || props.running}
-              onClick={() => setAsking({ kind: "delete", row })}
-            >
-              Delete
-            </button>
-            <span className="grow" />
-            <button type="button" className="link" onClick={() => props.onRevisions(row)}>Revisions</button>
-            <button type="button" className="link" onClick={() => props.onHistory(row)}>Run history</button>
+            <div className="case-actions">
+              <button
+                type="button"
+                className="compact"
+                aria-label={`Edit ${row.tcid}`}
+                disabled={props.busy}
+                onClick={() => props.onEdit(row.uuid)}
+              >
+                Edit
+              </button>
+              <button type="button" className="ghost compact" onClick={() => setAsking({ kind: "rename", row })}>
+                Rename
+              </button>
+              <button type="button" className="ghost compact" onClick={() => setAsking({ kind: "move", row })}>
+                Move to group
+              </button>
+              <button
+                type="button"
+                className="ghost compact"
+                disabled={siblings[0] === row}
+                onClick={() => shiftCase(row, siblings, -1)}
+              >
+                Move up
+              </button>
+              <button
+                type="button"
+                className="ghost compact"
+                disabled={siblings.at(-1) === row}
+                onClick={() => shiftCase(row, siblings, 1)}
+              >
+                Move down
+              </button>
+              <button
+                type="button"
+                className="ghost compact"
+                disabled={props.busy || row.activeNumber === null}
+                onClick={() => props.onDuplicate(row, copyId(row.tcid, new Set(props.cases.map((entry) => entry.tcid))))}
+              >
+                Duplicate
+              </button>
+              <button type="button" className="ghost compact" disabled={props.busy} onClick={() => props.onArchive(row)}>
+                {row.archived ? "Unarchive" : "Archive"}
+              </button>
+              <button
+                type="button"
+                className="ghost compact danger"
+                disabled={props.busy || props.running}
+                onClick={() => setAsking({ kind: "delete", row })}
+              >
+                Delete
+              </button>
+              <span className="grow" />
+              <button type="button" className="link" onClick={() => props.onRevisions(row)}>Revisions</button>
+              <button type="button" className="link" onClick={() => props.onHistory(row)}>Run history</button>
+            </div>
+            {props.lastRun(row)}
           </div>
         )}
       </li>

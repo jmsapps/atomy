@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { parseTargetUrl, previewCollection, startingOrigin, type CollectionSelection, type RunPlan,
   countVerdicts,
   describeVerdictCounts,
@@ -5,7 +7,7 @@ import { parseTargetUrl, previewCollection, startingOrigin, type CollectionSelec
 } from "@atomy/core";
 import { runBatch } from "./batch.js";
 import { runCase, runSuite } from "./runner.js";
-import { exportRunFolder } from "./report-export.js";
+import { runWorkbookName, writeRunWorkbook } from "./results-workbook.js";
 import { selectRun } from "./report-selection.js";
 import { WorkspaceStore, type WorkspaceRow } from "./workspace-store.js";
 
@@ -26,7 +28,6 @@ export interface CliDeps {
   readonly openStore: (file: string) => WorkspaceStore;
   readonly runCase: typeof runCase;
   readonly runSuite: typeof runSuite;
-  readonly exportRunFolder: typeof exportRunFolder;
 }
 
 export const USAGE = `Usage: atomy <command> [options]
@@ -36,7 +37,7 @@ Commands:
   validate                     Check definitions and their pinned graphs
   plan                         Freeze a run plan and print it
   run                          Execute a case or a suite
-  render                       Write a report folder for a recorded run
+  render                       Write a recorded run as an Excel workbook
 
 Options:
   --workspace <file>           SQLite workspace to read
@@ -44,7 +45,7 @@ Options:
   --case <TCID>                One case by its business ID
   --suite <ID>                 One suite by its business ID
   --profile <url>              Destination origin for the run
-  --out <dir>                  Where to write reports
+  --out <dir>                  Where to write run evidence or the workbook
   --run <id>                   The recorded run to render
   --headed                     Show the browser while running
   --json                       Machine-readable output only
@@ -177,7 +178,7 @@ export async function runCli(
       case "plan":
         return plan(store, workspaceId, options, io);
       case "render":
-        return await render(store, options, io, deps);
+        return await render(store, options, io);
       default:
         return await execute(store, workspaceId, options, io, deps);
     }
@@ -382,7 +383,6 @@ async function render(
   store: WorkspaceStore,
   options: CliOptions,
   io: CliIo,
-  deps: CliDeps,
 ): Promise<number> {
   if (options.run === undefined || options.out === undefined) {
     io.err("render needs --run and --out.");
@@ -400,15 +400,13 @@ async function render(
     return EXIT_BLOCKED;
   }
 
-  let result;
+  let workbook;
   try {
-    result = await deps.exportRunFolder(
-      selectRun(store, workspaceId, run.runId),
-      { destination: options.out, runId: run.runId, environmentLabel: run.environmentLabel },
-    );
+    const source = selectRun(store, workspaceId, run.runId);
+    workbook = join(options.out, runWorkbookName(source));
+    await mkdir(options.out, { recursive: true });
+    await writeFile(workbook, await writeRunWorkbook(source));
   } catch (cause) {
-    // XLSX-01 refuses an export it cannot write whole. That is an answer,
-    // not a crash: report it and return the blocked code.
     const message = cause instanceof Error ? cause.message : String(cause);
     report(io, options, { command: "render", ok: false, problem: message }, [message]);
     return EXIT_BLOCKED;
@@ -417,8 +415,8 @@ async function render(
   report(
     io,
     options,
-    { command: "render", ok: true, folder: result.folder, workbook: result.workbook },
-    [`Wrote ${result.folder}`],
+    { command: "render", ok: true, workbook },
+    [`Wrote ${workbook}`],
   );
   return run.outcome === "passed" ? EXIT_PASS : run.outcome === "failed" ? EXIT_FAILED : EXIT_BLOCKED;
 }

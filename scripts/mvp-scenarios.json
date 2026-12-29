@@ -189,11 +189,11 @@
    "checks": [
     {
      "file": "tests/unit/results-workbook.test.ts",
-     "title": "re-exports an old run unchanged"
+     "title": "exports an old run unchanged after the case moved"
     },
     {
      "file": "report-export.spec.ts",
-     "title": "exports a mixed selection"
+     "title": "downloads one file that still reads after it is moved"
     }
    ]
   },
@@ -203,15 +203,15 @@
    "checks": [
     {
      "file": "workbook-import.spec.ts",
-     "title": "exchanges two groups between stores"
+     "title": "exchanges two groups between projects"
     },
     {
      "file": "workbook-import.spec.ts",
      "title": "reports every bad row"
     },
     {
-     "file": "tests/unit/graph-package.test.ts",
-     "title": "refuses a stale preview, rolls back an interrupted commit"
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "refuses a stale review, undoes an interrupted import"
     }
    ]
   },
@@ -332,7 +332,7 @@
     },
     {
      "file": "case-package.spec.ts",
-     "title": "an unrelated case ID collision"
+     "title": "an unrelated case with the same ID"
     },
     {
      "file": "tests/unit/case-package.test.ts",
@@ -349,8 +349,8 @@
      "title": "asks once for what ten uses of Login need"
     },
     {
-     "file": "tests/unit/results-workbook.test.ts",
-     "title": "refuses an oversized cell"
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "carries saved active cases, nested and standalone blocks"
     }
    ]
   },
@@ -382,7 +382,7 @@
    "checks": [
     {
      "file": "workbook-import.spec.ts",
-     "title": "exchanges two groups between stores"
+     "title": "exchanges two groups between projects"
     },
     {
      "file": "tests/unit/graph-package.test.ts",
@@ -396,17 +396,17 @@
    "checks": [
     {
      "file": "graph-exchange.spec.ts",
-     "title": "workbook out and zip back",
+     "title": "workbook out and bundle back",
      "source": "${out} out and ${back} back reach"
     },
     {
      "file": "graph-exchange.spec.ts",
-     "title": "zip out and workbook back",
+     "title": "bundle out and workbook back",
      "source": "${out} out and ${back} back reach"
     },
     {
-     "file": "tests/unit/graph-package.test.ts",
-     "title": "publishes one combined revision with both parents"
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "combines separate edits, asks about the same line, and records both parents"
     }
    ]
   },
@@ -420,7 +420,7 @@
     },
     {
      "file": "case-package.spec.ts",
-     "title": "offers no selective combination"
+     "title": "compares whole versions when the shared history is missing"
     },
     {
      "file": "tests/unit/graph-package.test.ts",
@@ -538,8 +538,8 @@
    "title": "Shared publish impact",
    "checks": [
     {
-     "file": "tests/unit/graph-package.test.ts",
-     "title": "activates a shared block only on request"
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "asks once for the block and once for the case that conflicts"
     },
     {
      "file": "shared-blocks.spec.ts",

@@ -134,6 +134,12 @@ export interface GroupRow {
   readonly cases: number;
 }
 
+export interface PortableId {
+  readonly portableId: string;
+  readonly localId: string;
+  readonly kind: "same" | "copy" | "kept";
+}
+
 export class DuplicateGroupError extends Error {
   constructor(name: string) {
     super(`${name} is already a group in this project.`);
@@ -227,6 +233,7 @@ export interface StoredBatch {
   readonly finishedAt: string | null;
   readonly status: "running" | "finished" | "cancelled" | "interrupted";
   readonly cancelledDispatch: boolean;
+  readonly groupOrder: readonly string[];
   readonly rows: readonly StoredBatchRow[];
 }
 
@@ -355,7 +362,8 @@ CREATE TABLE IF NOT EXISTS batches (
   status       TEXT NOT NULL,
   cancelled    INTEGER NOT NULL DEFAULT 0,
   owner_pid    INTEGER NOT NULL,
-  frozen       TEXT NOT NULL
+  frozen       TEXT NOT NULL,
+  group_order  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS batch_rows (
@@ -389,6 +397,14 @@ CREATE TABLE IF NOT EXISTS ancestry (
 CREATE TABLE IF NOT EXISTS import_receipts (
   operation_id TEXT PRIMARY KEY,
   receipt      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS portable_ids (
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  portable_id  TEXT NOT NULL,
+  local_id     TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, portable_id)
 );
 
 CREATE TABLE IF NOT EXISTS legacy_revisions (
@@ -428,7 +444,7 @@ function optional(row: SqlRow, column: string): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-function expansionProblem(definition: CaseDefinition, resolve: BlockResolver): string | null {
+export function expansionProblem(definition: CaseDefinition, resolve: BlockResolver): string | null {
   try {
     expandCase(definition, resolve);
     return null;
@@ -543,6 +559,14 @@ export class WorkspaceStore {
       if (!runColumns.includes(name!)) {
         this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
       }
+    }
+
+    const batchColumns = this.#db
+      .prepare("PRAGMA table_info(batches)")
+      .all()
+      .map((row) => String((row as SqlRow)["name"]));
+    if (!batchColumns.includes("group_order")) {
+      this.#db.exec("ALTER TABLE batches ADD COLUMN group_order TEXT");
     }
   }
 
@@ -1103,7 +1127,7 @@ export class WorkspaceStore {
   importRevision(
     workspaceId: string,
     definition: VersionedDefinition,
-    options: { readonly parents: readonly string[] | null; readonly activate: boolean },
+    options: { readonly parents: readonly string[] | null; readonly activate: boolean; readonly authoredHere?: boolean },
   ): void {
     this.#transaction(() => {
       const owner = this.getCase(definition.uuid);
@@ -1122,7 +1146,9 @@ export class WorkspaceStore {
           options.parents === null ? null : JSON.stringify(options.parents),
           definition.revisionId,
         );
-        this.#prepare("INSERT OR IGNORE INTO imported_revisions (revision_id) VALUES (?)").run(definition.revisionId);
+        if (options.authoredHere !== true) {
+          this.#prepare("INSERT OR IGNORE INTO imported_revisions (revision_id) VALUES (?)").run(definition.revisionId);
+        }
       } else if (existing.uuid !== definition.uuid) {
         throw new Error(`revision ${definition.revisionId} already means something else here`);
       }
@@ -1138,10 +1164,40 @@ export class WorkspaceStore {
 
   importBasis(workspaceId: string): readonly unknown[] {
     return this.#prepare(
-      `SELECT c.uuid, c.tcid, c.active_revision_id, c.group_id, c.archived, d.base_revision_id, d.payload
+      `SELECT c.uuid, c.tcid, c.name, c.active_revision_id, c.group_id, c.archived, d.base_revision_id, d.payload
          FROM cases c LEFT JOIN drafts d ON d.case_uuid = c.uuid
         WHERE c.workspace_id = ? ORDER BY c.uuid`,
     ).all(workspaceId);
+  }
+
+  portableIds(workspaceId: string): readonly PortableId[] {
+    return this.#prepare("SELECT portable_id, local_id, kind FROM portable_ids WHERE workspace_id = ?")
+      .all(workspaceId)
+      .map((raw) => {
+        const row = raw as SqlRow;
+        return {
+          portableId: text(row, "portable_id"),
+          localId: text(row, "local_id"),
+          kind: text(row, "kind") as PortableId["kind"],
+        };
+      });
+  }
+
+  rememberPortableIds(workspaceId: string, ids: readonly PortableId[]): void {
+    this.#transaction(() => {
+      for (const { portableId, localId, kind } of ids) {
+        this.#prepare(
+          "INSERT OR REPLACE INTO portable_ids (workspace_id, portable_id, local_id, kind) VALUES (?, ?, ?, ?)",
+        ).run(workspaceId, portableId, localId, kind);
+      }
+    });
+  }
+
+  activeDefinitions(workspaceId: string, kind: "case" | "block" | "dataset"): readonly VersionedDefinition[] {
+    return this.#prepare(
+      `SELECT r.definition FROM cases c JOIN revisions r ON r.revision_id = c.active_revision_id
+        WHERE c.workspace_id = ? AND c.kind = ? AND c.archived = 0 ORDER BY c.tcid`,
+    ).all(workspaceId, kind).map((row) => JSON.parse(text(row as SqlRow, "definition")) as VersionedDefinition);
   }
 
   importReceipt(operationId: string): string | null {
@@ -1533,9 +1589,12 @@ export class WorkspaceStore {
 
   /** PKG-01: the active revisions of everything unarchived, as export roots. */
   libraryRoots(workspaceId: string): readonly GraphRoot[] {
-    return this.listCases(workspaceId, { kind: "case" })
-      .filter((row) => row.activeRevisionId !== null)
-      .map((row) => ({ kind: "case" as const, revisionId: row.activeRevisionId! }));
+    return (["case", "block"] as const).flatMap((kind) =>
+      this.listCases(workspaceId, { kind })
+        .filter((row) => row.activeRevisionId !== null)
+        .sort((left, right) => left.tcid.localeCompare(right.tcid))
+        .map((row) => ({ kind, revisionId: row.activeRevisionId! })),
+    );
   }
 
   /** RUN-02: the one snapshot every member of a suite run is read from. */
@@ -1743,6 +1802,13 @@ export class WorkspaceStore {
     return this.#transaction(() => {
       const { problems, records } = validateRevisionBundle(bundle, this.localRevisions());
       if (problems.length > 0) throw new Error(`the revision history is not valid: ${problems.join("; ")}`);
+      this.recordAncestry(records);
+      return records;
+    });
+  }
+
+  recordAncestry(records: readonly HistoryRecord[]): void {
+    this.#transaction(() => {
       for (const record of records) {
         this.#prepare(
           `INSERT INTO ancestry (revision_id, entity_id, parents) VALUES (?, ?, ?)
@@ -1753,7 +1819,6 @@ export class WorkspaceStore {
           record.parentRevisionIds === null ? null : JSON.stringify(record.parentRevisionIds),
         );
       }
-      return records;
     });
   }
 
@@ -1841,6 +1906,7 @@ export class WorkspaceStore {
     const workspaceId = text(workspace, "workspace_id");
 
     const uuid = this.createCase(workspaceId, newTcid, newName ?? source.name);
+    this.moveCase(workspaceId, uuid, this.groupOf(caseUuid));
     this.saveSnapshot(
       uuid,
       { ...definition, uuid, id: newTcid, name: newName ?? source.name },
@@ -1935,9 +2001,16 @@ export class WorkspaceStore {
   }): void {
     this.#transaction(() => {
       this.#prepare(
-        `INSERT INTO batches (batch_id, workspace_id, started_at, status, owner_pid, frozen)
-         VALUES (?, ?, ?, 'running', ?, ?)`,
-      ).run(batch.batchId, batch.workspaceId, batch.startedAt, batch.ownerPid, batch.frozen);
+        `INSERT INTO batches (batch_id, workspace_id, started_at, status, owner_pid, frozen, group_order)
+         VALUES (?, ?, ?, 'running', ?, ?, ?)`,
+      ).run(
+        batch.batchId,
+        batch.workspaceId,
+        batch.startedAt,
+        batch.ownerPid,
+        batch.frozen,
+        JSON.stringify(this.listGroups(batch.workspaceId).map((group) => group.name)),
+      );
       for (const [position, row] of batch.rows.entries()) {
         this.#prepare(
           `INSERT INTO batch_rows (batch_id, position, state, run_id, group_name, planned)
@@ -2003,28 +2076,42 @@ export class WorkspaceStore {
 
   listBatches(workspaceId: string, limit = 20): readonly StoredBatch[] {
     const batches = this.#prepare(
-      `SELECT batch_id, started_at, finished_at, status, cancelled FROM batches
+      `SELECT batch_id, started_at, finished_at, status, cancelled, group_order FROM batches
         WHERE workspace_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`,
     ).all(workspaceId, limit) as SqlRow[];
-    return batches.map((batch) => {
-      const batchId = text(batch, "batch_id");
-      const rows = this.#prepare(
-        "SELECT state, run_id, group_name, planned FROM batch_rows WHERE batch_id = ? ORDER BY position",
-      ).all(batchId) as SqlRow[];
-      return {
-        batchId,
-        startedAt: text(batch, "started_at"),
-        finishedAt: optional(batch, "finished_at"),
-        status: text(batch, "status") as StoredBatch["status"],
-        cancelledDispatch: Number(batch["cancelled"]) === 1,
-        rows: rows.map((row) => ({
-          state: text(row, "state") as StoredBatchRow["state"],
-          groupName: text(row, "group_name"),
-          planned: JSON.parse(text(row, "planned")) as Omit<StoredRun, "stale">,
-          run: this.readRun(text(row, "run_id")),
-        })),
-      };
-    });
+    return batches.map((batch) => this.#toBatch(batch));
+  }
+
+  readBatch(workspaceId: string, batchId: string): StoredBatch | null {
+    const batch = this.#prepare(
+      `SELECT batch_id, started_at, finished_at, status, cancelled, group_order FROM batches
+        WHERE workspace_id = ? AND batch_id = ?`,
+    ).get(workspaceId, batchId) as SqlRow | undefined;
+    return batch === undefined ? null : this.#toBatch(batch);
+  }
+
+  #toBatch(batch: SqlRow): StoredBatch {
+    const batchId = text(batch, "batch_id");
+    const rows = (this.#prepare(
+      "SELECT state, run_id, group_name, planned FROM batch_rows WHERE batch_id = ? ORDER BY position",
+    ).all(batchId) as SqlRow[]).map((row) => ({
+      state: text(row, "state") as StoredBatchRow["state"],
+      groupName: text(row, "group_name"),
+      planned: JSON.parse(text(row, "planned")) as Omit<StoredRun, "stale">,
+      run: this.readRun(text(row, "run_id")),
+    }));
+    const recordedOrder = optional(batch, "group_order");
+    return {
+      batchId,
+      startedAt: text(batch, "started_at"),
+      finishedAt: optional(batch, "finished_at"),
+      status: text(batch, "status") as StoredBatch["status"],
+      cancelledDispatch: Number(batch["cancelled"]) === 1,
+      groupOrder: recordedOrder === null
+        ? [...new Set(rows.map((row) => row.groupName))]
+        : (JSON.parse(recordedOrder) as string[]),
+      rows,
+    };
   }
 
   recordRun(record: Omit<StoredRun, "stale">): void {
@@ -2180,6 +2267,30 @@ export class WorkspaceStore {
 
   latestRun(caseUuid: string): StoredRun | null {
     return this.listRuns(caseUuid)[0] ?? null;
+  }
+
+  latestRunRows(caseUuid: string): readonly StoredRun[] {
+    const latest = this.latestRun(caseUuid);
+    return latest === null ? [] : this.runRows(latest.runId);
+  }
+
+  runRows(runId: string): readonly StoredRun[] {
+    const together = this.#prepare(
+      `SELECT rows.run_id
+         FROM batch_rows AS chosen
+         JOIN runs AS ran ON ran.run_id = chosen.run_id
+         JOIN batch_rows AS rows ON rows.batch_id = chosen.batch_id
+         JOIN runs AS sibling ON sibling.run_id = rows.run_id
+        WHERE chosen.run_id = ? AND sibling.case_uuid = ran.case_uuid AND sibling.revision_id = ran.revision_id
+     ORDER BY rows.position`,
+    ).all(runId) as SqlRow[];
+    const chosen = this.readRun(runId);
+    if (chosen === null) return [];
+    return together.length === 0
+      ? [chosen]
+      : together
+          .flatMap((row) => this.readRun(text(row, "run_id")) ?? [])
+          .filter((run) => run.runId === runId || run.datasetRowId !== chosen.datasetRowId);
   }
 
   /**

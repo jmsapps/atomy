@@ -1,39 +1,65 @@
-# Exchange a saved case
+# Share a project with a teammate
 
-1. Open **Project ▸ Import and export**. Choose the case under **Case to export**, then **Review case export**.
-2. Review the saved YAML for private text or values. Choose **Download reviewed ZIP**.
-3. In the recipient's Atomy, choose the ZIP under **Import case ZIP**. Make any decisions it asks for, then choose **Confirm import**. Nothing is written before that.
-4. Go back to **Cases** and click **Run** on the imported case. Confirm the destination when asked.
-5. If values are missing, **Saved values this run needs** lists each one with its site, field and the cases using it. Pick a saved value or create one for each field, then choose **Continue run**.
-6. The recipient can edit and export the case again. Importing it back shows **Update**, or a conflict you can combine when both sides edited.
+Everything a teammate needs to run your tests travels in one `.atomy` file.
 
-A package holds the case, the blocks and table it uses, approved baseline images, history and the group name. It holds references to saved values, never the values or their local names. Run results stay local; Reports has its own export.
+## Send it
 
-**Export project workbook** carries the same definitions without images. If an import says baseline images are missing, supply the ZIP in that review.
+1. Open the project and choose **Project ▸ Export project bundle**.
+2. Check the names and counts. Open **Review sites and test data** and look for private text.
+3. Choose **Download bundle** and send the file.
 
-A block that follows latest travels as the revision it resolved to. A pinned block travels as the pinned revision. If you already have the block, your active revision changes only when you choose **Use incoming** for it.
+The bundle holds your saved cases and blocks, the exact block versions they use, their
+tables, approved reference images and history. Saved values, personal suites, settings, run
+results and unfinished work stay with you. If a case has unsaved edits, the page says so and
+the last saved version is included.
 
-## Reset between M6 practice runs
+## Receive it
 
-1. Stop Atomy.
-2. Delete the recipient's practice workspace file and its `.files` folder beside it.
-3. Start Atomy again with the same `--workspace` path. It opens empty, with no bound values.
+1. Open your project and choose **Project ▸ Import project bundle**. Choose the file.
+2. Read the summary, then choose **Review changes**.
+3. Answer each question by choosing the **Current** or **Incoming** card. You only see changes
+   that clash with yours. Blocks come before the cases that use them. **← Back** changes an
+   earlier answer.
+4. Check the list and choose **Confirm import**. Nothing is written before that.
 
-This leaves saved values in place. If the machine should forget them, follow the last step of [Saved values](saved-values.md) first.
+New cases start in the sender's groups. Cases you already have stay where you put them.
+Cases, groups and suites that are not in the file are left alone.
 
-## Rejected imports
+When you run an imported case, Atomy confirms the destination, then lists any missing values
+with their site, field and the cases that use them. Each value is asked for once.
+
+## Send it back
+
+Edit and save, then export the project again. The first person sees only what changed.
+When both of you edited a case, separate edits are combined and competing edits become
+questions. Importing the same file twice changes nothing.
+
+## Practise both sides
+
+Use two libraries made from the same starting point.
+
+```sh
+node practice/m7/seed-practice-library.mjs ./alice.sqlite
+node server/cli.js --workspace ./alice.sqlite
+```
+
+Export **Customer Portal**. Stop Atomy, start it with `--workspace ./bob.sqlite`, create a
+project and import the file. Change something in each library and swap bundles again.
+
+From a source checkout, use `fixtures/m7` instead of `practice/m7` and `npm start --`
+instead of `node server/cli.js`.
+
+To reset, stop Atomy and delete both libraries with their `.files` folders. Saved values stay
+in the vault until you remove them in [Saved values](saved-values.md).
+
+## When a file is refused
 
 | What is wrong | What happens |
 |---|---|
-| A file was altered, or a dependency or approved image is missing | The ZIP is refused and nothing is written. |
-| A page destination carries a user name or password, or is not a web address | The export or import is refused. |
-| The library or a draft changed after the review | **Confirm import** is refused. Review again. |
-| The review is cancelled | Nothing is written. |
-| The same or an older revision returns | Nothing is published. |
+| The file is damaged, was altered or is missing something it needs | It is refused and nothing is written. |
+| It is an Excel file downloaded from a run | It is refused. Results are for reading and cannot be imported. |
+| It is not from Atomy | It is refused. |
+| The project changed during the review | **Confirm import** stops. Choose **Refresh review**. |
+| Approved screenshots are missing | The review asks for the bundle that has them. |
 
-For automated verification, use a fresh pair of fixture ports if your practice apps are already running:
-
-```sh
-npm run build:gui
-ATOMY_TEST_ALT_VITE_URL=http://127.0.0.1:18752 ATOMY_TEST_VITE_URL=http://127.0.0.1:15175 npm run test:e2e -- tests/e2e/case-package.spec.ts tests/e2e/block-exchange.spec.ts
-```
+Files from earlier versions of Atomy still open and are converted first.

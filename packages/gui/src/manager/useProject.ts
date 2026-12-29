@@ -21,12 +21,6 @@ import { useCallback, useEffect, useState } from "react";
 import type { VaultView } from "../workspace/VaultNotice.js";
 import { useServerEvents, type Server } from "./useServer.js";
 
-export interface ExportResult {
-  readonly folder: string;
-  readonly workbook: string;
-  readonly cases: readonly { tcid: string; folder: string; images: number }[];
-}
-
 interface Browsers {
   readonly installations: readonly BrowserInstallation[];
   readonly settings: BrowserSettings;
@@ -81,10 +75,7 @@ export interface ProjectState extends ProjectContents {
   readonly revealed: { readonly valueId: string; readonly value: string } | null;
   readonly browsers: Browsers | null;
   readonly windowOpen: boolean;
-  readonly exporting: { readonly done: number; readonly total: number; readonly tcid: string } | null;
-  readonly exported: ExportResult | null;
   hideRevealed(): void;
-  clearExport(): void;
 }
 
 export function useProject(server: Server): ProjectState {
@@ -97,8 +88,6 @@ export function useProject(server: Server): ProjectState {
   const [revealed, setRevealed] = useState<ProjectState["revealed"]>(null);
   const [browsers, setBrowsers] = useState<Browsers | null>(null);
   const [windowOpen, setWindowOpen] = useState(false);
-  const [exporting, setExporting] = useState<ProjectState["exporting"]>(null);
-  const [exported, setExported] = useState<ExportResult | null>(null);
 
   const keep = (change: Partial<ProjectContents>): void =>
     setContents((held) => ({ ...held, ...change }));
@@ -159,18 +148,12 @@ export function useProject(server: Server): ProjectState {
         return setBrowsers(event);
       case "status":
         return setWindowOpen(event.target === "open");
-      case "export-progress":
-        return setExporting(event);
-      case "export-finished":
-        setExporting(null);
-        return setExported(event);
       default:
         return;
     }
   });
 
   const hideRevealed = useCallback(() => setRevealed(null), []);
-  const clearExport = useCallback(() => setExported(null), []);
   const { connected, sendQuietly } = server;
 
   useEffect(() => {
@@ -180,7 +163,6 @@ export function useProject(server: Server): ProjectState {
   useEffect(() => {
     setContents({ ...EMPTY, projectId });
     setProgress(null);
-    setExported(null);
     if (!connected || projectId === null) return;
     void sendQuietly({ type: "list-cases" });
     void sendQuietly({ type: "list-datasets" });
@@ -199,9 +181,6 @@ export function useProject(server: Server): ProjectState {
     revealed,
     browsers,
     windowOpen,
-    exporting,
-    exported,
     hideRevealed,
-    clearExport,
   };
 }

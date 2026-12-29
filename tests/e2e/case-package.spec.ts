@@ -1,23 +1,28 @@
 import { expect, test } from "@playwright/test";
 import { startEditor } from "../support/editor.js";
 import {
-  downloadCase,
+  bundleFile,
+  choice,
+  chooseBundle,
+  confirmImport,
   editCase,
   expectOutcome,
+  exportBundle,
   goBack,
-  openExchange,
-  reviewCaseExport,
+  openBundle,
+  openTool,
+  reviewChanges,
   runCase,
   saveCase,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { writeCasePackage } from "../../packages/backend/src/case-package.js";
 import {
-  commitPackageImport, graphFor, openImport, readGraphPackage, reviewImport, WorkspaceStore, writeGraphPackage,
+  bundleContents, importBundle, openBundle as openSession, readBundleFile, reviewBundle, WorkspaceStore,
+  writeProjectBundle,
 } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
 
@@ -45,15 +50,16 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       source.store.saveSnapshot(uuid, login(uuid));
       const original = source.store.readActive(uuid)!;
       source.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-      await openExchange(page, source);
-      const zip = await downloadCase(page, "LOGIN-001");
-      await openExchange(page, target);
-      await page.getByLabel("Import case ZIP").setInputFiles(zip);
-      await page.getByRole("button", { name: "Cancel import", exact: true }).last().click();
+      const bundle = await exportBundle(page, source);
+      await openBundle(page, target, bundle);
+      await reviewChanges(page);
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(page.getByRole("tab", { name: /^Cases/ })).toBeVisible();
       expect(target.store.listCases(target.workspaceId)).toHaveLength(0);
-      await page.getByLabel("Import case ZIP").setInputFiles(zip);
-      await page.getByRole("button", { name: "Confirm import" }).click();
-      await expect(page.getByText("Case package imported: LOGIN-001 added.")).toBeVisible();
+      await openTool(page, "Import project bundle");
+      await chooseBundle(page, bundle);
+      await reviewChanges(page);
+      await confirmImport(page, "1 added.");
       expect(target.store.readActive(uuid)).toEqual(original);
       target.recorder.setCredentials({ username: "reviewer@example.test", password: "reviewer-practice-password" });
       target.store.setWorkspaceStartUrl(target.workspaceId, `${targetUrl}/login`);
@@ -75,32 +81,32 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await page.getByRole("button", { name: "Case details" }).click();
       await page.getByLabel("Case title").fill("Returned edit");
       await saveCase(page);
-      await openExchange(page, target);
-      const returned = await downloadCase(page, "LOGIN-001");
+      const returned = await exportBundle(page, target);
       for (const name of ["Alice v2", "Alice v3", "Alice v4"]) {
         source.store.saveSnapshot(uuid, { ...original, name });
       }
-      await openExchange(page, source);
-      await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      const changed = page.getByRole("table", { name: "Changed fields" }).getByRole("row", { name: /LOGIN-001: name/ });
-      await expect(changed).toContainText("Returned edit");
-      await expect(changed).toContainText("Alice v4");
-      await page.getByRole("radio", { name: "Keep mine" }).check();
-      await page.getByRole("button", { name: "Confirm import" }).click();
-      await expect(page.getByText("Case package reviewed. Nothing changed.")).toBeVisible();
-      expect(source.store.getCase(uuid)?.activeNumber).toBe(4);
-      await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      await page.getByRole("radio", { name: "Use incoming" }).check();
-      await page.getByRole("button", { name: "Confirm import" }).click();
-      await expect(page.getByText("Case package imported: LOGIN-001 replaced.")).toBeVisible();
-      expect(source.store.readActive(uuid)?.name).toBe("Returned edit");
-      expect(source.store.history(uuid)).toHaveLength(6);
+      await openBundle(page, source, returned);
+      await expect(page.getByText("1 case", { exact: true })).toBeVisible();
+      await reviewChanges(page);
+      await expect(choice(page, "Current")).toContainText("Alice v4");
+      await expect(choice(page, "Incoming")).toContainText("Returned edit");
+      await choice(page, "Current").click();
+      await confirmImport(page, "1 kept as they were.");
+      expect(source.store.readActive(uuid)?.name).toBe("Alice v4");
       expect(source.store.lineage(source.store.getCase(uuid)!.activeRevisionId!)?.parentRevisionIds).toHaveLength(2);
-      await page.getByLabel("Import case ZIP").setInputFiles(returned);
-      await expect(page.getByText("Older than yours")).toBeVisible();
-      await page.getByRole("button", { name: "Confirm import" }).click();
-      await expect(page.getByText("Case package reviewed. Nothing changed.")).toBeVisible();
-      expect(source.store.history(uuid)).toHaveLength(6);
+      const kept = source.store.history(uuid).length;
+
+      await openBundle(page, source, returned);
+      await expect(page.getByText("Everything in this bundle is already here.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Review changes" })).toHaveCount(0);
+      expect(source.store.history(uuid)).toHaveLength(kept);
+
+      target.store.saveSnapshot(uuid, { ...target.store.readActive(uuid)!, name: "Returned again" });
+      await openBundle(page, source, await exportBundle(page, target));
+      await reviewChanges(page);
+      await choice(page, "Incoming").click();
+      await confirmImport(page, "1 updated.");
+      expect(source.store.readActive(uuid)?.name).toBe("Returned again");
     } finally {
       await Promise.all([source.stop(), target.stop()]);
     }
@@ -120,37 +126,33 @@ test("exports the restored active revision after archive and unarchive (AT-17)",
     const v5 = store.restoreRevision(uuid, v2.revisionId);
     store.setArchived(uuid, true);
     store.setArchived(uuid, false);
-    await openExchange(page, editor);
-    await reviewCaseExport(page, "LOGIN-001");
-    await expect(page.locator("pre").filter({ hasText: v5.revisionId })).toContainText("Original expected behavior");
+    const { graph } = await readBundleFile(readFileSync(await exportBundle(page, editor)));
+    expect(graph.entities.map(({ definition: carried }) => [carried.revisionId, carried.name])).toEqual([[v5.revisionId, "Original expected behavior"]]);
     expect(v5.number).toBe(5);
     expect(store.readRevision(v4.revisionId)?.name).toBe("Fourth");
     expect(store.readRevision(v1.revisionId)?.name).toBe("Login");
   } finally { await editor.stop(); }
 });
 
-test("an unrelated case ID collision can only be kept or copied (AT-13)", async ({ page }) => {
+test("an unrelated case with the same ID is kept apart or added as a copy (AT-13)", async ({ page }) => {
   const editor = await startEditor();
   try {
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Local login");
     editor.store.saveSnapshot(uuid, { ...login(uuid), name: "Local login" });
     const incoming = login(randomUUID());
-    await openExchange(page, editor);
-    await page.getByLabel("Import case ZIP").setInputFiles({
-      name: "case.zip", mimeType: "application/zip", buffer: await writeCasePackage(incoming),
-    });
-    await expect(page.getByRole("radio", { name: "Keep mine" })).toBeVisible();
-    await expect(page.getByRole("radio", { name: "Use incoming" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Confirm import" })).toBeDisabled();
-    await page.getByRole("radio", { name: "Import as copy" }).check();
-    await page.getByLabel("Copy ID for LOGIN-001").fill("LOGIN-002");
-    await page.getByLabel("Copy ID for LOGIN-001").blur();
-    await page.getByRole("button", { name: "Confirm import" }).click();
-    await expect(page.getByText("Case package imported: LOGIN-002 copied.")).toBeVisible();
+    await openBundle(page, editor, bundleFile(await writeCasePackage(incoming), "case.zip"));
+    await expect(page.getByText("made by an earlier version of Atomy")).toBeVisible();
+    await reviewChanges(page);
+    await expect(page.getByText("LOGIN-001 means a different case in this project: Local login.")).toBeVisible();
+    await expect(choice(page, "Current")).toContainText("Keep current");
+    await expect(choice(page, "Incoming")).toContainText("Add as a separate copy");
+    await choice(page, "Incoming").click();
+    await confirmImport(page, "1 added.");
     expect(editor.store.readActive(uuid)?.name).toBe("Local login");
-    const copy = editor.store.findByTcid(editor.workspaceId, "LOGIN-002");
-    expect(copy?.activeNumber).toBe(1);
-    expect(copy?.uuid).not.toBe(incoming.uuid);
+    const copy = editor.store.listCases(editor.workspaceId).find((row) => row.uuid !== uuid)!;
+    expect(copy.activeNumber).toBe(1);
+    expect(copy.tcid).not.toBe("LOGIN-001");
+    expect(copy.uuid).not.toBe(incoming.uuid);
   } finally { await editor.stop(); }
 });
 
@@ -176,58 +178,42 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
       target.saveSnapshot(uuid, { ...current, sections: [{ ...current.sections[0]!, steps }] });
     };
     const pack = async (from: WorkspaceStore, project: string) => {
-      const graph = graphFor(from.libraryRoots(project), from.graphSources());
-      return writeGraphPackage(graph, { readAsset: () => null },
-        { history: from.exportHistory(graph.entities.map((entity) => entity.revisionId)) });
+      const source = { store: from, workspaceId: project, assets: { readAsset: () => null }, secrets: [] };
+      return (await writeProjectBundle(source, bundleContents(source).basis)).bytes;
     };
 
     const values = create("TC-01", [total, check("menu", "Menu")]);
     const order = create("TC-02", [check("dashboard", "Dashboard")]);
     for (let index = 3; index <= 59; index += 1) create(`TC-${String(index).padStart(2, "0")}`, [check("dashboard", "Dashboard")]);
-    const first = openImport(bob, bobWorkspace, await readGraphPackage(await pack(store, workspaceId)));
-    commitPackageImport(bob, bobWorkspace, first, {}, reviewImport(bob, bobWorkspace, first).basis);
+    const first = openSession(bob, bobWorkspace, { fileName: "Alice.atomy", ...(await readBundleFile(await pack(store, workspaceId))) });
+    importBundle(bob, bobWorkspace, first, { picks: {}, accepted: [] }, reviewBundle(bob, bobWorkspace, first).basis);
 
     save(store, values, [{ ...total, expected: "2", screenshot: { area: "viewport" } }]);
     save(bob, values, [{ ...total, expected: "3", screenshot: { area: "fullPage" } }, check("menu", "Menu")]);
     save(store, order, [check("dashboard", "Dashboard"), check("banner", "Banner")]);
     save(bob, order, [check("dashboard", "Dashboard"), check("help", "Help")]);
 
-    await openExchange(page, editor);
-    await page.getByLabel("Import case ZIP").setInputFiles({
-      name: "sample.zip", mimeType: "application/zip", buffer: await pack(bob, bobWorkspace),
-    });
-    await expect(page.locator("#package-summary")).toContainText("57 unchanged");
-    await expect(page.locator("#package-summary")).toContainText("2 conflict(s)");
+    await openBundle(page, editor, bundleFile(await pack(bob, bobWorkspace)));
+    const summary = page.getByRole("region", { name: "Bundle summary" });
+    await expect(summary).toContainText("57 cases");
+    await expect(summary).toContainText("2 changes need your decision.");
 
-    const review = page.getByRole("button", { name: "Review conflicts (2)" });
-    for (const [tcid, label] of [["TC-01", "case TC-01"], ["TC-02", "case TC-02"]] as const) {
-      await review.focus();
-      await page.keyboard.press("Enter");
-      const article = page.getByRole("article", { name: label });
-      await expect(article.getByRole("heading", { name: new RegExp(tcid) })).toBeFocused();
-      await page.keyboard.press("Tab");
-      await expect(article.getByRole("radio", { name: "Keep mine" })).toBeFocused();
-    }
-
-    const competing = page.getByRole("article", { name: "case TC-01" });
-    await competing.getByRole("radio", { name: "Combine changes" }).focus();
-    await page.keyboard.press("Space");
-    await competing.getByRole("radio", { name: /Incoming: 3/ }).focus();
-    await page.keyboard.press("Space");
-    await competing.getByRole("radio", { name: /Incoming: Full page/ }).focus();
-    await page.keyboard.press("Space");
-
-    const parallel = page.getByRole("article", { name: "case TC-02" });
-    await parallel.getByRole("radio", { name: "Combine changes" }).focus();
-    await page.keyboard.press("Space");
-    await parallel.getByRole("button", { name: /Move earlier: .*Help/ }).focus();
+    await page.getByRole("button", { name: "Review changes" }).focus();
     await page.keyboard.press("Enter");
-
+    for (const [tcid, number] of [["TC-01", 1], ["TC-02", 2]] as const) {
+      await expect(page.getByRole("heading", { name: `${tcid} · Case` })).toBeFocused();
+      await expect(page.getByText(`Decision ${number} of 2`)).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expect(choice(page, "Current")).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(choice(page, "Incoming")).toBeFocused();
+      await page.keyboard.press("Enter");
+    }
+    await expect(page.getByRole("heading", { name: "Review import" })).toBeFocused();
     const confirm = page.getByRole("button", { name: "Confirm import" });
-    await expect(confirm).toBeEnabled();
     await confirm.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByText(/Case package imported: TC-01 combined, TC-02 combined\./)).toBeVisible();
+    await expect(page.locator("#import-receipt")).toHaveText("2 combined.");
 
     const combined = store.readActive(values)!.sections[0]!.steps;
     expect(combined.map((step) => step.id)).toEqual(["total"]);
@@ -240,23 +226,21 @@ test("resolves the two conflicts in a 59-case import by keyboard (ST-16.2, TEAM-
   }
 });
 
-test("offers no selective combination without the shared version (ST-16.2)", async ({ page }) => {
+test("compares whole versions when the shared history is missing (ST-16.2)", async ({ page }) => {
   const editor = await startEditor();
   try {
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Login");
     editor.store.saveSnapshot(uuid, login(uuid));
-    await openExchange(page, editor);
-    await page.getByLabel("Import case ZIP").setInputFiles({
-      name: "case.zip", mimeType: "application/zip",
-      buffer: await writeCasePackage({ ...login(uuid), name: "Other login" }),
-    });
-    await expect(page.getByText("Conflict: shared history is unavailable")).toBeVisible();
-    await expect(page.getByRole("radio", { name: "Use incoming" })).toBeVisible();
-    await expect(page.getByRole("radio", { name: "Combine changes" })).toHaveCount(0);
+    await openBundle(page, editor, bundleFile(await writeCasePackage({ ...login(uuid), name: "Other login" }), "case.zip"));
+    await reviewChanges(page);
+    await expect(page.getByText("Atomy cannot see how these versions are related, so compare them as a whole.")).toBeVisible();
+    await choice(page, "Incoming").click();
+    await confirmImport(page, "1 updated.");
+    expect(editor.store.readActive(uuid)?.name).toBe("Other login");
   } finally { await editor.stop(); }
 });
 
-test("asks once for what ten uses of Login need and keeps private data out of both formats (ST-18.3, MVP-30)", async ({ page }) => {
+test("asks once for what ten uses of Login need and keeps private data out of the bundle (ST-18.3, MVP-30)", async ({ page }) => {
   const source = await startEditor({ prefillUrl: VITE_URL + "/login" });
   const target = await startEditor({ prefillUrl: VITE_URL + "/login" });
   try {
@@ -303,13 +287,9 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
     bindings.bindCredential({ ...credentials[0]!, id: "cred_" + "c".repeat(32) },
       { localName: "My admin email", handle: "local-email" });
 
-    const graph = graphFor(source.store.libraryRoots(source.workspaceId), source.store.graphSources());
-    await openExchange(page, target);
-    await page.getByLabel("Import case ZIP").setInputFiles({
-      name: "ten.zip", mimeType: "application/zip",
-      buffer: await writeGraphPackage(graph, { readAsset: () => null }),
-    });
-    await page.getByRole("button", { name: "Confirm import" }).click();
+    await openBundle(page, target, await exportBundle(page, source));
+    await reviewChanges(page);
+    await confirmImport(page, "11 added.");
     target.store.setWorkspaceStartUrl(target.workspaceId, `${VITE_URL}/login`);
     await goBack(page);
     await runCase(page, "LOGIN-01");
@@ -340,20 +320,8 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
     await expectOutcome(page, "Passed");
     await expect(panel).toHaveCount(0);
 
-    await openExchange(page, target);
-    const download = async (button: string): Promise<Buffer> => {
-      const waiting = page.waitForEvent("download");
-      await page.getByRole("button", { name: button }).click();
-      return readFileSync((await (await waiting).path())!);
-    };
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load((await download("Export project workbook")) as unknown as ArrayBuffer);
-    await reviewCaseExport(page, "LOGIN-01");
-    const archive = await JSZip.loadAsync(await download("Download reviewed ZIP"));
-    const exported = [
-      JSON.stringify(workbook.worksheets.map((sheet) => sheet.getSheetValues())),
-      ...(await Promise.all(Object.values(archive.files).map((file) => file.async("string")))),
-    ].join("\n");
+    const archive = await JSZip.loadAsync(readFileSync(await exportBundle(page, target)));
+    const exported = (await Promise.all(Object.values(archive.files).map((file) => file.async("string")))).join("\n");
     expect(exported).toContain(email);
     for (const secretText of [PRACTICE_ACCOUNT.email, PRACTICE_ACCOUNT.password, "My admin", "unrelated", "local-email"]) {
       expect(exported).not.toContain(secretText);

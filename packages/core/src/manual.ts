@@ -151,3 +151,48 @@ export function manualRows(
     : rows.map((row) => ({ rowId: row.id, steps: manualSteps(draft, resolve, row) }));
 }
 
+
+export function operationNumbers(definition: CaseDefinition, resolve: BlockResolver): ReadonlyMap<string, string> {
+  const numbers = new Map<string, string>();
+  const blockOf = (step: Step): BlockDefinition | null =>
+    step.kind === "block" && step.blockRef !== undefined ? resolve(step.blockRef) : null;
+
+  const assign = (step: Step, path: string, number: string, depth: number): void => {
+    const block = blockOf(step);
+    if (block === null || depth > MAX_DEPTH) {
+      numbers.set(`${path}/${step.id}`, number);
+      return;
+    }
+    const within = `${path}/${step.occurrenceId ?? step.id}`;
+    for (const child of block.steps) assign(child, within, number, depth + 1);
+  };
+
+  const liveSteps = (block: BlockDefinition) => {
+    const byId = new Map(block.steps.map((step) => [step.id, step]));
+    return resolveInstructions(block)
+      .map(({ operationIds }, index) => ({ index, operations: operationIds.flatMap((id) => byId.get(id) ?? []) }))
+      .filter(({ operations }) => operations.some((step) => step.enabled !== false));
+  };
+
+  const nest = (step: Step, path: string, prefix: string, depth: number): void => {
+    const block = blockOf(step);
+    if (block === null || depth > MAX_DEPTH) return assign(step, path, prefix, depth);
+    const within = `${path}/${step.occurrenceId ?? step.id}`;
+    for (const { index, operations } of liveSteps(block)) {
+      const number = `${prefix}.${index + 1}`;
+      const [first, ...others] = operations;
+      if (others.length === 0) nest(first!, within, number, depth + 1);
+      else for (const operation of operations) assign(operation, within, number, depth + 1);
+    }
+  };
+
+  for (const { sectionId, number, operations } of numberedSteps(definitionToDraft(definition))) {
+    const path = `${definition.uuid}/${sectionId}`;
+    operations.forEach((step, index) => {
+      const block = blockOf(step);
+      if (block === null || liveSteps(block).length === 1) assign(step, path, `${number}`, 1);
+      else nest(step, path, operations.length === 1 ? `${number}` : `${number}.${index + 1}`, 1);
+    });
+  }
+  return numbers;
+}

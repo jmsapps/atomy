@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addressAt, pathOf, type Address, type Page } from "./addresses.js";
 
-const COLLECTIONS: readonly Page[] = ["cases", "blocks", "suites", "details", "values", "data", "runs", "exchange", "settings"];
+const COLLECTIONS: readonly Page[] = ["cases", "blocks", "suites", "details", "values", "data", "runs", "import", "export", "settings"];
 const ITEMS: readonly Page[] = ["editor", "block", "history", "revisions", "run", "batch"];
 
 describe("page addresses", () => {

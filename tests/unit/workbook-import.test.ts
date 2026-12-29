@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  commitPackageImport,
-  openImport,
+  importBundle,
+  openBundle,
+  readBundleFile,
   readDefinitionWorkbook,
-  reviewImport,
+  reviewBundle,
   WorkspaceStore,
   type DefinitionWorkbook,
 } from "@atomy/backend";
@@ -34,12 +35,11 @@ async function reasons(sheets: readonly SheetRows[]): Promise<string> {
 
 describe("reading executable rows (XLSX-02, ST-17.2)", () => {
   it("opens the specification example from YAML alone and imports it once", async () => {
-    const reading = await read([sheet(SPEC_YAML)]);
-    if (!reading.ok) throw new Error(JSON.stringify(reading.problems));
-    const session = openImport(store, workspaceId, reading.graph, reading.placement);
+    const received = { fileName: "cases.xlsx", ...(await readBundleFile(await workbookBytes([sheet(SPEC_YAML)]))) };
+    const session = openBundle(store, workspaceId, received);
     expect(store.listCases(workspaceId)).toEqual([]);
 
-    commitPackageImport(store, workspaceId, session, {}, reviewImport(store, workspaceId, session).basis);
+    importBundle(store, workspaceId, session, { picks: {}, accepted: [] }, reviewBundle(store, workspaceId, session).basis);
     const [row] = store.listCases(workspaceId);
     expect(row!.tcid).toBe("0007");
     expect(store.listGroups(workspaceId).map((group) => group.name)).toEqual(["Login"]);
@@ -48,8 +48,8 @@ describe("reading executable rows (XLSX-02, ST-17.2)", () => {
       expectedResult: "The Sign in heading is visible.", operationIds: ["open", "heading"],
     }]);
 
-    const again = openImport(store, workspaceId, reading.graph, reading.placement);
-    expect(reviewImport(store, workspaceId, again).items[0]).toMatchObject({ outcome: "unchanged", choice: "skip" });
+    expect(reviewBundle(store, workspaceId, openBundle(store, workspaceId, received)))
+      .toMatchObject({ unchanged: { case: 1 }, changes: [], decisions: [], ready: true });
   });
 
   it.each([

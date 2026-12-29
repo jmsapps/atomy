@@ -1,16 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 import { WorkspaceStore } from "@atomy/backend";
-import ExcelJS from "exceljs";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import {
+  downloadRun,
   editCase,
   expectOutcome,
   goBack,
   insertStep,
-  openExchange,
   openProject,
   runCase,
   saveCase,
@@ -21,6 +20,7 @@ import {
   visibleStep,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { readRunWorkbook } from "../support/run-workbook.js";
 import { PRACTICE_SHEETS, seedPracticeCases, writeWorkbook } from "../support/workbooks.js";
 
 const TARGETS = [
@@ -31,18 +31,10 @@ let editor: RunningEditor;
 let root: string;
 let store: WorkspaceStore;
 
-function filesUnder(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory()
-      ? filesUnder(join(directory, entry.name))
-      : [join(directory, entry.name)],
-  );
-}
-
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-report-e2e-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store, reportsRoot: join(root, "reports") });
+  editor = await startEditor({ store });
   editor.recorder.setArtifactsRoot(join(root, "previews"));
 });
 
@@ -51,6 +43,8 @@ test.afterEach(async () => {
   store.close();
   rmSync(root, { recursive: true, force: true });
 });
+
+const uuidOf = (tcid: string): string => store.findByTcid(editor.workspaceId, tcid)!.uuid;
 
 async function automateLoginCase(page: Page, targetUrl: string): Promise<void> {
   await seedPracticeCases(store, editor.workspaceId, await writeWorkbook(join(root, "book.xlsx"), PRACTICE_SHEETS));
@@ -93,18 +87,9 @@ async function runLogin(page: Page): Promise<void> {
   await expect(page.locator("#run-outcome")).toContainText(/Passed|Failed|Incomplete/, { timeout: 90_000 });
 }
 
-async function exportCases(page: Page, tcids: readonly string[]): Promise<string> {
-  await openExchange(page, editor);
-  await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
-  for (const tcid of tcids) await page.getByRole("checkbox", { name: `Include ${tcid}` }).check();
-  await page.getByRole("button", { name: "Export the report folder" }).click();
-  await expect(page.locator("#export-result")).toBeVisible({ timeout: 60_000 });
-  return (await page.locator("#export-folder").textContent())!.trim();
-}
-
 for (const target of TARGETS) {
   test.describe(`${target.name} import, run and export (ST-11.4, AT-19)`, () => {
-    test("exports a mixed selection that still works after it is moved (AT-18)", async ({ page }) => {
+    test("downloads one file that still reads after it is moved and Atomy is closed (AT-18)", async ({ page }) => {
       await automateLoginCase(page, target.url);
       await recordAfterLastStep(page);
       await editor.panel.press("Take Screenshot");
@@ -114,51 +99,25 @@ for (const target of TARGETS) {
       await saveCase(page);
       await runLogin(page);
 
-      const folder = await exportCases(page, ["0007", "0008", "LOGIN-001"]);
-      expect(existsSync(folder)).toBe(true);
+      const downloaded = await downloadRun(page);
+      expect(downloaded.name).toMatch(/^LOGIN-001-run-\d{4}-\d{2}-\d{2}-\d{6}\.xlsx$/);
+      await expect(page.locator("#run-outcome")).toBeVisible();
+      await expect(page.locator("#export-refused")).toHaveCount(0);
 
-      // --- move it somewhere else, then read it with nothing running ------------
-      const moved = join(root, "moved");
-      cpSync(folder, moved, { recursive: true });
-      rmSync(folder, { recursive: true, force: true });
+      const moved = join(root, "elsewhere", downloaded.name);
+      mkdirSync(join(root, "elsewhere"));
+      copyFileSync(downloaded.path, moved);
+      const { evidencePath } = store.latestRun(uuidOf("LOGIN-001"))!.steps.find((step) => step.evidencePath !== undefined)!;
+      await editor.stop();
+      rmSync(evidencePath!);
 
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.readFile(join(moved, "Test-Results.xlsx"));
-      const sheets = workbook.worksheets.map((sheet) => sheet.name);
-      expect(sheets).toEqual(["E2E", "Login"]);
-
-      const e2e = workbook.getWorksheet("E2E")!;
-      expect(e2e.getRow(1).getCell(1).text).toBe("TCID");
-      expect(e2e.getRow(1).getCell(8).text).toBe("Actual Result");
-      // 0007 keeps its leading zero and reports that it never ran.
-      expect(e2e.getRow(2).getCell(1).text).toBe("0007");
-      expect(e2e.getRow(2).getCell(8).text).toContain("Not executed");
-
-      const login = workbook.getWorksheet("Login")!;
-      expect(login.getRow(2).getCell(1).text).toBe("LOGIN-001");
-      expect(login.getRow(2).getCell(8).text).toMatch(/Passed|Failed|Incomplete/);
-      expect(login.getRow(2).getCell(9).text).toContain("kind: case");
-
-      // Every case has its documents, and every link inside resolves.
-      for (const relative of ["e2e/0007", "e2e/0008", "login/login-001"]) {
-        expect(existsSync(join(moved, relative, "Instructions.md"))).toBe(true);
-        const results = join(moved, relative, "Results.md");
-        expect(existsSync(results)).toBe(true);
-        const text = readFileSync(results, "utf8");
-        for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) {
-          expect(link!.startsWith("/")).toBe(false);
-          expect(/^[a-z]+:\/\//.test(link!)).toBe(false);
-          expect(existsSync(join(moved, relative, link!))).toBe(true);
-        }
-      }
-
-      expect(filesUnder(join(moved, "login/login-001")).filter((path) => path.endsWith(".png"))).toHaveLength(1);
-
-      // AT-18: neither session value appears anywhere in the folder.
-      for (const path of filesUnder(moved)) {
-        const bytes = readFileSync(path);
-        expect(bytes.includes(Buffer.from(PRACTICE_ACCOUNT.password))).toBe(false);
-        expect(bytes.includes(Buffer.from(PRACTICE_ACCOUNT.email))).toBe(false);
+      const workbook = await readRunWorkbook(moved);
+      expect(workbook.sheets).toEqual(["Summary", "Run details"]);
+      expect(workbook.summary.slice(0, 2)).toEqual(["LOGIN-001", "DRS-2001"]);
+      expect(workbook.summary[7]).toMatch(/Passed|Failed|Incomplete/);
+      expect(workbook.pictures).toBe(1);
+      for (const secret of [PRACTICE_ACCOUNT.password, PRACTICE_ACCOUNT.email, root, process.cwd()]) {
+        expect(workbook.everything.includes(secret)).toBe(false);
       }
     });
 
@@ -197,24 +156,15 @@ for (const target of TARGETS) {
         "The check passed, but the screenshot could not be taken: a saved value shown on this page could not be hidden from the picture.";
       await expect(page.getByRole("table", { name: "Run results" })).toContainText(reason);
 
-      const folder = await exportCases(page, ["LOGIN-001"]);
-      expect(readFileSync(join(folder, "login/login-001", "Results.md"), "utf8")).toContain(reason);
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.readFile(join(folder, "Test-Results.xlsx"));
-      expect(workbook.getWorksheet("Login")!.getRow(2).getCell(8).text).toContain(reason);
-      expect(filesUnder(join(folder, "login/login-001")).some((path) => path.endsWith(".png"))).toBe(false);
+      const workbook = await readRunWorkbook((await downloadRun(page)).path);
+      expect(workbook.summary[7]).toContain(reason);
+      expect(workbook.steps.some((step) => step[8]!.includes(reason))).toBe(true);
+      expect(workbook.pictures).toBe(0);
     });
   });
 }
 
-test("opens the exported folder from the run page, and explains when it is gone", async ({ page }) => {
-  await editor.stop();
-  const opened: string[] = [];
-  editor = await startEditor({
-    store,
-    reportsRoot: join(root, "reports"),
-    openFolder: async (folder) => void opened.push(folder),
-  });
+test("the run page stays put while it downloads, and explains a download that fails", async ({ page }) => {
   seedCase(editor, {
     tcid: "OPEN-1",
     name: "Sign-in page",
@@ -226,18 +176,33 @@ test("opens the exported folder from the run page, and explains when it is gone"
   await openProject(page, editor);
   await runCase(page, "OPEN-1");
   await expectOutcome(page, "Passed");
-  const openFolder = page.getByRole("button", { name: "Open folder" });
-  await expect(openFolder).toHaveCount(0);
+  const button = page.getByRole("button", { name: "Export this run" });
+  const refused = page.locator("#export-refused");
 
-  await page.getByRole("button", { name: "Export this run" }).click();
-  await openFolder.click();
-  const folder = (await page.locator("#export-folder").textContent())!.trim();
-  await expect.poll(() => opened).toEqual([folder]);
-  await page.setViewportSize({ width: 1280, height: 620 });
-  await page.screenshot({ path: test.info().outputPath("open-folder.png") });
+  await page.route("**/run-workbook?*", (route) => route.abort());
+  await button.click();
+  await expect(refused).toHaveText("The file could not be downloaded. Check that Atomy is running, then try again.");
+  await expectOutcome(page, "Passed");
+  await page.unroute("**/run-workbook?*");
 
-  rmSync(folder, { recursive: true });
-  await openFolder.click();
-  await expect(page.locator("#editor-error")).toContainText("This report folder was moved or deleted.");
-  expect(opened).toEqual([folder]);
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/run-workbook?*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const downloading = page.waitForEvent("download");
+  await button.click();
+  await expect(button).toBeDisabled();
+  await expect(refused).toHaveCount(0);
+  release();
+  const custom = join(root, "My results.xlsx");
+  await (await downloading).saveAs(custom);
+  await expect(button).toBeEnabled();
+  expect((await readRunWorkbook(custom)).summary[0]).toBe("OPEN-1");
+  await page.unroute("**/run-workbook?*");
+
+  store.deleteRun(store.latestRun(uuidOf("OPEN-1"))!.runId);
+  await button.click();
+  await expect(refused).toHaveText("That run is no longer in this project.");
 });

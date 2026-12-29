@@ -9,7 +9,7 @@ Start the synthetic customer administration app with `npm run fixtures:vite` and
 | Email | `qa@example.test` |
 | Password | `practice-password` |
 
-A second synthetic account for case exchange is `reviewer@example.test` with password `reviewer-practice-password`. Other pairs are rejected: a blank field reports *Email and password are required.* and
+A second synthetic account for sharing with a teammate is `reviewer@example.test` with password `reviewer-practice-password`. Other pairs are rejected: a blank field reports *Email and password are required.* and
 a wrong password reports *Those credentials were not accepted.*
 
 The app seeds fourteen invented customers, `CUS-0001` to `CUS-0014`,

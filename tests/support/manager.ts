@@ -2,6 +2,12 @@ import { newUuid, type CaseDefinition, type CredentialReference, type Step } fro
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { RunningEditor } from "./editor.js";
 
+interface FilePayload {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly buffer: Buffer;
+}
+
 type SeedStep = Omit<Step, "enabled"> & { readonly enabled?: boolean };
 
 export interface SeedCase {
@@ -58,7 +64,7 @@ export async function showCollection(page: Page, name: "Cases" | "Blocks" | "Sui
 
 export async function openTool(
   page: Page,
-  name: "Project details" | "Saved values" | "Datasets" | "Run history" | "Import and export",
+  name: "Project details" | "Saved values" | "Datasets" | "Run history" | "Import project bundle" | "Export project bundle",
 ): Promise<void> {
   await chooseFromMenu(page, "Project", name);
 }
@@ -144,23 +150,39 @@ export async function editCaseDetails(page: Page, tcid: string): Promise<void> {
   await expect(page.locator("#case-title")).toBeVisible();
 }
 
-export async function openExchange(page: Page, editor: RunningEditor): Promise<void> {
+export async function exportBundle(page: Page, editor: RunningEditor): Promise<string> {
   await openProject(page, editor);
-  await openTool(page, "Import and export");
-}
-
-export async function reviewCaseExport(page: Page, tcid: string): Promise<void> {
-  const cases = page.getByLabel("Case to export");
-  const option = cases.locator("option").filter({ hasText: `${tcid} · ` });
-  await cases.selectOption(await option.getAttribute("value"));
-  await page.getByRole("button", { name: "Review case export" }).click();
-}
-
-export async function downloadCase(page: Page, tcid: string): Promise<string> {
-  await reviewCaseExport(page, tcid);
+  await openTool(page, "Export project bundle");
   const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
+  await page.getByRole("button", { name: "Download bundle" }).click();
   return (await downloading).path();
+}
+
+export async function openBundle(page: Page, editor: RunningEditor, file: string | FilePayload): Promise<void> {
+  await openProject(page, editor);
+  await openTool(page, "Import project bundle");
+  await chooseBundle(page, file);
+}
+
+export async function chooseBundle(page: Page, file: string | FilePayload): Promise<void> {
+  await page.getByLabel("Project bundle").setInputFiles(file);
+}
+
+export function bundleFile(buffer: Buffer, name = "Shared.atomy"): FilePayload {
+  return { name, mimeType: "application/octet-stream", buffer };
+}
+
+export function choice(page: Page, side: "Current" | "Incoming"): Locator {
+  return page.getByRole("button", { name: new RegExp(`^${side}`) });
+}
+
+export async function reviewChanges(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Review changes" }).click();
+}
+
+export async function confirmImport(page: Page, receipt: string): Promise<void> {
+  await page.getByRole("button", { name: "Confirm import" }).click();
+  await expect(page.locator("#import-receipt")).toHaveText(receipt);
 }
 
 export function neededValues(page: Page): Locator {
@@ -175,11 +197,21 @@ export async function saveNeededValue(page: Page, field: string, value: string, 
   await group.getByLabel("New value").fill(value);
 }
 
-export async function exportNewestBatch(page: Page): Promise<string> {
+export async function downloadRun(page: Page): Promise<{ readonly path: string; readonly name: string }> {
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export this run" }).click();
+  const download = await downloading;
+  return { path: await download.path(), name: download.suggestedFilename() };
+}
+
+export async function downloadResults(page: Page): Promise<{ readonly path: string; readonly name: string }> {
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export results" }).click();
+  const download = await downloading;
+  return { path: await download.path(), name: download.suggestedFilename() };
+}
+
+export async function openNewestBatch(page: Page): Promise<void> {
   await openTool(page, "Run history");
   await page.getByRole("list", { name: "Saved batches" }).getByRole("button").first().click();
-  await page.getByRole("button", { name: "Export these results" }).click();
-  const folder = page.getByRole("status").filter({ hasText: "Report folder:" }).locator("code");
-  await expect(folder).toBeVisible({ timeout: 60_000 });
-  return (await folder.textContent())!.trim();
 }

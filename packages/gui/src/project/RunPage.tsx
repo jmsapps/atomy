@@ -1,17 +1,15 @@
 import type { ReactNode } from "react";
+import { useResultsDownload } from "../manager/useResultsDownload.js";
 import type { CaseRun } from "../manager/useRuns.js";
-import type { ExportResult } from "../manager/useProject.js";
 import { RunResultPanel } from "../workspace/RunResultPanel.js";
-import { ReportFolder } from "./ReportFolder.js";
 import { ToolPage } from "./ToolPage.js";
 
-export function RunPage({ run, running, paused, busy, back, exported, vaultNotice, missingValues, onBack, onCancel, onResume, onAgain, onEditStep, onExport, onOpenFolder }: {
+export function RunPage({ run, running, paused, busy, back, vaultNotice, missingValues, onBack, onCancel, onResume, onAgain, onEditStep }: {
   run: CaseRun;
   running: boolean;
   paused: string | null;
   busy: boolean;
   back: string;
-  exported: ExportResult | null;
   vaultNotice: ReactNode;
   missingValues: ReactNode;
   onBack(): void;
@@ -19,11 +17,10 @@ export function RunPage({ run, running, paused, busy, back, exported, vaultNotic
   onResume(): void;
   onAgain(): void;
   onEditStep(stepId: string, occurrence?: string): void;
-  onExport(runId: string): void;
-  onOpenFolder(folder: string): void;
 }): ReactNode {
   const { summary, target } = run;
   const active = running && !run.past;
+  const { exporting, refusal, exportResults } = useResultsDownload();
   const facts = [
     target.tcid,
     ...(run.revisionNumber === null ? [] : [`v${run.revisionNumber}`]),
@@ -44,7 +41,7 @@ export function RunPage({ run, running, paused, busy, back, exported, vaultNotic
           ) : (
             <>
               {summary !== null && (
-                <button type="button" className="ghost" disabled={busy} onClick={() => onExport(summary.runId)}>
+                <button type="button" className="ghost" disabled={exporting} onClick={() => void exportResults({ run: summary.runId })}>
                   Export this run
                 </button>
               )}
@@ -65,7 +62,7 @@ export function RunPage({ run, running, paused, busy, back, exported, vaultNotic
             <button type="button" id="resume-run" onClick={onResume}>Continue</button>
           </div>
         )}
-        {exported !== null && <ReportFolder folder={exported.folder} busy={busy} onOpen={onOpenFolder} />}
+        {refusal !== null && <p className="notice bad" role="alert" id="export-refused">{refusal}</p>}
         {summary === null && run.missing.length === 0 && !active && vaultNotice}
         {run.missing.length > 0 && !active ? (
           missingValues

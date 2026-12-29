@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { WorkspaceStore } from "@atomy/backend";
 import type { Step } from "@atomy/core";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -10,10 +10,13 @@ import { resolve } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import {
   caseRow,
+  downloadResults,
+  downloadRun,
   editCase,
   expandCase,
   expectOutcome,
   goBack,
+  openNewestBatch,
   openProject,
   openTool,
   runCase,
@@ -23,6 +26,8 @@ import {
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
+import { readBatchWorkbook } from "../support/batch-workbook.js";
+import { readRunWorkbook } from "../support/run-workbook.js";
 
 const CLI = resolve(process.cwd(), "packages/backend/dist/cli.js");
 
@@ -40,11 +45,6 @@ function signedInValues(): void {
 async function openCaseHistory(page: Page, tcid: string): Promise<void> {
   await (await expandCase(page, tcid)).getByRole("button", { name: "Run history", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Run history" })).toBeVisible();
-}
-
-async function openNewestBatch(page: Page): Promise<void> {
-  await openTool(page, "Run history");
-  await page.getByRole("list", { name: "Saved batches" }).getByRole("button").first().click();
 }
 
 test.beforeEach(async () => {
@@ -102,7 +102,7 @@ test.describe("run records and staleness (ST-7.4)", () => {
     await openProject(page, editor);
     const row = caseRow(page, "LOGIN-001");
     await expect(row).toContainText("v5");
-    await expect(row).toContainText("Passed · old");
+    await expect(row).toContainText("Passed · v4");
 
     await openCaseHistory(page, "LOGIN-001");
     await page.getByRole("button", { name: /^Open run from/ }).click();
@@ -363,6 +363,7 @@ test("cancels a running batch and keeps it with its project (ST-14.2, MVP-15)", 
   const progress = page.getByRole("group", { name: "Batch progress" });
   await expect(progress).toContainText("Running B-SLOW, step 2 of 2", { timeout: 20_000 });
   await expect(progress).toContainText("1 of 5 cases");
+  await expect(page.getByRole("button", { name: "Export results" })).toHaveCount(0);
   await page.getByRole("button", { name: "Open result A-PASS" }).click();
   await expectOutcome(page, "Passed");
   await expect.poll(() => store.listBatches(editor.workspaceId)[0]?.rows.filter((row) => row.state === "completed").length, { timeout: 20_000 }).toBe(2);
@@ -388,6 +389,10 @@ test("cancels a running batch and keeps it with its project (ST-14.2, MVP-15)", 
   await expect(rows.getByRole("row").filter({ hasText: "A-PASS" })).toContainText("Passed");
   await expect(rows.getByRole("row").filter({ has: page.getByText("Cancelled", { exact: true }) })).toContainText("-SLOW");
   await expect(rows.getByRole("row").filter({ hasText: "E-QUEUED" })).toContainText("Not executed");
+  const workbook = await readBatchWorkbook((await downloadResults(page)).path);
+  const results = workbook.cases("Ungrouped");
+  expect(results.map(([id]) => id)).toEqual(["A-PASS", "B-SLOW", "C-SLOW", "D-SLOW", "E-QUEUED"]);
+  expect(results[4]![7]).toMatch(/^Not executed/);
   expect(store.listWorkspaces().flatMap((project) => store.listBatches(project.id))).toHaveLength(1);
 });
 
@@ -464,8 +469,7 @@ for (const { name, order } of [
 ] as const) {
   test(`cancelling ${name} agrees in the store, UI, report and CLI after a restart (ST-22.4)`, async ({ page }) => {
     store.setArchived(caseUuid, true);
-    const reportsRoot = join(root, "reports");
-    editor = await startEditor({ store, reportsRoot });
+    editor = await startEditor({ store });
     for (const [index, kind] of order.entries()) {
       seedSteps(`${"ABC"[index]}-${kind.toUpperCase()}`, [OPEN, kind === "slow" ? NEVER : SHOWN]);
     }
@@ -478,7 +482,7 @@ for (const { name, order } of [
     await progress.getByRole("button", { name: "Cancel run" }).click();
     await expect(progress).toHaveCount(0);
     await editor.stop();
-    editor = await startEditor({ store, reportsRoot });
+    editor = await startEditor({ store });
 
     const batch = store.listBatches(editor.workspaceId)[0]!;
     expect([batch.status, batch.cancelledDispatch]).toEqual(["cancelled", true]);
@@ -489,7 +493,6 @@ for (const { name, order } of [
       await openCaseHistory(page, "A-SLOW");
       await page.getByRole("button", { name: /^Open run from/ }).click();
       await expectOutcome(page, wording.slow);
-      await page.getByRole("button", { name: "Export this run" }).click();
     } else {
       await openTool(page, "Run history");
       const saved = page.getByRole("list", { name: "Saved batches" }).getByRole("listitem");
@@ -501,21 +504,146 @@ for (const { name, order } of [
         await expect(rows.nth(index + 1)).toContainText(wording[kind]);
         if (kind === "queued") await expect(rows.nth(index + 1)).toContainText(queuedReason);
       }
-      await page.getByRole("button", { name: "Export these results" }).click();
+      await rows.nth(order.length).getByRole("button", { name: /^Open result/ }).click();
     }
-    const folder = page.getByRole("status").filter({ hasText: "Report folder:" }).locator("code");
-    await expect(folder).toBeVisible({ timeout: 30_000 });
-    const exported = (await folder.textContent())!.trim();
-    const results = (from: string) => readdirSync(from, { recursive: true, encoding: "utf8" }).filter((path) => path.endsWith("Results.md")).sort().map((path) => readFileSync(join(from, path), "utf8"));
-    const documents = results(exported);
-    expect(documents).toHaveLength(order.length);
+    const last = order.at(-1)!;
+    const results = (await readRunWorkbook((await downloadRun(page)).path)).summary[7];
+    expect(results).toContain(wording[last]);
+    if (last === "queued") expect(results).toContain(queuedReason);
     for (const [index, kind] of order.entries()) {
-      expect(documents[index]).toContain(`- Outcome: ${wording[kind]}`);
-      if (kind === "queued") expect(documents[index]).toContain(queuedReason);
-      const out = join(root, `cli-${index}`);
-      const cli = spawnSync(process.execPath, [CLI, "render", "--workspace", file, "--run", batch.rows[index]!.run!.runId, "--out", out, "--json"], { encoding: "utf8" });
+      const cli = spawnSync(process.execPath, [CLI, "render", "--workspace", file, "--run", batch.rows[index]!.run!.runId, "--out", join(root, `cli-${index}`), "--json"], { encoding: "utf8" });
       expect(cli.status, cli.stdout + cli.stderr).toBe(kind === "quick" ? 0 : 2);
-      expect(results(out)[0]).toContain(`- Outcome: ${wording[kind]}`);
+      const { workbook } = JSON.parse(cli.stdout) as { workbook: string };
+      expect((await readRunWorkbook(workbook)).summary[7]).toContain(wording[kind]);
     }
   });
 }
+
+test.describe("the last run inside a case's accordion (ST-27.1, MVP-15)", () => {
+  const TITLE: Step = {
+    id: "title", kind: "assert", enabled: true, property: "text", operator: "equals", expected: "Sign in",
+    target: { role: "heading", name: "Sign in" }, screenshot: { area: "viewport" },
+  };
+  const WRONG: Step = { ...TITLE, id: "wrong", expected: "Dashboard" };
+  const lastRun = (page: Page, tcid: string) => page.getByRole("region", { name: `Last run for ${tcid}`, exact: true });
+  const steps = (page: Page, tcid: string) => lastRun(page, tcid).locator("tbody tr");
+  const showing = (page: Page, tcid: string) => page.getByRole("button", { name: `Details for ${tcid}`, exact: true });
+
+  test("shows every step, opens only pictures in a dialog and keeps the page as it was", async ({ page }) => {
+    const blockUuid = store.createBlock(editor.workspaceId, "FORM", "Enter an email");
+    const block = {
+      schemaVersion: 2 as const, kind: "block" as const, uuid: blockUuid, id: "FORM", name: "Enter an email", inputs: [],
+      steps: [
+        { id: "fill", kind: "action", enabled: true, action: "fill", target: { label: "Email" }, value: "first@example.test" },
+        { id: "kept", kind: "assert", enabled: true, property: "value", operator: "equals", expected: "first@example.test", target: { label: "Email" } },
+      ] as Step[],
+    };
+    const saved = store.saveBlock(blockUuid, { ...block, revisionId: randomUUID() });
+    const use = (id: string): Step => ({
+      id, kind: "block", enabled: true, occurrenceId: id,
+      blockRef: { uuid: blockUuid, revisionId: saved.revisionId, id: "FORM", name: "Enter an email", follow: "latest" },
+    });
+    seedSteps("A-FAIL", [OPEN, TITLE, use("one"), use("two"), WRONG, { ...SHOWN, id: "later" }]);
+    const passing = seedSteps("B-PASS", [OPEN, TITLE]);
+    seedSteps("C-NEVER", [OPEN, SHOWN]);
+    store.setArchived(caseUuid, true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openProject(page, editor);
+    for (const [tcid, outcome] of [["A-FAIL", "Failed"], ["B-PASS", "Passed"]] as const) {
+      await runCase(page, tcid);
+      await expectOutcome(page, outcome);
+      await goBack(page);
+    }
+    const runs = store.findRuns(editor.workspaceId).length;
+
+    await page.getByRole("searchbox", { name: "Search cases" }).fill("-");
+    await page.getByRole("checkbox", { name: "Select B-PASS" }).check();
+    const address = page.url();
+    await showing(page, "A-FAIL").focus();
+    await page.keyboard.press("Enter");
+    await expect(steps(page, "A-FAIL")).toHaveCount(8);
+    await expect(lastRun(page, "A-FAIL")).toContainText("Failed at step 5: Check that the heading “Sign in” reads “Dashboard”.");
+    await expect(lastRun(page, "A-FAIL")).toContainText(/v1 · /);
+    await expect(steps(page, "A-FAIL").filter({ hasText: "Enter “first@example.test”" })).toHaveCount(2);
+    await expect(steps(page, "A-FAIL").nth(6)).toContainText(/Failed.*Dashboard.*Sign in/);
+    await expect(steps(page, "A-FAIL").nth(7)).toContainText("Not executed");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(showing(page, "A-FAIL")).toBeFocused();
+
+    const picture = lastRun(page, "A-FAIL").getByRole("button", { name: /^View screenshot/ }).last();
+    await picture.focus();
+    const scroll = await page.evaluate(() => window.scrollY);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(picture).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
+
+    const pill = caseRow(page, "A-FAIL").locator(".row").getByRole("button", { name: "Failed" });
+    await pill.click();
+    await expect(page.getByRole("tooltip")).toContainText("Failed at step 5");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(page.url()).toBe(address);
+
+    store.saveBlock(blockUuid, {
+      ...block,
+      revisionId: randomUUID(),
+      steps: [{ ...block.steps[0]!, value: "second@example.test" } as Step],
+    });
+    const active = store.readActive(passing)!;
+    store.saveSnapshot(passing, { ...active, revisionId: randomUUID(), sections: [{ ...active.sections[0]!, steps: [OPEN, SHOWN] }] });
+    for (const path of store.latestRun(passing)!.steps.flatMap((step) => step.evidencePath ?? [])) rmSync(path);
+    await page.reload();
+    await expandCase(page, "A-FAIL");
+    await expect(steps(page, "A-FAIL")).toHaveCount(8);
+    await expect(lastRun(page, "A-FAIL")).not.toContainText("second@example.test");
+    await expandCase(page, "B-PASS");
+    await expect(caseRow(page, "B-PASS").locator(".row")).toContainText(/Ready · v2.*Passed · v1/);
+    await expect(steps(page, "B-PASS").last()).toContainText("Expired or removed");
+    await (await expandCase(page, "C-NEVER")).getByText("No runs yet.").waitFor();
+    expect(store.findRuns(editor.workspaceId)).toHaveLength(runs);
+  });
+
+  test("never shows another case's result while switching quickly or after the run is gone", async ({ page }) => {
+    const first = seedSteps("FIRST", [OPEN]);
+    const second = seedSteps("SECOND", [OPEN]);
+    const record = (uuid: string, tcid: string): string => {
+      const runId = randomUUID();
+      store.recordRun({
+        runId, caseUuid: uuid, revisionId: store.getCase(uuid)!.activeRevisionId!, tcid, caseName: tcid,
+        environmentLabel: "Practice", baseUrl: VITE_URL, startedAt: new Date().toISOString(), durationMs: 1,
+        outcome: "blocked", reason: `${tcid} could not start`, datasetRowId: null, profile: null, blockPins: [],
+        steps: [{ stepId: "open", occurrence: `${tcid}/open`, instruction: `Open ${tcid}.`, status: "unexecuted", durationMs: 0 }],
+      });
+      return runId;
+    };
+    record(first, "FIRST");
+    const gone = record(second, "SECOND");
+    const held: (() => void)[] = [];
+    let holding = true;
+    await page.routeWebSocket(/.*/, (socket) => {
+      const real = socket.connectToServer();
+      real.onMessage((message) => {
+        const send = () => socket.send(message);
+        if (holding && String(message).includes('"run-details"')) held.push(send);
+        else send();
+      });
+    });
+    await openProject(page, editor);
+    await showing(page, "FIRST").click();
+    await expect(lastRun(page, "FIRST")).toContainText("FIRST could not start");
+    await expect.poll(() => held.length).toBe(1);
+    await showing(page, "SECOND").click();
+    await expect.poll(() => held.length).toBe(2);
+    holding = false;
+    for (const send of held.reverse()) send();
+    await expect(steps(page, "SECOND")).toHaveText([/Open SECOND\./]);
+    await expect(page.getByText("Open FIRST.")).toHaveCount(0);
+
+    await showing(page, "SECOND").click();
+    store.deleteRun(gone);
+    await showing(page, "SECOND").click();
+    await expect(lastRun(page, "SECOND")).toContainText("The details of this run are no longer available.");
+  });
+});

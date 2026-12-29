@@ -1,16 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
-import { existsSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceStore } from "@atomy/backend";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import {
   caseRow,
+  downloadRun,
   editCase,
   expectOutcome,
-  exportNewestBatch,
   goBack,
   neededValues,
+  openNewestBatch,
   openProject,
   runCase,
   saveCase,
@@ -18,6 +19,7 @@ import {
   stepRows,
 } from "../support/manager.js";
 import { writePocStore } from "../support/poc-store.js";
+import { readRunWorkbook } from "../support/run-workbook.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 async function giveDestination(page: Page, editor: RunningEditor, tcid: string): Promise<void> {
@@ -66,7 +68,7 @@ test("the M7 walkthrough runs a mixed batch on an upgraded copy and reads it off
   const file = join(root, "poc-copy.sqlite");
   writePocStore(file, VITE_URL);
   const store = new WorkspaceStore(file);
-  const editor = await startEditor({ store, reportsRoot: join(root, "reports") });
+  const editor = await startEditor({ store });
   try {
     for (const tcid of ["LOGIN-001", "0007"]) await giveDestination(page, editor, tcid);
     await expect(page.getByText("Needs destination")).toHaveCount(0);
@@ -74,7 +76,8 @@ test("the M7 walkthrough runs a mixed batch on an upgraded copy and reads it off
     await saveNeededValue(page, "Username", PRACTICE_ACCOUNT.email, "practice user");
     await neededValues(page).getByRole("button", { name: "Continue run" }).click();
     await expect(neededValues(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Export these results" })).toBeEnabled({ timeout: 60_000 });
+    await expect(page.getByRole("region", { name: "Batch result" })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("group", { name: "Batch progress" })).toHaveCount(0, { timeout: 60_000 });
     await expect(page.getByRole("table", { name: "Batch rows" }).locator("tbody tr")).toHaveCount(2);
 
     const [batch] = store.listBatches(editor.workspaceId, 1);
@@ -82,14 +85,12 @@ test("the M7 walkthrough runs a mixed batch on an upgraded copy and reads it off
       .toEqual(["0007 incomplete", "LOGIN-001 passed"]);
 
     await openProject(page, editor, "First");
-    const folder = await exportNewestBatch(page);
+    await openNewestBatch(page);
+    await page.getByRole("button", { name: "Open result LOGIN-001", exact: true }).click();
+    const { path } = await downloadRun(page);
     await editor.stop();
-    const moved = join(root, "moved");
-    renameSync(folder, moved);
-    expect(existsSync(join(moved, "Test-Results.xlsx"))).toBe(true);
-    for (const results of ["login/login-001", "ungrouped/0007"]) {
-      expect(existsSync(join(moved, results, "Results.md"))).toBe(true);
-    }
+    const { summary } = await readRunWorkbook(path);
+    expect([summary[0], summary[7]]).toEqual(["LOGIN-001", expect.stringContaining("Passed")]);
   } finally {
     await editor.stop();
     store.close();

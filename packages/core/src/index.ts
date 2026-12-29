@@ -24,6 +24,7 @@ export * from "./provenance.js";
 export * from "./revision-graph.js";
 export * from "./incoming-classification.js";
 export * from "./combine.js";
+export * from "./bundle-exchange.js";
 export * from "./manual.js";
 export * from "./wording.js";
 export * from "./recorder-view.js";

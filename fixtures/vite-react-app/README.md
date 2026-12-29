@@ -16,7 +16,7 @@ npm run dev --workspace @atomy/fixture-vite-react
 
 ## Test data
 
-Use `qa@example.test` / `practice-password` with the fourteen synthetic customer records. A second account, `reviewer@example.test` / `reviewer-practice-password`, is available for case exchange.
+Use `qa@example.test` / `practice-password` with the fourteen synthetic customer records. A second account, `reviewer@example.test` / `reviewer-practice-password`, is available for practising with a teammate's copy.
 
 Both accounts are synthetic and local to this app. Nothing here authenticates against
 anything real, and no password belongs to a person.

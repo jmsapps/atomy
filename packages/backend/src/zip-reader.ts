@@ -2,7 +2,7 @@ import yauzl, { type Entry, type ZipFile } from "yauzl";
 
 export type StagedFiles = Map<string, Buffer>;
 
-const MAX_ENTRIES = 512;
+const MAX_ENTRIES = 20_000;
 /** One folder of known names, then a flat file. No traversal, no absolutes, no links. */
 const SAFE_PATH = /^(manifest\.json|(cases|blocks|datasets|suites)\/[0-9a-zA-Z._-]{1,80}\.yaml|assets\/[0-9a-zA-Z._-]{1,80}\.png)$/;
 

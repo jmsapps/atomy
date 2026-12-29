@@ -1,11 +1,11 @@
 import { WorkspaceStore } from "@atomy/backend";
 import type { CaseDefinition, Step } from "@atomy/core";
 import { expect, test, type Page } from "@playwright/test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { editCase, openProject, openTool, saveCase, stepAction, stepRows } from "../support/manager.js";
+import { editCase, openProject, saveCase, stepAction, stepRows } from "../support/manager.js";
 
 const FILL_EMAIL: Step = {
   id: "fill-email",
@@ -238,25 +238,6 @@ test.describe("reviewed instruction wording (ST-10.5, ST-25.3)", () => {
     const snapshot = JSON.parse(store.findByTcid(editor.workspaceId, "LOGIN-001")!.sourceSnapshot!);
     expect(snapshot.sheet).toBe("Login");
     expect(snapshot.row).toBe(2);
-  });
-
-  test("the instructions carry preconditions, screenshots and steps that are off", async ({ page }) => {
-    await openSeeded(page);
-    await stepRows(page).first().click();
-    await stepAction(page, "Turn off");
-    await expect(stepRows(page).first()).toContainText("Off");
-    await saveCase(page);
-
-    await openProject(page, editor);
-    await openTool(page, "Import and export");
-    await page.getByRole("checkbox", { name: "Include LOGIN-001" }).check();
-    const downloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download Instructions.md" }).click();
-    const lines = readFileSync((await (await downloading).path())!, "utf8").split("\n");
-
-    expect(lines).toContain("- An active test account is available.");
-    expect(lines.find((line) => line.includes("Recent activity"))).toContain("the dashboard");
-    expect(lines.find((line) => line.includes("qa@example.test"))).toContain("(disabled)");
   });
 });
 

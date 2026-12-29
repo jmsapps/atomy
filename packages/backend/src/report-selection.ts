@@ -1,24 +1,31 @@
 import {
+  explainOutcome,
   followsLatest,
+  operationNumbers,
   type BlockDefinition,
   type BlockResolver,
   type CaseDefinition,
   type DatasetDefinition,
-  type HistoryRecord,
   type Step,
 } from "@atomy/core";
-import { dependenciesFor, UNGROUPED } from "./definition-workbook.js";
-import type { StoredRun, WorkspaceStore } from "./workspace-store.js";
+import { UNGROUPED } from "./definition-workbook.js";
+import { stepNumber } from "./report-text.js";
+import type { StoredBatch, StoredRun, WorkspaceStore } from "./workspace-store.js";
 
-/** RUN-03: one case as it was when it ran, with every row it ran as. */
-export interface ReportCase {
+export interface RunSource {
   readonly definition: CaseDefinition;
   readonly groupName: string;
   readonly revisionNumber: number | null;
   readonly runs: readonly StoredRun[];
   readonly resolveBlock: BlockResolver;
   readonly dataset: DatasetDefinition | null;
-  readonly history: readonly HistoryRecord[];
+  readonly removedResults?: number;
+}
+
+export interface BatchSource {
+  readonly projectName: string;
+  readonly startedAt: string;
+  readonly groups: readonly { readonly name: string; readonly cases: readonly RunSource[] }[];
 }
 
 function frozenBlocks(store: WorkspaceStore, definition: CaseDefinition, runs: readonly StoredRun[]): BlockResolver {
@@ -42,68 +49,101 @@ function frozenBlocks(store: WorkspaceStore, definition: CaseDefinition, runs: r
     (followsLatest(binding) ? followed.get(binding.uuid) : undefined) ?? store.readBlockRevision(binding.revisionId);
 }
 
-function reportCase(
-  store: WorkspaceStore,
-  workspaceId: string,
-  caseUuid: string,
-  runs: readonly StoredRun[],
-): ReportCase {
-  const member = store.collectionCases(workspaceId).find((entry) => entry.uuid === caseUuid);
-  const revisionId = runs[0]?.revisionId ?? member?.activeRevisionId ?? null;
-  const definition = revisionId === null ? null : store.readRevision(revisionId);
-  if (member === undefined || definition === null) {
-    throw new Error("A selected case or its saved revision is no longer in this project.");
+export function explainRun(store: WorkspaceStore, run: StoredRun): string | null {
+  const definition = run.outcome === "failed" ? store.readRevision(run.revisionId) : null;
+  if (definition === null) return explainOutcome(run);
+  const numbers = operationNumbers(definition, frozenBlocks(store, definition, [run]));
+  return explainOutcome({
+    ...run,
+    steps: run.steps.map((step) => {
+      const number = step.status === "failed" ? stepNumber(step.occurrence, numbers) : undefined;
+      return number === undefined ? step : { ...step, number };
+    }),
+  });
+}
+
+export function selectRun(store: WorkspaceStore, workspaceId: string, runId: string): RunSource {
+  const runs = store.runRows(runId);
+  const [first] = runs;
+  if (first === undefined || !store.collectionCases(workspaceId).some((member) => member.uuid === first.caseUuid)) {
+    throw new Error("That run is no longer in this project.");
   }
-  const resolveBlock = runs.length === 0 ? store.blockResolver() : frozenBlocks(store, definition, runs);
-  const dataset = store.datasetFor(definition);
-  const { dependencies } = dependenciesFor(definition, resolveBlock, dataset);
+  const definition = store.readRevision(first.revisionId);
+  if (definition === null) throw new Error("The version of the case this run used is no longer here.");
   return {
     definition,
-    groupName: runs[0] === undefined ? member.groupName : (runs[0].groupName ?? UNGROUPED),
-    revisionNumber: store.history(caseUuid).find((entry) => entry.revisionId === definition.revisionId)?.number ?? null,
+    groupName: first.groupName ?? UNGROUPED,
+    revisionNumber: store.revisionRow(first.caseUuid, first.revisionId)?.number ?? null,
     runs,
-    resolveBlock,
-    dataset,
-    history: store.exportHistory([definition.revisionId, ...dependencies.map((entry) => entry.revisionId)]),
+    resolveBlock: frozenBlocks(store, definition, runs),
+    dataset: store.datasetFor(definition),
   };
 }
 
-/** A saved batch exactly as it was dispatched, including rows that never ran. */
-export function selectBatch(store: WorkspaceStore, workspaceId: string, batchId: string): readonly ReportCase[] {
-  const batch = store.listBatches(workspaceId, Number.MAX_SAFE_INTEGER).find((entry) => entry.batchId === batchId);
-  if (batch === undefined) throw new Error("That batch is not in this project.");
-  if (batch.status === "running") throw new Error("Wait for the batch to finish before exporting it.");
-  const runsByRevision = new Map<string, StoredRun[]>();
-  for (const row of batch.rows) {
-    const run = row.run ?? { ...row.planned, stale: false };
-    runsByRevision.set(run.revisionId, [...(runsByRevision.get(run.revisionId) ?? []), { ...run, groupName: row.groupName }]);
+interface BatchCase {
+  readonly caseUuid: string;
+  readonly revisionId: string;
+  readonly tcid: string;
+  readonly groupName: string;
+  readonly rowIds: Set<string | null>;
+  readonly runs: StoredRun[];
+}
+
+function casesInOrder(batch: StoredBatch): readonly BatchCase[] {
+  const cases: BatchCase[] = [];
+  for (const { planned, groupName, run } of batch.rows) {
+    const rowId = planned.datasetRowId ?? null;
+    let entry = cases.find(
+      (candidate) =>
+        candidate.caseUuid === planned.caseUuid &&
+        candidate.revisionId === planned.revisionId &&
+        !candidate.rowIds.has(rowId),
+    );
+    if (entry === undefined) {
+      const { caseUuid, revisionId, tcid } = planned;
+      entry = { caseUuid, revisionId, tcid, groupName, rowIds: new Set(), runs: [] };
+      cases.push(entry);
+    }
+    entry.rowIds.add(rowId);
+    if (run !== null) entry.runs.push(run);
   }
-  return [...runsByRevision.values()].map((runs) => reportCase(store, workspaceId, runs[0]!.caseUuid, runs));
+  return cases;
 }
 
-export function selectRun(store: WorkspaceStore, workspaceId: string, runId: string): readonly ReportCase[] {
-  const run = store.readRun(runId);
-  if (run === null) throw new Error("That run is no longer here.");
-  return [reportCase(store, workspaceId, run.caseUuid, [run])];
-}
+export function selectBatch(store: WorkspaceStore, workspaceId: string, batchId: string): BatchSource {
+  const batch = store.readBatch(workspaceId, batchId);
+  const project = store.listWorkspaces().find((entry) => entry.id === workspaceId);
+  if (batch === null || project === undefined) throw new Error("That run is no longer in this project.");
+  if (batch.status === "running") throw new Error("This run is still going. Export it once it has finished.");
 
-/** Chosen cases in project order, each with its latest run and that run's sibling rows. */
-export function selectLatest(
-  store: WorkspaceStore,
-  workspaceId: string,
-  caseUuids: readonly string[],
-): readonly ReportCase[] {
-  const wanted = new Set(caseUuids);
-  const batches = store.listBatches(workspaceId, Number.MAX_SAFE_INTEGER);
-  return store
-    .collectionCases(workspaceId)
-    .filter((member) => wanted.has(member.uuid))
-    .map((member) => {
-      const latest = store.latestRun(member.uuid);
-      if (latest === null) return reportCase(store, workspaceId, member.uuid, []);
-      const siblings = batches
-        .find((batch) => batch.rows.some((row) => row.run?.runId === latest.runId))
-        ?.rows.flatMap((row) => (row.run?.revisionId === latest.revisionId ? [row.run.runId] : [])) ?? [latest.runId];
-      return reportCase(store, workspaceId, member.uuid, siblings.map((runId) => store.readRun(runId)!));
-    });
+  const cases = casesInOrder(batch);
+  if (new Set(cases.map((entry) => entry.caseUuid)).size < 2) {
+    throw new Error("This run has one case. Open its result and choose Export this run.");
+  }
+  const sources = cases.map((entry): RunSource => {
+    const definition = store.readRevision(entry.revisionId);
+    if (definition === null) throw new Error(`The version of ${entry.tcid} this run used is no longer here.`);
+    return {
+      definition,
+      groupName: entry.groupName,
+      revisionNumber: store.revisionRow(entry.caseUuid, entry.revisionId)?.number ?? null,
+      runs: entry.runs,
+      resolveBlock: frozenBlocks(store, definition, entry.runs),
+      dataset: store.datasetFor(definition),
+      removedResults: entry.rowIds.size - entry.runs.length,
+    };
+  });
+
+  const present = [...new Set(sources.map((source) => source.groupName))];
+  const rank = (name: string): number => {
+    if (name === UNGROUPED) return Number.POSITIVE_INFINITY;
+    const position = batch.groupOrder.indexOf(name);
+    return position === -1 ? batch.groupOrder.length : position;
+  };
+  const ordered = present.sort((left, right) => (rank(left) === rank(right) ? 0 : rank(left) - rank(right)));
+  return {
+    projectName: project.name,
+    startedAt: batch.startedAt,
+    groups: ordered.map((name) => ({ name, cases: sources.filter((source) => source.groupName === name) })),
+  };
 }

@@ -9,12 +9,15 @@ import { useNavigation, type Place } from "./manager/useNavigation.js";
 import { useProject } from "./manager/useProject.js";
 import { useRuns } from "./manager/useRuns.js";
 import { refusalOf, useServer, useServerEvents } from "./manager/useServer.js";
+import { BatchPage } from "./project/BatchPage.js";
 import { BlocksPage } from "./project/BlocksPage.js";
 import { BrowserSettings } from "./project/BrowserSettings.js";
 import { CasesPage, type Refusal } from "./project/CasesPage.js";
+import { ExportBundle } from "./project/ExportBundle.js";
+import { ImportBundle } from "./project/ImportBundle.js";
+import { LastRun } from "./project/LastRun.js";
 import { ProjectDetails } from "./project/ProjectDetails.js";
 import { ProjectShell, type Collection } from "./project/ProjectShell.js";
-import { ReportFolder } from "./project/ReportFolder.js";
 import { ProjectsPage } from "./project/ProjectsPage.js";
 import { RevisionsPage } from "./project/RevisionsPage.js";
 import { RunPage } from "./project/RunPage.js";
@@ -23,11 +26,8 @@ import { BatchList, CaseRuns } from "./project/RunsPage.js";
 import { SuitesPage } from "./project/SuitesPage.js";
 import { ToolPage } from "./project/ToolPage.js";
 import { Icon } from "./recorder/Icon.js";
-import { BatchPanel } from "./workspace/BatchPanel.js";
-import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { DataPanel } from "./workspace/DataPanel.js";
 import { ConnectValuesDialog, RunValuesPanel, ValuesNotice } from "./workspace/ConnectValues.js";
-import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { SavedValuesPage } from "./workspace/SavedValuesPage.js";
 import { VaultNotice } from "./workspace/VaultNotice.js";
 import { useWorkspace } from "./workspace/useWorkspace.js";
@@ -42,7 +42,8 @@ const BACK_TO: Record<Place, string> = {
   values: "Back to saved values",
   data: "Back to datasets",
   runs: "Back to run history",
-  exchange: "Back to import and export",
+  import: "Back to the import",
+  export: "Back to the export",
   history: "Back to run history",
   revisions: "Back to revisions",
   run: "Back to the result",
@@ -54,21 +55,6 @@ const COLLECTIONS: ReadonlySet<Place> = new Set(["cases", "blocks", "suites"]);
 
 function isCollection(place: Place): place is Collection {
   return COLLECTIONS.has(place);
-}
-
-async function downloadInstructions(caseUuids: readonly string[]): Promise<Refusal> {
-  const query = new URLSearchParams(caseUuids.map((id) => ["case", id]));
-  const response = await fetch(`/case-package/instructions?${query}`);
-  if (!response.ok) {
-    return ((await response.json()) as { error?: string }).error ?? "The instructions could not be written.";
-  }
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "Instructions.md";
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return null;
 }
 
 export function EditorApp(): ReactNode {
@@ -94,16 +80,12 @@ export function EditorApp(): ReactNode {
   const navigate = async (next: Place, options?: Parameters<typeof go>[1]): Promise<void> => {
     if (place === "editor" && !(await editing.keepDraft())) return;
     setError("");
-    project.clearExport();
     go(next, options);
   };
-
-  const openFolder = (folder: string): void => void send({ type: "open-report-folder", folder });
 
   const goBack = async (): Promise<void> => {
     if (place === "editor" && !(await editing.keepDraft())) return;
     setError("");
-    project.clearExport();
     if (previous === "batch" && lastBatch.current !== null) runs.returnToBatch(lastBatch.current);
     back();
   };
@@ -239,7 +221,6 @@ export function EditorApp(): ReactNode {
       if (editing.shared !== null) editing.closeBlock();
     }
     setError("");
-    project.clearExport();
     return true;
   });
 
@@ -363,6 +344,7 @@ export function EditorApp(): ReactNode {
         usingValues={project.usingValues}
         vault={project.vault.state}
         valuesNotice={valuesNotice}
+        lastRun={(row) => <LastRun key={(row.lastRun?.runIds ?? []).join()} server={server} row={row} />}
         view={cases.view}
         selected={selected}
         busy={busy}
@@ -591,33 +573,13 @@ export function EditorApp(): ReactNode {
             />
           ),
         });
-      case "exchange":
+      case "import":
         return tool({
-          title: "Import and export",
-          narrow: false,
-          children: (
-            <>
-              <CasePackagePanel
-                cases={project.cases}
-                onImported={() => void sendQuietly({ type: "list-cases" })}
-              />
-              <ReportsPanel
-                cases={project.cases}
-                busy={busy}
-                progress={project.exporting}
-                result={project.exported}
-                onOpenFolder={openFolder}
-                onExport={(caseUuids) => {
-                  project.clearExport();
-                  void send({ type: "export-report", caseUuids });
-                }}
-                onInstructions={(caseUuids) =>
-                  void downloadInstructions(caseUuids).then((refusal) => setError(refusal ?? ""))
-                }
-              />
-            </>
-          ),
+          title: "Import project bundle",
+          children: <ImportBundle onCancel={() => void goBack()} onImported={() => void sendQuietly({ type: "list-cases" })} />,
         });
+      case "export":
+        return tool({ title: "Export project bundle", children: <ExportBundle onCancel={() => void goBack()} /> });
       case "history":
         return subjectRow === undefined
           ? null
@@ -661,42 +623,23 @@ export function EditorApp(): ReactNode {
               ),
             });
       case "batch": {
-        if (run?.kind !== "batch") return null;
-        const batch = project.batches.find((entry) => entry.batchId === run.batchId) ?? null;
-        const live = project.progress !== null && project.progress.batchId === run.batchId;
-        return tool({
-          title: "Results",
-          narrow: false,
-          actions: batch !== null && !live && (
-            <button
-              type="button"
-              className="ghost"
-              disabled={busy}
-              onClick={() =>
-                void send({
-                  type: "export-report",
-                  batchId: batch.batchId,
-                  caseUuids: [...new Set(batch.rows.map((row) => row.caseUuid))],
-                })
-              }
-            >
-              Export these results
-            </button>
-          ),
-          children: (
-            <div className="stack">
-              {project.exported !== null && <ReportFolder folder={project.exported.folder} busy={busy} onOpen={openFolder} />}
-              <BatchPanel
-                batch={batch}
-                progress={live ? project.progress : null}
-                shown={shownOutcome}
-                onShow={setShownOutcome}
-                onOpenRun={runs.openRun}
-                onCancel={runs.cancel}
-              />
-            </div>
-          ),
-        });
+        if (run === null) return null;
+        const openBatchId = run.kind === "batch" ? run.batchId : lastBatch.current;
+        const batch = project.batches.find((entry) => entry.batchId === openBatchId) ?? null;
+        const live = project.progress !== null && project.progress.batchId === openBatchId;
+        return (
+          <BatchPage
+            key={openBatchId}
+            batch={batch}
+            progress={live ? project.progress : null}
+            shown={shownOutcome}
+            back={BACK_TO[previous]}
+            onBack={() => void goBack()}
+            onShow={setShownOutcome}
+            onOpenRun={runs.openRun}
+            onCancel={runs.cancel}
+          />
+        );
       }
       case "run":
         return run?.kind !== "case" ? null : (
@@ -706,7 +649,6 @@ export function EditorApp(): ReactNode {
             paused={runs.paused}
             busy={busy}
             back={BACK_TO[previous]}
-            exported={project.exported}
             vaultNotice={project.vault.state === "ready" ? null : vaultNotice}
             missingValues={missingValues(run.missing, runs.runAgain, () => void goBack())}
             onBack={() => void goBack()}
@@ -714,10 +656,6 @@ export function EditorApp(): ReactNode {
             onResume={runs.resume}
             onAgain={runs.runAgain}
             onEditStep={(stepId, occurrence) => void openEditor(run.target.caseUuid, { stepId, occurrence })}
-            onExport={(runId) =>
-              void send({ type: "export-report", runId, caseUuids: [run.target.caseUuid] })
-            }
-            onOpenFolder={openFolder}
           />
         );
       case "editor": {

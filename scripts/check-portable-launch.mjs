@@ -292,7 +292,7 @@ try {
   console.log(`Launching from the empty directory ${workdir}`);
 
   state = await mkdtemp(join(tmpdir(), "atomy-state-"));
-  const library = ["--workspace", join(state, "library.sqlite"), "--reports", join(state, "reports")];
+  const library = ["--workspace", join(state, "library.sqlite")];
   const first = await startEditorFrom(install, workdir, library);
   console.log(`  editor URL: ${first.url}`);
   const port = Number(new URL(first.url).port);

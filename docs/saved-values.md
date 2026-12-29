@@ -12,7 +12,7 @@ no account, plug-in or network.
 | The key that decrypts them, on Windows and Linux | `~/.atomy/vault.key` |
 | Names, sites and fields | The project library |
 
-Cases, workbooks, ZIPs, reports and library copies hold only a reference, so a
+Cases, project bundles, downloaded results and library copies hold only a reference, so a
 teammate saves their own values the first time they run a case.
 
 `~` is your user folder, such as `C:\Users\you` on Windows.

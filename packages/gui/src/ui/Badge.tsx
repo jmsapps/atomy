@@ -4,9 +4,10 @@ import { Icon } from "../recorder/Icon.js";
 
 const TONES: Record<string, string> = { passed: "good", failed: "bad", blocked: "bad" };
 
-export function VerdictBadge({ outcome, stale = false, explanation = null }: {
+export function VerdictBadge({ outcome, stale = false, ranVersion = null, explanation = null }: {
   outcome: string | null;
   stale?: boolean;
+  ranVersion?: number | null;
   explanation?: string | null;
 }): ReactNode {
   if (outcome === null) return <span className="badge">Not run</span>;
@@ -14,7 +15,7 @@ export function VerdictBadge({ outcome, stale = false, explanation = null }: {
   const label = wording.charAt(0).toUpperCase() + wording.slice(1);
   const staleNote = `${label} on an earlier revision. Run it again for a current result.`;
   const tone = stale ? "" : (TONES[outcome] ?? "");
-  const text = stale ? `${label} · old` : label;
+  const text = !stale ? label : ranVersion === null ? `${label} · old` : `${label} · v${ranVersion}`;
   if (explanation !== null) {
     return <ExplainedBadge tone={tone} text={text} explanation={stale ? `${explanation}\n${staleNote}` : explanation} />;
   }

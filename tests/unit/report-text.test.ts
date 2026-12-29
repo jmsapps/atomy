@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actualResultFor, actualResultForRows, caseFolder, relativeCasePath } from "@atomy/backend";
+import { actualResultFor, actualResultForRows } from "@atomy/backend";
 import type { StoredRun, StoredRunStep } from "@atomy/backend";
 
 function step(over: Partial<StoredRunStep>): StoredRunStep {
@@ -63,10 +63,11 @@ describe("Actual Result text (REPORT-03, ST-11.1)", () => {
           step({ stepId: "later", status: "unexecuted", reason: "did not run" }),
         ],
       }),
+      new Map([["case/section/step", "2.1"]]),
     );
     expect(text).toContain("Failed");
     expect(text).toContain("expected 3 matches, observed 2");
-    expect(text).toContain("at step count");
+    expect(text).toContain("at step 2.1");
     expect(text).toContain("1 later step did not run");
   });
 
@@ -112,35 +113,6 @@ describe("Actual Result text (REPORT-03, ST-11.1)", () => {
 
   it("falls back to the outcome alone when there is nothing to add", () => {
     expect(actualResultFor(run({ outcome: "blocked", reason: null }))).toBe("Blocked");
-  });
-});
-
-describe("safe case folders (REPORT-02)", () => {
-  it("derives a folder from sheet and TCID", () => {
-    expect(caseFolder("Login", "LOGIN-001", new Set())).toBe("login/login-001");
-  });
-
-  it("makes unsafe characters safe", () => {
-    expect(caseFolder("E2E / Smoke", "../../etc/passwd", new Set())).toBe("e2e-smoke/etc-passwd");
-    expect(caseFolder("Tab:1", "ID*?", new Set())).toBe("tab-1/id");
-  });
-
-  it("disambiguates similar identifiers that would collide", () => {
-    const taken = new Set<string>();
-    const first = caseFolder("Login", "LOGIN 001", taken);
-    taken.add(first);
-    const second = caseFolder("Login", "login-001", taken);
-    taken.add(second);
-    const third = caseFolder("Login", "LOGIN_001", taken);
-
-    expect(first).toBe("login/login-001");
-    expect(second).toBe("login/login-001-2");
-    expect(third).toBe("login/login-001-3");
-    expect(new Set([first, second, third]).size).toBe(3);
-  });
-
-  it("builds a relative path a reader can follow", () => {
-    expect(relativeCasePath("login/login-001")).toBe("login/login-001/Results.md");
   });
 });
 

@@ -1,14 +1,6 @@
-import { verdictWording, type RunStepMessage, type RunSummaryMessage } from "@atomy/core";
+import { stepStatusWording, verdictWording, type RunStepMessage, type RunSummaryMessage } from "@atomy/core";
 import { useState, type ReactNode } from "react";
 import { RunScreenshotDialog, screenshotUrl } from "./RunScreenshotDialog.js";
-
-const STATUS_WORDING: Record<string, string> = {
-  passed: "Passed",
-  failed: "Failed",
-  skipped: "Skipped",
-  unexecuted: "Not executed",
-  "manual-gap": "Manual gap",
-};
 
 const STATUS_TONE: Record<string, string> = { passed: "good", failed: "bad" };
 
@@ -31,7 +23,6 @@ function wordingOf({ running, progress, summary }: RunResultPanelProps): string 
 
 export function RunResultPanel(props: RunResultPanelProps): ReactNode {
   const { summary, steps } = props;
-  const [viewing, setViewing] = useState<string | null>(null);
   const reason = summary?.explanation ?? summary?.reason ?? "";
   const failed = steps.find((step) => step.status === "failed");
 
@@ -61,59 +52,72 @@ export function RunResultPanel(props: RunResultPanelProps): ReactNode {
       </div>
 
       {steps.length > 0 && (
-        <table className="grid" aria-label="Run results">
-          <thead>
-            <tr>
-              <th scope="col">Step</th>
-              <th scope="col">Result</th>
-              <th scope="col">Expected</th>
-              <th scope="col">Observed</th>
-              <th scope="col">Evidence</th>
-            </tr>
-          </thead>
-          <tbody>
-            {steps.map((step) => (
-              <tr key={step.occurrence ?? step.stepId}>
-                <td>{step.instruction}</td>
-                <td>
-                  <span className={`badge ${STATUS_TONE[step.status] ?? ""}`}>
-                    {STATUS_WORDING[step.status] ?? step.status}
-                  </span>
-                </td>
-                <td className="multiline">{step.expected ?? ""}</td>
-                <td className="multiline">
-                  {step.observed ?? ""}
-                  {step.reason !== undefined && step.reason !== "" && (
-                    <div className={step.status === "failed" ? "error" : "muted"}>{step.reason}</div>
-                  )}
-                </td>
-                <td>
-                  {step.evidence === "available" && summary !== null && step.occurrence !== undefined && (
-                    <button
-                      type="button"
-                      className="thumbnail"
-                      aria-label={`View screenshot: ${step.instruction}`}
-                      onClick={() => setViewing(step.occurrence ?? null)}
-                    >
-                      <img src={screenshotUrl(summary.runId, step.occurrence)} alt="" loading="lazy" />
-                    </button>
-                  )}
-                  {step.evidence === "expired" && "Expired or removed"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <RunStepsTable runId={summary?.runId ?? null} steps={steps} label="Run results" />
       )}
-      {viewing !== null && summary !== null && (
+    </section>
+  );
+}
+
+export function RunStepsTable({ runId, steps, label }: {
+  runId: string | null;
+  steps: readonly RunStepMessage[];
+  label: string;
+}): ReactNode {
+  const [viewing, setViewing] = useState<string | null>(null);
+  return (
+    <>
+      <table className="grid" aria-label={label}>
+        <thead>
+          <tr>
+            <th scope="col">Step</th>
+            <th scope="col">Result</th>
+            <th scope="col">Expected</th>
+            <th scope="col">Observed</th>
+            <th scope="col">Evidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {steps.map((step) => (
+            <tr key={step.occurrence ?? step.stepId} className={step.status === "failed" ? "failed-row" : undefined}>
+              <td>{step.instruction}</td>
+              <td>
+                <span className={`badge ${STATUS_TONE[step.status] ?? ""}`}>
+                  {stepStatusWording(step.status)}
+                </span>
+              </td>
+              <td className="multiline">{step.expected ?? ""}</td>
+              <td className="multiline">
+                {step.observed ?? ""}
+                {step.reason !== undefined && step.reason !== "" && (
+                  <div className={step.status === "failed" ? "error" : "muted"}>{step.reason}</div>
+                )}
+              </td>
+              <td>
+                {step.evidence === "available" && runId !== null && step.occurrence !== undefined && (
+                  <button
+                    type="button"
+                    className="thumbnail"
+                    aria-label={`View screenshot: ${step.instruction}`}
+                    onClick={() => setViewing(step.occurrence ?? null)}
+                  >
+                    <img src={screenshotUrl(runId, step.occurrence)} alt="" loading="lazy" />
+                  </button>
+                )}
+                {step.evidence === "expired" && "Expired or removed"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {viewing !== null && runId !== null && (
         <RunScreenshotDialog
-          runId={summary.runId}
+          runId={runId}
           steps={steps.filter((step) => step.evidence === "available")}
           occurrence={viewing}
           onShow={setViewing}
           onClose={() => setViewing(null)}
         />
       )}
-    </section>
+    </>
   );
 }

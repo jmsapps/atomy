@@ -9,6 +9,7 @@ import { startEditor, type RunningEditor } from "../support/editor.js";
 import {
   editCase,
   expectOutcome,
+  expandCase,
   goBack,
   openProject,
   runCase,
@@ -331,6 +332,14 @@ test("running a case over several rows from the editor retains and shows both ro
   await runCase(page, "ROWS");
   await expect.poll(outcomes, { timeout: 45_000 }).toEqual([expected]);
   await expectBothRows(page);
+
+  await goBack(page);
+  const row = await expandCase(page, "ROWS");
+  await expect(row.getByRole("button", { name: "Failed" })).toBeVisible();
+  const last = page.getByRole("region", { name: "Last run for ROWS" });
+  await expect(last.getByRole("table", { name: "Last run steps for ROWS, row missing" })).toContainText("Missing button");
+  await expect(last.getByRole("table", { name: "Last run steps for ROWS, row present" })).toContainText("Sign in");
+  await expect(last).toContainText("Failed at step 2");
 });
 
 test("collection and CLI runs retain both rows and outcomes", async ({ page }) => {

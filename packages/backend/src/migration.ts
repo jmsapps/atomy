@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  APP_VERSION,
   PACKAGE_FORMAT,
   SCHEMA_VERSION,
   SUPPORTED_SCHEMA_VERSIONS,
@@ -85,7 +84,7 @@ export interface StagedMigration {
 
 export class MigrationRefused extends Error {
   constructor(readonly problems: readonly string[]) {
-    super(`This package cannot be migrated: ${problems.join("; ")}`);
+    super(`This bundle could not be opened: ${problems.join("; ")}`);
     this.name = "MigrationRefused";
   }
 }
@@ -455,26 +454,6 @@ export function confirmMigration(staged: StagedMigration): GraphPackage {
 /** OPS-03: cancelling gives back exactly the bytes that arrived. */
 export function cancelMigration(staged: StagedMigration): PreservedOriginal {
   return staged.summary.original;
-}
-
-export function describeMigration(summary: MigrationSummary): readonly string[] {
-  const sentence = (reason: string): string => reason.charAt(0).toUpperCase() + reason.slice(1);
-  const lines = [
-    sentence(summary.versions.package.reason),
-    sentence(summary.versions.schema.reason),
-    summary.versions.producer.matches
-      ? `Written by Atomy ${summary.versions.producer.found}`
-      : `Written by Atomy ${summary.versions.producer.found}; this build is ${APP_VERSION}`,
-  ];
-  for (const step of summary.steps) {
-    lines.push(`${step.subject === undefined ? "" : `${step.subject}: `}${step.describe}`);
-  }
-  for (const pin of summary.regeneratedPins) {
-    lines.push(`${pin.entity}: pin ${pin.from} regenerated as ${pin.to}`);
-  }
-  for (const entry of summary.entities) lines.push(`${entry.kind} ${entry.id} (${entry.revisionId})`);
-  for (const problem of summary.problems) lines.push(`Cannot continue: ${problem}`);
-  return lines;
 }
 
 function pinChanges(

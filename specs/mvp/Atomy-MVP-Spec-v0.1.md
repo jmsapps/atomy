@@ -440,11 +440,13 @@ Before commit, resolve all selected definitions, copies and dependency decisions
 
 Recheck the project, active revisions, draft bases and relevant new-case placements against the preview. If stale, refresh the comparison and retain drafts. Commit snapshots, parent links, reference policies, resolved dependencies, active selections, new-case placements and the import receipt atomically. Record selected actions and resulting revisions. Cancel or failure leaves the project intact. Retrying the same accepted operation must create no duplicate revisions, copies or groups. Import never launches the target. Record reviewed divergence with both parents even when the chosen content matches Current. Reimport of the same bundle must not reopen resolved conflicts. Never infer deletion from absence.
 
-### XLSX-01 · Download a single run
+### XLSX-01 · Download results
 
 Keep **Export this run** on the existing run detail page. Deliver one self-contained `.xlsx` attachment for that exact run through the browser download mechanism on macOS, Windows and Linux. Respect Downloads, custom locations and save prompts. No server-side report folder, Open folder action, shell invocation or companion files. Use a safe filename based on the case and run. Use the frozen case, group, version, block occurrences, data rows and execution order even after later edits.
 
-Write these exact headers in row 1 of the summary sheet in order. Format cells as wrapped literal text, including leading zeroes and strings beginning with formula characters.
+Offer **Export results** on the results page of any run with more than one case once it has finished, been cancelled or been interrupted. Deliver the whole run as one workbook under the same download rules, named for the project and run date. Write one summary sheet per group in the project order frozen at launch, with **Ungrouped** last. Give each case one row, in the order the cases ran. List cases that never started as Not executed with the reason. Shorten or adjust group names Excel cannot use as sheet names and keep them unique. A run of one case keeps **Export this run**, including one that ran several data rows.
+
+Write these exact headers in row 1 of each summary sheet in order. Format cells as wrapped literal text, including leading zeroes and strings beginning with formula characters.
 
 | Column | Contents |
 |---|---|
@@ -467,7 +469,7 @@ Preserve manual steps. Identify disabled steps in review and omit them from exec
 
 ### XLSX-02 · Run details and evidence
 
-Include the actual run date, duration, environment, case revision and row labels with the run details. Identify the corresponding instruction and operation for each outcome, expectation, observation and failure reason. Embed available safe screenshots with the matching checks in the workbook. Preserve explicit missing or expired evidence reasons. Keep long results readable without silent truncation. No YAML column, hidden execution data, vault data, private aliases, internal UUIDs, external links or machine paths.
+Include the actual run date, duration, environment, case revision and row labels with the run details. Identify the corresponding instruction and operation for each outcome, expectation, observation and failure reason. Embed available safe screenshots with the matching checks in the workbook. In a workbook for several cases, put the details in one sheet after the groups, embed screenshots from failed steps only and say where the rest are. Preserve explicit missing or expired evidence reasons. Keep long results readable without silent truncation. No YAML column, hidden execution data, vault data, private aliases, internal UUIDs, external links or machine paths.
 
 ### XLSX-03 · One-way output
 
@@ -475,7 +477,7 @@ A results workbook cannot update a project. Reject it as a project bundle with a
 
 ### DOC-01 · Results in Atomy
 
-Steps, expected and observed results, reasons and evidence are available in the GUI without exporting anything. Remove the separate Reports surface, selection-based report export and standalone Markdown download actions. Preserve previously downloaded files and historical results.
+Steps, expected and observed results, reasons and evidence are available in the GUI without exporting anything. Remove the separate Reports surface, exports of a chosen set of past results and standalone Markdown download actions. **Export results** always covers one whole run. Preserve previously downloaded files and historical results.
 
 ### PKG-01 · Minimal project bundle
 
@@ -579,7 +581,7 @@ Use the [Vite React practice app](../../fixtures/vite-react-app/README.md) on tw
 | MVP-06 | Run two destinations with the recorder closed. Start one via a block. Try a missing start and unexpected redirect. | Each valid case uses its own destination. The invalid cases report Blocked and perform no later fills. |
 | MVP-07 | From application Settings configure a detected browser and viewport, switch projects, record, prepare a replacement and replay. Make the browser unavailable. | All paths use the configured profile. A missing browser produces a remedy and zero launches of a substitute. |
 | MVP-08 | Group A contains a two-row case followed by a single-row case. Group B contains one case. Select the two-row case and B's case across a filter. Run B's case, the selection, group A and all. Force the first dataset row to fail. | The runs schedule 1, 3, 3 and 4 isolated row executions respectively. The second row and later cases still run. Moving a case between groups after launch leaves the active batch membership fixed. |
-| MVP-09 | Run `0007` with blank Req ID and two expectations. Move and edit it, then download the old run and open it offline. | Eight literal summary headers, preserved numbering, original group and version, step outcomes and embedded evidence. One XLSX, no YAML or external files. |
+| MVP-09 | Run `0007` with blank Req ID and two expectations. Move and edit it, then download the old run and open it offline. | Eight literal summary headers, preserved numbering, original group and version, step outcomes and embedded evidence. One XLSX, no YAML or external files. A run of several cases downloads as one workbook with a sheet per group that agrees with the results page. |
 | MVP-10 | Return Bob’s direct edit of Alice’s v4 by project bundle. Repeat after a local v6. Test missing pins and interrupted commit. | The first update creates v5 once. Reimport preserves later work. No partial import, group moves, suite changes or preference conflicts. |
 | MVP-11 | Expand a two-step block used twice. Duplicate, move and delete a whole occurrence. Detach the second original and edit its address. Use Edit shared block on the first and record over a child. | Counts, nested numbering, usage, policy and read-only children are visible. Local edits affect only the chosen use. Detached steps have independent IDs and links. Setup targets the correct occurrence. Shared changes require separate impact review. Result links open the correct occurrence. |
 | MVP-12 | Replay a check inside nested scrolling areas and after content shifts. Cover its element, make it taller than the screen, fail the check and change a visual profile. Show a saved value that cannot be masked. | The picture shows the exact element the check tested. A picture that cannot be taken fails the step with the reason, a failed check still keeps a picture, unsafe capture is suppressed and an incompatible visual comparison yields Needs review. |

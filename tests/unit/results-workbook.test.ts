@@ -1,31 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import ExcelJS from "exceljs";
 import { randomUUID } from "node:crypto";
 import {
   DEFINITION_HEADERS,
   WorkspaceStore,
-  writeDefinitionWorkbook,
-  writeResultsWorkbook,
-  exportRunFolder,
-  selectLatest,
+  explainRun,
+  TEMPLATE_HEADERS,
+  runWorkbookName,
   selectRun,
-  type ReportCase,
+  writeRunWorkbook,
+  type RunSource,
   type StoredRun,
 } from "@atomy/backend";
-import { VERDICT_WORDING, type CaseDefinition, type Verdict } from "@atomy/core";
-
-let root: string;
-
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "atomy-results-"));
-});
-
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
-});
+import { VERDICT_WORDING, type CaseDefinition, type DatasetDefinition, type Verdict } from "@atomy/core";
+import { readRunWorkbook } from "../support/run-workbook.js";
+import { writeLegacyWorkbook } from "../support/legacy-workbook.js";
 
 function definition(id: string, over: Partial<CaseDefinition> = {}): CaseDefinition {
   return {
@@ -71,10 +60,11 @@ function passed(tcid: string): StoredRun {
     outcome: "passed",
     reason: null,
     stale: false,
+    datasetRowId: null,
     steps: [
-      { occurrence: "a", stepId: "open", instruction: "Open /login.", status: "passed", durationMs: 10 },
+      { occurrence: `uuid-${tcid}/only/open`, stepId: "open", instruction: "Open /login.", status: "passed", durationMs: 10 },
       {
-        occurrence: "b",
+        occurrence: `uuid-${tcid}/only/heading`,
         stepId: "heading",
         instruction: "Check the heading.",
         status: "passed",
@@ -86,58 +76,108 @@ function passed(tcid: string): StoredRun {
   };
 }
 
-async function reopen(file: string) {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(file);
-  return workbook;
-}
-
-const reportCase = (value: CaseDefinition, run: StoredRun | null, groupName = "Login"): ReportCase => ({
+const source = (value: CaseDefinition, runs: readonly StoredRun[]): RunSource => ({
   definition: value,
-  groupName,
+  groupName: "Login",
   revisionNumber: 1,
-  runs: run === null ? [] : [run],
+  runs,
   resolveBlock: () => null,
   dataset: null,
-  history: [],
 });
 
-describe("results workbook (XLSX-01, ST-19.1)", () => {
-  it("writes the nine headers, one sheet per group, with literal text and blank Req ID", async () => {
-    const out = join(root, "Test-Results.xlsx");
-    const { reqId: _reqId, ...unnumbered } = definition("0007", { description: "=SUM(A1:A2)" });
-    await writeResultsWorkbook(out, [
-      reportCase(unnumbered, passed("0007"), "E2E"),
-      reportCase(definition("LOGIN-001"), null),
-    ]);
-    const workbook = await reopen(out);
+describe("the workbook for one run (XLSX-01, REPORT-02, ST-27.2)", () => {
+  it("writes the eight manual columns with literal text and a blank Req ID", async () => {
+    const { reqId: _reqId, ...unnumbered } = definition("0007", {
+      description: "=SUM(A1:A2)",
+      preconditions: ["Account exists.", "Signed out."],
+    });
+    const file = await writeRunWorkbook(source(unnumbered, [passed("0007")]));
+    const workbook = await readRunWorkbook(file);
 
-    expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual(["E2E", "Login"]);
-    const e2e = workbook.getWorksheet("E2E")!;
-    expect(e2e.getRow(1).values).toEqual([undefined, ...DEFINITION_HEADERS]);
-    expect(e2e.getRow(2).getCell(1).value).toBe("0007");
-    expect(e2e.getRow(2).getCell(2).text).toBe("");
-    expect(e2e.getRow(2).getCell(4).value).toBe("=SUM(A1:A2)");
-    expect(e2e.getRow(2).getCell(8).text).toContain("Passed");
-    expect(workbook.getWorksheet("Login")!.getRow(2).getCell(8).text).toBe("Not executed");
+    expect(workbook.sheets).toEqual(["Summary", "Run details"]);
+    expect(workbook.headers).toEqual([...TEMPLATE_HEADERS, ""]);
+    expect(workbook.summary.slice(0, 5)).toEqual([
+      "0007", "", "Case 0007", "=SUM(A1:A2)", "Account exists.\nSigned out.",
+    ]);
+    expect(workbook.summary[5]).toMatch(/^1\. .+\n2\. .+/);
+    expect(workbook.summary[6]).toBe("2. The element is visible.");
+    expect(workbook.summary[7]).toBe("Passed — 2 steps ran, 1 check satisfied");
+
+    const raw = new ExcelJS.Workbook();
+    await raw.xlsx.load(file as unknown as ArrayBuffer);
+    expect(raw.getWorksheet("Summary")!.getRow(2).getCell(4).value).toBe("=SUM(A1:A2)");
+    expect(raw.worksheets.every((sheet) => sheet.state === "visible")).toBe(true);
+    expect(workbook.everything).not.toMatch(/<hyperlink|<f>|schemaVersion|revisionId/);
   });
 
-  it("words every verdict the same in the workbook and in Results.md", async () => {
-    const outcomes = Object.keys(VERDICT_WORDING);
-    const exported = await exportRunFolder(
-      outcomes.map((outcome) => reportCase(definition(outcome), { ...passed(outcome), outcome: outcome as Verdict })),
-      { destination: root, runId: "verdicts" },
-    );
-    const sheet = (await reopen(exported.workbook)).worksheets[0]!;
+  it("names the file after the case and when it ran", () => {
+    const started = new Date(2026, 11, 17, 9, 5, 3).toISOString();
+    const name = (id: string) => runWorkbookName(source(definition(id), [{ ...passed(id), startedAt: started }]));
+    expect(name("LOGIN-001")).toBe("LOGIN-001-run-2026-12-17-090503.xlsx");
+    expect(name("../../etc/passwd")).toBe("etc-passwd-run-2026-12-17-090503.xlsx");
+  });
 
-    for (const [index, outcome] of outcomes.entries()) {
-      const wording = VERDICT_WORDING[outcome as Verdict];
-      expect(sheet.getRow(index + 2).getCell(8).text).toContain(wording);
-      expect(readFileSync(join(exported.folder, "login", outcome, "Results.md"), "utf8")).toContain(wording);
+  it("words every verdict as Atomy does", async () => {
+    for (const [outcome, wording] of Object.entries(VERDICT_WORDING)) {
+      const run = { ...passed("A-1"), outcome: outcome as Verdict };
+      const workbook = await readRunWorkbook(await writeRunWorkbook(source(definition("A-1"), [run])));
+      expect(workbook.summary[7]).toContain(wording);
+      expect(workbook.details).toContainEqual(["Result", wording, ...Array<string>(7).fill("")]);
     }
   });
 
-  it("re-exports an old run unchanged after the case moved and its block changed", async () => {
+  it("leaves out steps that are turned off and keeps the numbers of the rest", async () => {
+    const [section] = definition("A-1").sections;
+    const steps = [
+      section!.steps[0]!,
+      { id: "old", kind: "action" as const, enabled: false, action: "click" as const, target: { role: "button", name: "Old" } },
+      section!.steps[1]!,
+    ];
+    const workbook = await readRunWorkbook(
+      await writeRunWorkbook(source(definition("A-1", { sections: [{ ...section!, steps }] }), [passed("A-1")])),
+    );
+    expect(workbook.summary[5]).toMatch(/^1\. .+\n3\. .+$/);
+    expect(workbook.steps.map(([number]) => number)).toEqual(["1", "3"]);
+  });
+
+  it("shows each data row that ran, with a rolled-up result", async () => {
+    const dataset: DatasetDefinition = {
+      schemaVersion: 2, kind: "dataset", uuid: "table", id: "DATA-1", name: "Users", revisionId: "table-1",
+      columns: [{ name: "role", type: "text" }],
+      rows: [
+        { id: "admin", values: { role: "Administrator" } },
+        { id: "guest", values: { role: "Guest" } },
+        { id: "unused", values: { role: "Unused" } },
+      ],
+    };
+    const base = definition("ROLES");
+    const value: CaseDefinition = {
+      ...base,
+      dataset: { uuid: "table", revisionId: "table-1", rows: ["admin", "guest", "unused"] },
+      sections: [{ id: "only", name: "Only", steps: [
+        { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+        { id: "heading", kind: "assert", enabled: true, description: "Check the {dataset: role} heading.",
+          target: { role: "heading", name: "{dataset: role}" }, property: "visibility", operator: "visible" },
+      ] }],
+    };
+    const runs = [
+      { ...passed("ROLES"), runId: "run-a", datasetRowId: "admin" },
+      { ...passed("ROLES"), runId: "run-b", datasetRowId: "guest", outcome: "failed" as const, steps: passed("ROLES").steps.map((step) =>
+        step.stepId === "heading" ? { ...step, status: "failed" as const, observed: "hidden" } : step) },
+    ];
+    const workbook = await readRunWorkbook(await writeRunWorkbook({ ...source(value, runs), dataset }));
+
+    expect(workbook.summary[5]).toContain("Row admin");
+    expect(workbook.summary[5]).toContain("2. Check the Guest heading.");
+    expect(workbook.summary[5]).not.toContain("Unused");
+    expect(workbook.summary[7]).toBe(
+      "Failed — 2 rows: 1 failed, 1 passed\nrow guest: Failed — expected visible, observed hidden; at step 2",
+    );
+    expect(workbook.details.map(([label]) => label).filter((label) => label?.startsWith("Row "))).toEqual(["Row admin", "Row guest"]);
+    expect(workbook.steps).toHaveLength(4);
+  });
+
+  it("exports an old run unchanged after the case moved and its block changed", async () => {
     const store = new WorkspaceStore(":memory:");
     try {
       const project = store.createWorkspace("Report").id;
@@ -163,39 +203,71 @@ describe("results workbook (XLSX-01, ST-19.1)", () => {
           status: "failed", expected: "Dashboard", observed: "Sign in", durationMs: 1,
           blockRevisionIds: [first.revisionId] }],
       });
+      const exported = async () => {
+        const { summary, details } = await readRunWorkbook(await writeRunWorkbook(selectRun(store, project, "run-0007")));
+        return { summary, details };
+      };
 
-      const before = await exportRunFolder(selectLatest(store, project, [ran]), { destination: root, runId: "old" });
-      const current = store.readActive(ran)!;
-      store.saveSnapshot(ran, { ...current, name: "Renamed", revisionId: randomUUID() });
+      const before = await exported();
+      store.saveSnapshot(ran, { ...store.readActive(ran)!, name: "Renamed", revisionId: randomUUID() });
       store.moveCase(project, ran, store.createGroup(project, "Moved"));
       publish("Changed");
-      const after = await exportRunFolder(selectRun(store, project, "run-0007"), { destination: root, runId: "old" });
 
-      const cells = async (file: string) => {
-        const workbook = await reopen(file);
-        return workbook.worksheets.map((sheet) => [sheet.name, sheet.getRow(1).values, sheet.getRow(2).values]);
-      };
-      const [[name, headers, row]] = await cells(after.workbook) as [[string, unknown[], string[]]];
-      expect(name).toBe("Original");
-      expect(headers).toEqual([undefined, ...DEFINITION_HEADERS]);
-      expect(await cells(after.workbook)).toEqual(await cells(before.workbook));
-      expect(row[7]).toBe("1. The value is “Dashboard”.");
-      expect(row[8]).toContain("expected Dashboard, observed Sign in");
-      expect(row[8]).toContain("see original/0007/Results.md");
-      expect(row[9]).toContain(first.revisionId);
-      expect(after.folder).not.toBe(before.folder);
-      const read = (folder: string, file: string) => readFileSync(join(folder, "original/0007", file), "utf8");
-      for (const file of ["Instructions.md", "Results.md"]) {
-        expect(read(after.folder, file).replace("- Note: the case has changed since this run\n", ""))
-          .toBe(read(before.folder, file));
-      }
+      expect(await exported()).toEqual(before);
+      expect(before.summary[2]).toBe("Search");
+      expect(before.summary[6]).toBe("1. The value is “Dashboard”.");
+      expect(before.summary[7]).toBe("Failed — expected Dashboard, observed Sign in; at step 1");
+      expect(before.details.find(([label]) => label === "Reason")![1]).toContain("Failed at step 1: Check the heading.");
+      expect(before.details).toContainEqual(["Group", "Original", ...Array<string>(7).fill("")]);
     } finally {
       store.close();
     }
   });
 });
 
-describe("definition workbook (XLSX-01, ST-17.1)", () => {
+describe("the step a failed run names", () => {
+  it("is the numbered step in the case, not the count of actions inside its blocks", async () => {
+    const store = new WorkspaceStore(":memory:");
+    try {
+      const project = store.createWorkspace("Report").id;
+      const blockUuid = store.createBlock(project, "BLK-FORM", "Form");
+      const block = store.saveBlock(blockUuid, {
+        schemaVersion: 1, kind: "block", uuid: blockUuid, id: "BLK-FORM", name: "Form", revisionId: randomUUID(), inputs: [],
+        steps: ["first", "second", "third"].map((id) => ({
+          id, kind: "action", enabled: true, action: "fill", target: { label: id }, value: id,
+        })),
+      });
+      const uuid = store.createCase(project, "0009", "Sign in");
+      const saved = store.saveSnapshot(uuid, {
+        ...definition("0009"), uuid, revisionId: randomUUID(),
+        sections: [{ id: "only", name: "Only", steps: [
+          { id: "use", kind: "block", enabled: true, occurrenceId: "use",
+            blockRef: { uuid: blockUuid, revisionId: block.revisionId, id: "BLK-FORM", follow: "latest" } },
+          { id: "heading", kind: "assert", enabled: true, target: { role: "heading", name: "Dashboard" }, property: "visibility", operator: "visible" },
+        ] }],
+      });
+      store.recordRun({
+        ...passed("0009"), caseUuid: uuid, revisionId: saved.revisionId, outcome: "failed",
+        steps: [
+          ...["first", "second", "third"].map((id) => ({
+            occurrence: `${uuid}/only/use/${id}`, stepId: `use/${id}`, instruction: `Enter ${id}.`,
+            status: "passed" as const, durationMs: 1, blockRevisionIds: [block.revisionId],
+          })),
+          { occurrence: `${uuid}/only/heading`, stepId: "heading", instruction: "Check the heading.", status: "failed", expected: "visible", observed: "hidden", durationMs: 1 },
+        ],
+      });
+      const [run] = store.runRows("run-0009");
+      const { details } = await readRunWorkbook(await writeRunWorkbook(selectRun(store, project, "run-0009")));
+
+      expect(explainRun(store, run!)).toContain("Failed at step 2: Check the heading.");
+      expect(details.find(([label]) => label === "Reason")![1]).toContain("Failed at step 2: Check the heading.");
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("a workbook from an earlier version (XLSX-01, ST-17.1)", () => {
   let store: WorkspaceStore;
   let workspaceId: string;
 
@@ -208,7 +280,7 @@ describe("definition workbook (XLSX-01, ST-17.1)", () => {
 
   async function exported(): Promise<ExcelJS.Workbook> {
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load((await writeDefinitionWorkbook(store, workspaceId)) as unknown as ArrayBuffer);
+    await workbook.xlsx.load((await writeLegacyWorkbook(store, workspaceId)) as unknown as ArrayBuffer);
     return workbook;
   }
 
@@ -282,18 +354,5 @@ describe("definition workbook (XLSX-01, ST-17.1)", () => {
       "Row admin", "1. Sign in.", expect.stringMatching(/^1\.1\. /), expect.stringMatching(/^1\.2\. /), "2. Check the Administrator heading.",
       "Row guest", "1. Sign in.", expect.stringMatching(/^1\.1\. /), expect.stringMatching(/^1\.2\. /), "2. Check the Guest heading.",
     ]);
-  });
-
-  it("refuses an oversized cell and names the sheet, case and column", async () => {
-    save("BIG-1", { description: "x".repeat(32_768) });
-    await expect(writeDefinitionWorkbook(store, workspaceId)).rejects.toThrow(
-      /sheet Ungrouped, case BIG-1, column Description is too large.*ZIP/,
-    );
-  });
-
-  it("refuses to write a session credential", async () => {
-    save("LEAK-1", { description: "synthetic-secret-value" });
-    await expect(writeDefinitionWorkbook(store, workspaceId, { secrets: ["synthetic-secret-value"] }))
-      .rejects.toThrow(/case LEAK-1, column Description contains a session credential/);
   });
 });

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exportRunFolder, readDefinitionWorkbook, runBatch, selectBatch, selectLatest, unstartedRecord, WorkspaceStore } from "@atomy/backend";
+import { runBatch, selectRun, unstartedRecord, WorkspaceStore, writeRunWorkbook, type RunSource } from "@atomy/backend";
 import { freezePlan, manualRows, type BlockDefinition, type CaseDefinition, type DatasetDefinition, type RunPlan, type RunRecord, type Step } from "@atomy/core";
 import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readRunWorkbook } from "../support/run-workbook.js";
 
 let root: string;
 let store: WorkspaceStore;
@@ -40,15 +41,13 @@ function addCase(tcid: string, group: string, data?: Omit<DatasetDefinition, "re
   return store.readActive(uuid)!;
 }
 
-async function sheetRows(folder: string): Promise<string[][]> {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(join(folder, "Test-Results.xlsx"));
-  return workbook.worksheets.flatMap((sheet) =>
-    Array.from({ length: sheet.rowCount - 1 }, (_, index) =>
-      [sheet.name, sheet.getRow(index + 2).getCell(1).text, sheet.getRow(index + 2).getCell(9).text]));
+function batchRuns(batchId: string): RunSource[] {
+  return store.listBatches(workspace).find((batch) => batch.batchId === batchId)!.rows.map((row) => selectRun(store, workspace, row.run!.runId));
 }
 
-describe("a saved batch as a report selection (RUN-03, ST-19.2)", () => {
+const exported = async (source: RunSource) => readRunWorkbook(await writeRunWorkbook(source));
+
+describe("one run of a saved batch (RUN-03, ST-19.2, ST-27.2)", () => {
   it("keeps dispatched order, groups and unfinished rows after the library changes", async () => {
     const before = store.createGroup(workspace, "Before");
     const after = store.createGroup(workspace, "After");
@@ -76,18 +75,40 @@ describe("a saved batch as a report selection (RUN-03, ST-19.2)", () => {
     store.moveCase(workspace, second.uuid, after);
     store.saveSnapshot(second.uuid, { ...second, name: "Renamed", revisionId: randomUUID() }, { expectedActiveRevisionId: store.readActive(second.uuid)!.revisionId });
 
-    const selection = selectBatch(store, workspace, batch.batchId);
+    const selection = batchRuns(batch.batchId);
     expect(selection.map((entry) => [entry.definition.id, entry.groupName, entry.definition.name]))
       .toEqual([["B-002", "Before", "Case B-002"], ["A-001", "Before", "Case A-001"], ["C-003", "Before", "Case C-003"]]);
     expect(selection.flatMap((entry) => entry.runs.map((run) => run.outcome))).toEqual(["blocked", "passed", "not-executed"]);
 
-    const exported = await exportRunFolder(selection, { destination: join(root, "out"), runId: batch.batchId, secrets: [] });
-    expect((await sheetRows(exported.folder)).map((row) => row.slice(0, 2)))
-      .toEqual([["Before", "B-002"], ["Before", "A-001"], ["Before", "C-003"]]);
-    for (const tcid of ["b-002", "a-001", "c-003"]) {
-      expect(existsSync(join(exported.folder, "before", tcid, "Results.md"))).toBe(true);
-    }
-    expect(readFileSync(join(exported.folder, "before", "b-002", "Results.md"), "utf8")).toContain("No approval.");
+    const [blocked, passed, queued] = await Promise.all(selection.map(async (entry) => (await exported(entry)).summary));
+    expect(blocked![2]).toBe("Case B-002");
+    expect(blocked![7]).toContain("Blocked — No approval.");
+    expect(passed![7]).toContain("Passed");
+    expect(queued![7]).toContain("Not executed");
+  });
+
+  it("includes the other data rows of the same case, and only those", async () => {
+    const group = store.createGroup(workspace, "Rows");
+    const tableUuid = store.createDataset(workspace, "DATA-1", "Users");
+    const many = addCase("MANY-001", group, {
+      schemaVersion: 2, kind: "dataset", uuid: tableUuid, id: "DATA-1", name: "Users",
+      columns: [{ name: "role", type: "text" }],
+      rows: [{ id: "admin", values: { role: "Administrator" } }, { id: "guest", values: { role: "Guest" } }],
+    });
+    const rowPlan = (datasetRowId: string): RunPlan => ({ ...plan(many), datasetRowId });
+    const batch = await runPlans([rowPlan("admin"), plan(addCase("ONE-001", group)), rowPlan("guest")]);
+
+    const sources = batchRuns(batch.batchId);
+    expect(sources.map((entry) => entry.runs.map((run) => run.datasetRowId))).toEqual([["admin", "guest"], [null], ["admin", "guest"]]);
+    expect((await exported(sources[2]!)).summary[7]).toContain("2 rows: 2 passed");
+  });
+
+  it("refuses a run from another project", async () => {
+    const definition = addCase("A-001", store.createGroup(workspace, "Here"));
+    const batch = await runPlans([plan(definition)]);
+    const other = store.createWorkspace("Other").id;
+    const runId = store.listBatches(workspace)[0]!.rows[0]!.run!.runId;
+    expect(() => selectRun(store, other, runId)).toThrow("That run is no longer in this project.");
   });
 });
 
@@ -145,6 +166,12 @@ function runPlans(
   });
 }
 
+function png(width: number): Buffer {
+  const header = Buffer.from("89504e470d0a1a0a0000000d49484452000000000000000108060000001f15c489", "hex");
+  header.writeUInt32BE(width, 16);
+  return header;
+}
+
 describe("historical content by occurrence and revision (ST-22.4)", () => {
   it("keeps a pinned and a following use of one block apart, nested and unexecuted uses included", async () => {
     const inner = addBlock("INNER", [manual("say", "Inner one."), manual("more", "Inner detail.")]);
@@ -167,21 +194,18 @@ describe("historical content by occurrence and revision (ST-22.4)", () => {
     reviseBlock(inner, [manual("say", "Inner three."), manual("more", "Inner detail.")]);
     reviseBlock(outer, [manual("own", "Outer three.")]);
 
-    const [entry] = selectBatch(store, workspace, batch.batchId);
+    const [entry] = batchRuns(batch.batchId);
     const shown = manualRows(entry!.definition, entry!.resolveBlock, entry!.dataset)
       .flatMap((row) => row.steps.map((step) => step.instruction))
       .filter((text) => /^(Inner|Outer) (one|two|three)/.test(text));
     expect(shown).toEqual(wording);
 
-    const exported = await exportRunFolder([entry!], { destination: join(root, "out"), runId: batch.batchId });
-    const moved = join(root, "moved");
-    renameSync(exported.folder, moved);
-    const instructions = readFileSync(join(moved, exported.cases[0]!.folder, "Instructions.md"), "utf8");
-    expect([...instructions.matchAll(/(?:Inner|Outer) (?:one|two|three)\./g)].map(([text]) => text)).toEqual(wording);
-    const results = readFileSync(join(moved, exported.cases[0]!.folder, "Results.md"), "utf8");
-    expect([...results.matchAll(/(?:Inner|Outer) (?:one|two|three)\./g)].map(([text]) => text)).toEqual([...wording, ...wording]);
-    const workbook = await readDefinitionWorkbook(readFileSync(join(moved, "Test-Results.xlsx")));
-    expect(workbook.ok ? [] : workbook.problems).toEqual([]);
+    const { summary, steps } = await exported(entry!);
+    expect([...summary[5]!.matchAll(/(?:Inner|Outer) (?:one|two|three)\./g)].map(([text]) => text)).toEqual(wording);
+    const ran = steps.filter(([, , action]) => action !== "Inner detail.");
+    expect(ran.map(([, , action]) => action)).toEqual(wording);
+    expect(ran.map(([, instruction]) => instruction)).toEqual(wording);
+    expect(new Set(steps.map(([number]) => number)).size).toBe(steps.length);
   });
 
   it("reports each case revision of a legacy suite with its own content and result", async () => {
@@ -190,26 +214,20 @@ describe("historical content by occurrence and revision (ST-22.4)", () => {
     const batch = await runPlans([plan(first), plan(second)], (planned, position) =>
       unstartedRecord(planned, position === 0 ? "Old broke." : "", position === 0 ? "failed" : "passed"));
 
-    const selection = selectBatch(store, workspace, batch.batchId);
-    expect(selection.map((entry) => [entry.definition.revisionId, entry.runs.map((run) => run.outcome)])).toEqual([
-      [first.revisionId, ["failed"]],
-      [second.revisionId, ["passed"]],
+    const [old, latest] = batchRuns(batch.batchId);
+    expect([old, latest].map((entry) => [entry!.definition.revisionId, entry!.revisionNumber, entry!.runs.map((run) => run.outcome)])).toEqual([
+      [first.revisionId, 2, ["failed"]],
+      [second.revisionId, 3, ["passed"]],
     ]);
-    const exported = await exportRunFolder(selection, { destination: join(root, "out"), runId: batch.batchId });
-    expect(exported.cases.map((entry) => entry.folder)).toEqual(["main/twice-001", "main/twice-001-2"]);
-    const read = (index: number, name: string) => readFileSync(join(exported.folder, exported.cases[index]!.folder, name), "utf8");
-    expect(read(0, "Instructions.md")).toContain("Do it the old way.");
-    expect(read(0, "Results.md")).toContain("Old broke.");
-    expect(read(1, "Instructions.md")).toContain("Do it the new way.");
-    expect(read(1, "Results.md")).not.toContain("Old broke.");
-
-    const latest = store.latestRun(first.uuid)!;
-    const [chosen] = selectLatest(store, workspace, [first.uuid]);
-    expect(chosen!.definition.revisionId).toBe(latest.revisionId);
-    expect(chosen!.runs.map((run) => run.revisionId)).toEqual([latest.revisionId]);
+    const before = (await exported(old!)).summary;
+    expect(before[5]).toBe("1. Do it the old way.");
+    expect(before[7]).toContain("Failed — Old broke.");
+    const after = (await exported(latest!)).summary;
+    expect(after[5]).toBe("1. Do it the new way.");
+    expect(after[7]).not.toContain("Old broke.");
   });
 
-  it("links each nested occurrence to its own image", async () => {
+  it("puts each nested occurrence’s own image beside it", async () => {
     const shot = addBlock("SHOT", [{ id: "image", kind: "assert", enabled: true, target: { name: "Result" }, operator: "visible", screenshot: { area: "viewport" } }]);
     const wrap = addBlock("WRAP", [use("inner", shot, "pinned")]);
     const definition = saveSteps(addCase("SHOTS-001", store.createGroup(workspace, "Shots")), [use("one", wrap, "pinned"), use("two", wrap, "pinned")]);
@@ -219,15 +237,20 @@ describe("historical content by occurrence and revision (ST-22.4)", () => {
         ...record,
         steps: record.steps.map((step, index) => {
           const evidencePath = join(root, `${index}.png`);
-          writeFileSync(evidencePath, `image ${index}`);
+          writeFileSync(evidencePath, png(index + 1));
           return { ...step, status: "passed" as const, evidencePath };
         }),
       };
     });
-    const exported = await exportRunFolder(selectBatch(store, workspace, batch.batchId), { destination: join(root, "out"), runId: batch.batchId });
-    const folder = join(exported.folder, exported.cases[0]!.folder);
-    const links = [...readFileSync(join(folder, "Results.md"), "utf8").matchAll(/\[image\]\(([^)]+)\)/g)].map(([, link]) => link!);
-    expect(links.map((link) => readFileSync(join(folder, link), "utf8"))).toEqual(["image 0", "image 1"]);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load((await writeRunWorkbook(batchRuns(batch.batchId)[0]!)) as unknown as ArrayBuffer);
+    const sheet = workbook.getWorksheet("Run details")!;
+    const widths = sheet.getImages().map(({ imageId, range }) => ({
+      step: sheet.getRow(range.tl.nativeRow + 1).getCell(1).text,
+      width: Buffer.from(workbook.getImage(Number(imageId)).buffer as unknown as Uint8Array).readUInt32BE(16),
+    }));
+    expect(widths.map(({ width }) => width)).toEqual([1, 2]);
+    expect(new Set(widths.map(({ step }) => step)).size).toBe(2);
   });
 });
 

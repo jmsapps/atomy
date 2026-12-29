@@ -16,7 +16,7 @@ npm run dev -- --port 5174 --strictPort --host 127.0.0.1
 In another, start Atomy with a library you can throw away:
 
 ```sh
-node server/cli.js --workspace ./practice.sqlite --reports ./reports
+node server/cli.js --workspace ./practice.sqlite
 ```
 
 The accounts are `qa@example.test` / `practice-password` and
@@ -26,7 +26,7 @@ The accounts are `qa@example.test` / `practice-password` and
 
 1. Stop Atomy with Ctrl+C.
 2. Delete the libraries you made (`*.sqlite`, with their `-wal`, `-shm`, `.files`
-   and `.before-upgrade` companions), and the `reports` and `artifacts` folders.
+   and `.before-upgrade` companions), and the `artifacts` folder.
 3. In the practice application, open `/fixtures` and press **Reset practice data**.
 
 [Saved values](saved-values.md) stay in Atomy's vault on this machine until you remove
@@ -43,8 +43,8 @@ Reset first, then create the state shown.
 | M3 Record and reuse sign-in | `node server/cli.js --workspace ./m3.sqlite` | Follow steps 1–3 below. Tick **Send signed-in visitors off the sign-in page** on `/fixtures` for step 3. |
 | M4 Edit a case in context | `node practice/m7/seed-practice-library.mjs ./m4.sqlite` | Open `ACC-001`, `ACC-002` and `CUS-001`. |
 | M5 Run collections | `node practice/m7/seed-practice-library.mjs ./m5.sqlite` | Select all three cases and choose **Run selected**. The first row of `CUS-001` fails on purpose. |
-| M6 Exchange team edits | `node practice/m7/seed-practice-library.mjs ./alice.sqlite` | Export from Alice, import into `--workspace ./bob.sqlite`. |
-| M7 Reports and upgrade | `node practice/m7/make-poc-store.mjs ./poc-copy.sqlite` | Follow the M7 section below. |
+| M6 Exchange team edits | `node practice/m7/seed-practice-library.mjs ./alice.sqlite` | Follow [Share a project](case-exchange.md). |
+| M7 Results and upgrade | `node practice/m7/make-poc-store.mjs ./poc-copy.sqlite` | Follow the M7 section below. |
 
 Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
 
@@ -67,26 +67,25 @@ Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
    the selection as *Release smoke tests*. When Sign in changes to Continue, edit
    *Login* from a failure, review the affected cases, publish and rerun the suite. A
    pinned case and the earlier run keep the old behaviour.
-6. Export *Accounts*. As Bob, import the workbook, bind your own saved values on the
-   first run and add a check to *Check account types*. As Alice, add a check with a
-   screenshot to the same case.
-7. As Alice, review **Both edited**, keep both additions, order them and confirm.
-   Replay it and return it to Bob, who sees one update and the shared history.
+6. Choose **Project ▸ Export project bundle**. As Bob, import it, bind your own saved values
+   on the first run, rename the button in *Login* and change the expected account types. As
+   Alice, make different changes to both and add an unrelated check to the same case.
+7. As Alice, import Bob's bundle. Choose a side for *Login*, then for the case, and confirm.
+   Your unrelated check stays. Run the case and export again. Bob sees no new questions.
 
-## M7: upgrade a POC store and read its report offline
+## M7: upgrade a POC store and read its result offline
 
 1. `node practice/m7/make-poc-store.mjs ./poc-copy.sqlite http://127.0.0.1:5174`
    writes a store in the POC format with two projects.
-2. `node server/cli.js --workspace ./poc-copy.sqlite --reports ./reports`. The original
+2. `node server/cli.js --workspace ./poc-copy.sqlite`. The original
    is kept as `poc-copy.sqlite.before-upgrade`.
 3. Open the project. `LOGIN-001` and `0007` are marked **Needs destination**. Open each,
    set its first step to `http://127.0.0.1:5174/login` and save.
 4. Select both cases, choose **Run selected** and save the value it asks for. The result is mixed:
    `LOGIN-001` passes and `0007`, which has no check, is Incomplete.
    Point at **Incomplete** to see why.
-5. On the results page, choose **Export these results**, then **Open folder**.
-6. Stop Atomy and the practice application, move the report folder, and open
-   `Test-Results.xlsx` and each `Results.md`.
+5. Open `LOGIN-001` from the results page and choose **Export this run**.
+6. Stop Atomy and the practice application, move the downloaded Excel file and open it.
 
 ## Evidence index
 

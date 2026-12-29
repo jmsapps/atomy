@@ -807,7 +807,7 @@ function describeValue(value: string | undefined): string {
   return CREDENTIAL_LABEL[match[1]?.trim() ?? ""] ?? "a saved value";
 }
 
-function describeTarget(target: StepTarget | undefined): string {
+export function describeTarget(target: StepTarget | undefined): string {
   if (target === undefined) return "the element";
   if (target.name !== undefined && target.role !== undefined) return `the ${target.role} “${target.name}”`;
   if (target.label !== undefined) return `“${target.label}”`;

@@ -12,7 +12,6 @@ import { TargetController } from "./target-controller.js";
 import { BrowserService } from "./browser-service.js";
 import { runCli } from "./cli-verbs.js";
 import { runCase, runSuite } from "./runner.js";
-import { exportRunFolder } from "./report-export.js";
 import { createInterface } from "node:readline";
 import { openLocalVault } from "./local-vault.js";
 
@@ -39,8 +38,6 @@ interface Options {
   readonly headless: boolean;
   /** OPS-01: which library to open. The default one lives in the home directory. */
   readonly workspace: string;
-  /** REPORT-02: where exported report folders are written. */
-  readonly reports: string | undefined;
   readonly vault: string | undefined;
   readonly keychain: string | undefined;
   readonly keyFile: string | undefined;
@@ -51,7 +48,6 @@ function parseArgs(argv: readonly string[]): Options {
   let port = 0;
   let headless = false;
   let workspace = join(homedir(), ".atomy", "workspace.sqlite");
-  let reports: string | undefined;
   let vault: string | undefined;
   let keychain: string | undefined;
   let keyFile: string | undefined;
@@ -73,11 +69,6 @@ function parseArgs(argv: readonly string[]): Options {
       index += 1;
     } else if (arg?.startsWith("--workspace=")) {
       workspace = arg.slice("--workspace=".length);
-    } else if (arg === "--reports") {
-      reports = argv[index + 1] ?? reports;
-      index += 1;
-    } else if (arg?.startsWith("--reports=")) {
-      reports = arg.slice("--reports=".length);
     } else if (arg === "--vault") {
       vault = argv[index + 1];
       index += 1;
@@ -102,7 +93,6 @@ function parseArgs(argv: readonly string[]): Options {
           "",
           "  --url <address>      where Open browser starts when a project has no URL",
           "  --workspace <file>   open this library instead of ~/.atomy/workspace.sqlite",
-          "  --reports <folder>   write report folders here instead of ~/.atomy/reports",
           "  --vault <folder>     keep encrypted saved values here instead of ~/.atomy/vault",
           "  --keychain <file>    keep the vault key in this macOS keychain instead of login",
           "  --key-file <file>    keep the vault key in this file, as Windows and Linux do",
@@ -114,7 +104,7 @@ function parseArgs(argv: readonly string[]): Options {
     }
   }
 
-  return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, reports, vault, keychain, keyFile };
+  return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, vault, keychain, keyFile };
 }
 
 function openWithSystem(target: string): Promise<void> {
@@ -150,7 +140,7 @@ async function main(): Promise<void> {
         interactive: process.stdin.isTTY === true,
         askSecret: promptSecret,
       },
-      { openStore: (file) => new WorkspaceStore(file), runCase, runSuite, exportRunFolder },
+      { openStore: (file) => new WorkspaceStore(file), runCase, runSuite },
     );
     process.exit(code);
   }
@@ -186,13 +176,11 @@ async function main(): Promise<void> {
     assets: new AssetVault(`${options.workspace}.files`),
     port: options.port,
     openManager,
-    openFolder: openWithSystem,
     secrets: openLocalVault({
       ...(options.vault === undefined ? {} : { folder: options.vault }),
       ...(options.keychain === undefined ? {} : { keychain: options.keychain }),
       ...(options.keyFile === undefined ? {} : { keyFile: options.keyFile }),
     }),
-    ...(options.reports === undefined ? {} : { reportsRoot: options.reports }),
     ...(options.url === undefined ? {} : { prefillUrl: options.url }),
   });
 

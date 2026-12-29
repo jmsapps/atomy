@@ -288,18 +288,6 @@ export interface DuplicateCaseCommand {
   readonly name: string;
 }
 
-export interface ExportReportCommand {
-  readonly type: "export-report";
-  readonly caseUuids: readonly string[];
-  readonly batchId?: string;
-  readonly runId?: string;
-}
-
-export interface OpenReportFolderCommand {
-  readonly type: "open-report-folder";
-  readonly folder: string;
-}
-
 export interface RunCaseCommand {
   readonly type: "run-case";
   readonly caseUuid: string;
@@ -341,6 +329,11 @@ export interface CollectionFinishedEvent {
 
 export interface OpenRunCommand {
   readonly type: "open-run";
+  readonly runId: string;
+}
+
+export interface ReadRunCommand {
+  readonly type: "read-run";
   readonly runId: string;
 }
 
@@ -416,8 +409,7 @@ export type CommandBody =
   | RunCaseCommand
   | CollectionCommand
   | OpenRunCommand
-  | ExportReportCommand
-  | OpenReportFolderCommand
+  | ReadRunCommand
   | ProjectCommand
   | CreateProjectCommand
   | SwitchProjectCommand
@@ -631,25 +623,20 @@ export interface RunFinishedEvent {
   readonly steps: readonly RunStepMessage[];
 }
 
-export interface ExportProgressEvent {
-  readonly type: "export-progress";
-  readonly done: number;
-  readonly total: number;
-  readonly tcid: string;
-}
-
-export interface ExportFinishedEvent {
-  readonly type: "export-finished";
-  readonly folder: string;
-  readonly workbook: string;
-  readonly cases: readonly { tcid: string; folder: string; images: number }[];
-}
-
 export interface RunOpenedEvent {
   readonly revisionNumber?: number | null;
   readonly type: "run-opened";
   readonly summary: RunSummaryMessage;
   readonly steps: readonly RunStepMessage[];
+}
+
+export interface RunDetailsEvent extends Omit<RunOpenedEvent, "type"> {
+  readonly type: "run-details";
+}
+
+export interface LastRunMessage extends RunSummaryMessage {
+  readonly revisionNumber: number | null;
+  readonly runIds: readonly string[];
 }
 
 export interface LibraryCaseRow {
@@ -661,7 +648,7 @@ export interface LibraryCaseRow {
   readonly archived: boolean;
   readonly activeNumber: number | null;
   readonly hasDraft: boolean;
-  readonly lastRun: RunSummaryMessage | null;
+  readonly lastRun: LastRunMessage | null;
   readonly destination?: { readonly proposed: string | null };
   readonly groupId: string | null;
   readonly issue?: { readonly stepId: string; readonly message: string };
@@ -1084,7 +1071,7 @@ export type ServerEvent =
   | RunProgressEvent
   | RunFinishedEvent
   | RunOpenedEvent
-  | ExportProgressEvent
+  | RunDetailsEvent
   | BlocksEvent
   | BlockUsageEvent
   | BlockReviewEvent
@@ -1094,7 +1081,6 @@ export type ServerEvent =
   | DatasetsEvent
   | RunsFoundEvent
   | BlockExtractedEvent
-  | ExportFinishedEvent
   | ProjectsEvent
   | BrowsersEvent
   | CredentialsEvent
@@ -1588,26 +1574,6 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type: "apply-field-edits", edits: cleaned } };
   }
 
-  if (type === "export-report") {
-    const caseUuids = record["caseUuids"];
-    if (!Array.isArray(caseUuids) || caseUuids.some((entry) => typeof entry !== "string")) return null;
-    const { batchId, runId } = record;
-    return {
-      id,
-      body: {
-        type: "export-report",
-        caseUuids: caseUuids as string[],
-        ...(typeof batchId === "string" ? { batchId } : {}),
-        ...(typeof runId === "string" ? { runId } : {}),
-      },
-    };
-  }
-
-  if (type === "open-report-folder") {
-    const folder = record["folder"];
-    return typeof folder === "string" && folder !== "" ? { id, body: { type, folder } } : null;
-  }
-
   if (type === "run-case") {
     if (typeof record["caseUuid"] !== "string" || record["caseUuid"] === "") return null;
     return {
@@ -1621,9 +1587,9 @@ export function parseCommand(raw: unknown): Command | null {
     };
   }
 
-  if (type === "open-run") {
+  if (type === "open-run" || type === "read-run") {
     if (typeof record["runId"] !== "string" || record["runId"] === "") return null;
-    return { id, body: { type: "open-run", runId: record["runId"] } };
+    return { id, body: { type, runId: record["runId"] } };
   }
 
   if (type === "restore-revision") {

@@ -31,7 +31,6 @@ export interface RunningEditor {
 export interface StartEditorOptions {
   readonly prefillUrl?: string;
   readonly openManager?: (url: string) => void;
-  readonly openFolder?: (folder: string) => Promise<void>;
   readonly port?: number;
   /** Supply a persistent store to survive an editor restart in a test. */
   readonly store?: WorkspaceStore;
@@ -44,7 +43,6 @@ export interface StartEditorOptions {
   readonly assets?: AssetVault;
   readonly recorderExtension?: string;
   readonly noProject?: boolean;
-  readonly reportsRoot?: string;
 }
 
 const GUI_ROOT = resolve(process.cwd(), "packages/gui/dist");
@@ -74,9 +72,7 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     ...(workspace === undefined ? {} : { workspaceId: workspace.id }),
     runHeadless: true,
     ...(options.openManager === undefined ? {} : { openManager: options.openManager }),
-    ...(options.openFolder === undefined ? {} : { openFolder: options.openFolder }),
     ...(options.assets === undefined ? {} : { assets: options.assets }),
-    ...(options.reportsRoot === undefined ? {} : { reportsRoot: options.reportsRoot }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.prefillUrl === undefined ? {} : { prefillUrl: options.prefillUrl }),
   });

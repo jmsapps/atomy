@@ -1,22 +1,26 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import ExcelJS from "exceljs";
+import { join } from "node:path";
 import type { BlockDefinition, CaseDefinition, Step } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import {
-  exportNewestBatch,
+  chooseBundle,
+  downloadResults,
+  downloadRun,
+  expectOutcome,
   goBack,
   neededValues,
-  openExchange,
+  openNewestBatch,
   openProject,
   openTool,
   saveNeededValue,
   showCollection,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { readBatchWorkbook } from "../support/batch-workbook.js";
+import { readRunWorkbook } from "../support/run-workbook.js";
 
 const TCIDS = Array.from({ length: 10 }, (_, index) => `LOGIN-${String(index + 1).padStart(3, "0")}`);
 
@@ -76,32 +80,23 @@ function seedImportedLogins(): { blockUuid: string; blockRevisionId: string } {
   return { blockUuid, blockRevisionId: block.revisionId };
 }
 
-function filesUnder(folder: string): string[] {
-  return readdirSync(folder).flatMap((name) => {
-    const path = join(folder, name);
-    return statSync(path).isDirectory() ? filesUnder(path) : [path];
-  });
-}
-
 async function expectRows(page: Page, count: number): Promise<void> {
   await expect(page.getByRole("region", { name: "Batch result" })).toContainText(`Rows: ${count} Passed`, { timeout: 120_000 });
   await expect(page.getByRole("table", { name: "Batch rows" }).locator("tbody tr")).toHaveCount(count);
-  await expect(page.getByRole("button", { name: "Export these results" })).toBeEnabled();
+  await expect(page.getByRole("group", { name: "Batch progress" })).toHaveCount(0);
 }
 
-async function resultRows(folder: string): Promise<{ tcid: string; yaml: string; actual: string }[]> {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(join(folder, "Test-Results.xlsx"));
-  return workbook.worksheets.flatMap((sheet) =>
-    Array.from({ length: sheet.rowCount - 1 }, (_, index) => {
-      const row = sheet.getRow(index + 2);
-      return { tcid: row.getCell(1).text, actual: row.getCell(8).text, yaml: row.getCell(9).text };
-    }));
+async function downloadRow(page: Page, tcid: string, position = 0): Promise<string> {
+  await openProject(page, editor);
+  await openNewestBatch(page);
+  await page.getByRole("button", { name: `Open result ${tcid}`, exact: true }).nth(position).click();
+  await expectOutcome(page, "Passed");
+  return (await downloadRun(page)).path;
 }
 
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-batch-report-"));
-  editor = await startEditor({ reportsRoot: join(root, "reports") });
+  editor = await startEditor();
 });
 
 test.afterEach(async () => {
@@ -109,7 +104,7 @@ test.afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("ten imported logins share two values, and the old batch re-exports as it ran (ST-19.2, ST-19.3)", async ({ page }) => {
+test("ten imported logins share two values, and the old runs still export as they ran (ST-19.2, ST-19.3)", async ({ page }) => {
   test.setTimeout(300_000);
   const { blockUuid } = seedImportedLogins();
 
@@ -147,13 +142,7 @@ test("ten imported logins share two values, and the old batch re-exports as it r
     steps: [...current.steps, { id: "later-check", kind: "assert", enabled: true, property: "visibility", operator: "visible", target: { role: "button", name: "Customers" } }],
   }, { expectedActiveRevisionId: current.revisionId });
 
-  const old = await exportNewestBatch(page);
-  const oldRows = await resultRows(old);
-  expect(oldRows.map((row) => row.tcid)).toEqual(TCIDS);
-  for (const row of oldRows) {
-    expect(row.actual).toContain("Passed");
-    expect(row.yaml).not.toContain("later-check");
-  }
+  const old = [await downloadRow(page, "LOGIN-001"), await downloadRow(page, "LOGIN-010")];
 
   await openProject(page, editor);
   await showCollection(page, "Suites");
@@ -162,41 +151,19 @@ test("ten imported logins share two values, and the old batch re-exports as it r
   await openProject(page, editor);
   await openTool(page, "Run history");
   await expect(page.getByRole("list", { name: "Saved batches" }).getByRole("listitem")).toHaveCount(2);
-  await goBack(page);
-  const later = await exportNewestBatch(page);
-  const laterRows = await resultRows(later);
-  expect(laterRows.map((row) => row.tcid)).toEqual(TCIDS.slice(0, 9));
-  for (const row of laterRows) expect(row.yaml).toContain("later-check");
+  const later = await readRunWorkbook(await downloadRow(page, "LOGIN-001"));
+  expect(later.steps).toHaveLength(6);
 
   await editor.stop();
-  const moved = join(root, "moved");
-  cpSync(old, moved, { recursive: true });
-  rmSync(old, { recursive: true, force: true });
-  expect((await resultRows(moved)).map((row) => row.tcid)).toEqual(TCIDS);
-  for (const path of filesUnder(moved)) {
-    const bytes = readFileSync(path);
+  for (const [index, path] of old.entries()) {
+    const workbook = await readRunWorkbook(path);
+    expect(workbook.summary[0]).toBe(["LOGIN-001", "LOGIN-010"][index]);
+    expect(workbook.summary[7]).toContain("Passed");
+    expect(workbook.steps).toHaveLength(5);
     for (const secret of [PRACTICE_ACCOUNT.email, PRACTICE_ACCOUNT.password, root, process.cwd()]) {
-      expect(bytes.includes(Buffer.from(secret)), path).toBe(false);
-    }
-    if (!path.endsWith(".md")) continue;
-    for (const [, link] of bytes.toString("utf8").matchAll(/\]\(([^)]+)\)/g)) {
-      expect(link!.startsWith("/")).toBe(false);
-      expect(existsSync(join(dirname(path), link!))).toBe(true);
+      expect(workbook.everything.includes(secret)).toBe(false);
     }
   }
-});
-
-test("Instructions.md downloads for a case that has never run (DOC-01, ST-19.3)", async ({ page }) => {
-  seedImportedLogins();
-  await openExchange(page, editor);
-  await page.getByRole("checkbox", { name: "Include LOGIN-001" }).check();
-  const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download Instructions.md" }).click();
-  const download = await downloading;
-  expect(download.suggestedFilename()).toBe("Instructions.md");
-  const text = readFileSync(await download.path(), "utf8");
-  expect(text).toContain("LOGIN-001");
-  expect(editor.store.listBatches(editor.workspaceId, 5)).toEqual([]);
 });
 
 function visible(id: string, target: Step["target"]): Step {
@@ -213,15 +180,7 @@ function saveCase(id: string, uuid: string, steps: readonly Step[]): CaseDefinit
   return store.readActive(uuid)!;
 }
 
-function tableColumn(document: string, heading: string, column: number): string[] {
-  const section = document.slice(document.indexOf(heading));
-  return section
-    .split("\n")
-    .filter((line) => line.startsWith("| ") && !line.startsWith("| # ") && !line.startsWith("| Block "))
-    .map((line) => line.split(" | ")[column]!);
-}
-
-test("a moved report keeps pinned, following and legacy suite revisions as they ran (ST-22.4)", async ({ page }) => {
+test("downloaded runs keep pinned, following and legacy suite revisions as they ran (ST-22.4)", async ({ page }) => {
   test.setTimeout(120_000);
   const { store, workspaceId } = editor;
   const blockUuid = store.createBlock(workspaceId, "BLK-SHOWN", "Something is shown");
@@ -257,24 +216,116 @@ test("a moved report keeps pinned, following and legacy suite revisions as they 
   expect(new Set(frozen[0]).size).toBe(3);
   saveBlock(visible("shown", { role: "heading", name: "Changed later" }));
 
-  const exported = await exportNewestBatch(page);
+  const downloads = [
+    await downloadRow(page, "MIXED-001"),
+    await downloadRow(page, "TWICE-001", 0),
+    await downloadRow(page, "TWICE-001", 1),
+  ];
   await editor.stop();
-  const moved = join(root, "moved");
-  cpSync(exported, moved, { recursive: true });
-  rmSync(exported, { recursive: true, force: true });
 
-  for (const [index, folder] of ["mixed-001", "twice-001", "twice-001-2"].entries()) {
-    const read = (name: string) => readFileSync(filesUnder(moved).find((path) => path.endsWith(join(folder, name)))!, "utf8");
-    expect(tableColumn(read("Instructions.md"), "## Instructions", 2)).toEqual(frozen[index]);
-    expect(tableColumn(read("Results.md"), "## Steps", 2)).toEqual(frozen[index]);
-    expect(read("Results.md")).toContain("Outcome: Passed");
+  for (const [index, path] of downloads.entries()) {
+    const workbook = await readRunWorkbook(path);
+    expect(workbook.summary[0]).toBe(index === 0 ? "MIXED-001" : "TWICE-001");
+    expect(workbook.summary[7]).toContain("Passed");
+    expect(workbook.steps.map(([, , action]) => action)).toEqual(frozen[index]);
+    expect(workbook.steps.map(([, instruction]) => instruction)).toEqual(frozen[index]);
+    expect(workbook.everything).not.toContain("Changed later");
   }
-  const rows = await resultRows(moved);
-  expect(rows.map((row) => row.tcid)).toEqual(["MIXED-001", "TWICE-001", "TWICE-001"]);
-  expect(rows[1]!.yaml).toContain(older.revisionId);
-  expect(rows[2]!.yaml).toContain(newer.revisionId);
-  for (const row of rows) {
-    expect(row.actual).toContain("Passed");
-    expect(row.yaml).not.toContain("Changed later");
+});
+
+test("a run of several cases downloads as one workbook with a tab per group (XLSX-01, ST-27.6)", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { store, workspaceId } = editor;
+  const [accounts, customers] = ["Accounts", "Customers / Europe"].map((name) => store.createGroup(workspaceId, name)) as [string, string];
+  const add = (tcid: string, group: string | null, steps: readonly Step[]): string => {
+    const uuid = store.createCase(workspaceId, tcid, tcid);
+    saveCase(tcid, uuid, steps);
+    store.moveCase(workspaceId, uuid, group);
+    return uuid;
+  };
+  const shown = visible("shown", { role: "button", name: "Sign in" });
+  const pictured = { ...visible("pictured", { label: "Email" }), screenshot: { area: "viewport" } } as Step;
+  const passing = add("0007", accounts, [pictured]);
+  const failing = add("A-FAIL", accounts, [pictured, visible("wrong", { role: "heading", name: "Never shown" })]);
+  const customer = add("CUS-1", customers, [shown]);
+  add("LOOSE", null, [shown]);
+  const suiteUuid = store.createSuite(workspaceId, "MIXED", "Mixed");
+  store.saveSuite(suiteUuid, {
+    schemaVersion: 1, kind: "suite", uuid: suiteUuid, id: "MIXED", name: "Mixed", revisionId: randomUUID(),
+    entries: [customer, failing, passing].map((caseUuid) => ({ caseUuid, revisionId: store.readActive(caseUuid)!.revisionId })),
+  });
+  const table = page.getByRole("table", { name: "Batch rows" });
+  const button = page.getByRole("button", { name: "Export results" });
+  const settled = async (batches: number, rows: number): Promise<void> => {
+    await expect.poll(() => store.listBatches(workspaceId).filter((batch) => batch.status === "finished").length, { timeout: 60_000 }).toBe(batches);
+    await expect(table.locator("tbody tr")).toHaveCount(rows);
+    await expect(page.getByRole("group", { name: "Batch progress" })).toHaveCount(0);
+  };
+  const ids = (lines: readonly (readonly string[])[]) => lines.map(([id]) => id);
+
+  await openProject(page, editor);
+  await page.getByRole("button", { name: "Run all" }).click();
+  await settled(1, 4);
+
+  await page.route("**/run-workbook?*", (route) => route.abort());
+  await button.click();
+  await expect(page.locator("#export-refused")).toHaveText("The file could not be downloaded. Check that Atomy is running, then try again.");
+  await page.unroute("**/run-workbook?*");
+
+  const all = await downloadResults(page);
+  await expect(page.locator("#export-refused")).toHaveCount(0);
+  expect(all.name).toMatch(/^Practice-results-.*\.xlsx$/);
+  const workbook = await readBatchWorkbook(all.path);
+  expect(workbook.sheets).toEqual(["Accounts", "Customers - Europe", "Ungrouped", "Run details"]);
+  expect(ids(workbook.cases("Accounts"))).toEqual(["0007", "A-FAIL"]);
+  expect(workbook.cases("Accounts").map((line) => line[7]!.split(" ")[0])).toEqual(["Passed", "Failed"]);
+  const failedSteps = workbook.details.filter((row) => row[3] === "Failed" && row[0] !== "Result");
+  expect(failedSteps).toHaveLength(1);
+  const pictures = store.listBatches(workspaceId)[0]!.rows.flatMap((row) => row.run!.steps)
+    .filter((step) => step.status === "failed" && step.evidencePath).length;
+  expect(workbook.pictures).toBe(pictures);
+  for (const secret of [root, process.cwd()]) expect(workbook.everything.includes(secret)).toBe(false);
+
+  for (const [tcid, outcome, sheet] of [["0007", "Passed", "Accounts"], ["A-FAIL", "Failed", "Accounts"], ["CUS-1", "Passed", "Customers - Europe"]] as const) {
+    await table.getByRole("button", { name: `Open result ${tcid}`, exact: true }).click();
+    await expectOutcome(page, outcome);
+    const single = await readRunWorkbook((await downloadRun(page)).path);
+    expect(workbook.cases(sheet)).toContainEqual(single.summary);
+    await goBack(page);
   }
+
+  await openProject(page, editor);
+  for (const tcid of ["0007", "CUS-1"]) await page.getByRole("checkbox", { name: `Select ${tcid}`, exact: true }).check();
+  await page.getByRole("button", { name: "Run selected" }).click();
+  await settled(2, 2);
+  expect((await readBatchWorkbook((await downloadResults(page)).path)).sheets).toEqual(["Accounts", "Customers - Europe", "Run details"]);
+
+  await openProject(page, editor);
+  await page.getByRole("button", { name: "Run group" }).first().click();
+  await settled(3, 2);
+  expect((await readBatchWorkbook((await downloadResults(page)).path)).sheets).toEqual(["Accounts", "Run details"]);
+
+  await openProject(page, editor);
+  await showCollection(page, "Suites");
+  await page.getByRole("button", { name: "Run Mixed" }).click();
+  await settled(4, 3);
+  const suite = await readBatchWorkbook((await downloadResults(page)).path);
+  expect(suite.sheets).toEqual(["Accounts", "Customers - Europe", "Run details"]);
+  expect(ids(suite.cases("Accounts"))).toEqual(["A-FAIL", "0007"]);
+
+  await openProject(page, editor);
+  await page.getByRole("button", { name: "Run group" }).nth(1).click();
+  await expectOutcome(page, "Passed");
+  await expect(page.getByRole("button", { name: "Export this run" })).toBeVisible();
+  await expect(button).toHaveCount(0);
+
+  await openProject(page, editor);
+  await openTool(page, "Run history");
+  await page.getByRole("list", { name: "Saved batches" }).getByRole("button").last().click();
+  expect((await readBatchWorkbook((await downloadResults(page)).path)).cases("Accounts")).toEqual(workbook.cases("Accounts"));
+
+  await openProject(page, editor);
+  await openTool(page, "Import project bundle");
+  await chooseBundle(page, { name: all.name, mimeType: "application/octet-stream", buffer: readFileSync(all.path) });
+  await expect(page.getByText(/Results downloaded from a run cannot be imported/)).toBeVisible();
 });

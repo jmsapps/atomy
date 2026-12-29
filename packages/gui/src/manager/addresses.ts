@@ -16,7 +16,8 @@ const PROJECT_PAGES: Readonly<Partial<Record<Page, string>>> = {
   values: "saved-values",
   data: "datasets",
   runs: "runs",
-  exchange: "import-export",
+  import: "import",
+  export: "export",
   settings: "settings",
 };
 

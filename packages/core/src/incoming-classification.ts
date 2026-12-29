@@ -80,7 +80,7 @@ const CHOICES: Record<IncomingOutcome, readonly IncomingChoice[]> = {
   "archived-match": ["unarchive", "keep-mine"],
 };
 
-function contentStep(step: Step): unknown {
+export function contentStep(step: Step): unknown {
   if (step.blockRef === undefined) return step;
   const { uuid, revisionId, follow = "pinned" } = step.blockRef;
   return { ...step, blockRef: follow === "latest" ? { uuid, follow } : { uuid, follow, revisionId } };

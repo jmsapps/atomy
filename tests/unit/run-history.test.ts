@@ -162,8 +162,37 @@ describe("run history (ST-7.4)", () => {
     expect(reopened.stale).toBe(true);
   });
 
+  it("groups the rows of the latest batch and leaves out other cases and earlier runs", () => {
+    const { revisionId } = store.saveSnapshot(caseUuid, definitionFor(caseUuid, "v1"), { expectedActiveRevisionId: null });
+    const other = store.createCase(workspace, "OTHER", "Other");
+    store.recordRun(runFor(revisionId, "passed", "2026-12-16T09:00:00.000Z"));
+    const row = (id: string, outcome: RunRecord["outcome"], minute: number, uuid = caseUuid) => ({
+      ...runFor(revisionId, outcome, `2026-12-16T10:0${minute}:00.000Z`),
+      caseUuid: uuid,
+      datasetRowId: id,
+    });
+    const runs = [row("first", "failed", 1), row("second", "passed", 2), row("elsewhere", "passed", 3, other)];
+    store.createBatch({
+      batchId: "batch",
+      workspaceId: workspace,
+      startedAt: "2026-12-16T10:00:00.000Z",
+      ownerPid: process.pid,
+      frozen: "{}",
+      rows: runs.map((planned) => ({ planned, groupName: "Ungrouped" })),
+    });
+    store.completeBatchRow("batch", 0, runs[0]!);
+    expect(store.latestRunRows(caseUuid).map((run) => run.datasetRowId)).toEqual(["first"]);
+    store.completeBatchRow("batch", 1, runs[1]!);
+    store.completeBatchRow("batch", 2, runs[2]!);
+    expect(store.latestRunRows(caseUuid).map((run) => run.datasetRowId)).toEqual(["first", "second"]);
+
+    store.recordRun(runFor(revisionId, "passed", "2026-12-16T11:00:00.000Z"));
+    expect(store.latestRunRows(caseUuid)).toHaveLength(1);
+  });
+
   it("returns nothing for an unknown run", () => {
     expect(store.readRun(newUuid())).toBeNull();
+    expect(store.latestRunRows(caseUuid)).toEqual([]);
     expect(store.latestRun(caseUuid)).toBeNull();
   });
 });
