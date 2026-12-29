@@ -104,6 +104,8 @@ details .stack, details .cols { padding-top: 10px; }
 details .cols + small { padding-top: 8px; }
 details label { color: #172936; }
 .choice { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.destination, .value-request { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.destination + .destination, .value-request + .value-request { padding-top: 12px; border-top: 1px solid var(--line); }
 .choices { display: grid; gap: 6px; }
 .choices button { justify-content: flex-start; }
 .picture label + label, .picture small { padding-left: 27px; }

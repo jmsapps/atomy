@@ -270,10 +270,17 @@ export class RecorderHost {
     if (!(await this.waitFor("strip"))) {
       throw new SurfaceUnavailableError("The recorder controls did not load on this page. Reload the page and try again.");
     }
-    await this.#surfaces.get("strip")!.evaluate(
-      "chrome.windows.getCurrent().then((entry) => chrome.sidePanel.open({ windowId: entry.id }))",
-      true,
-    );
+    const strip = this.#surfaces.get("strip")!;
+    try {
+      await strip.evaluate(
+        "chrome.windows.getCurrent().then((entry) => chrome.sidePanel.open({ windowId: entry.id }))",
+        true,
+      );
+    } catch (cause) {
+      const replacedByNavigation = this.#surfaces.get("strip") !== strip;
+      if (!replacedByNavigation) throw cause;
+      return this.openPanel();
+    }
     if (!(await this.waitFor("panel"))) {
       throw new SurfaceUnavailableError("The recorder panel did not open. Try again, or choose Open browser in Atomy.");
     }

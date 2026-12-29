@@ -225,6 +225,16 @@ function pendingCredentialFrom(event: RecorderEvent, mode: "use" | "create"): Pe
   return { mode, selector, site, field: label, role, inputType, documentId: event.documentId };
 }
 
+type CheckDetails = Pick<
+  RecorderEvent,
+  "property" | "operator" | "expected" | "requireOrder" | "screenshot" | "scope" | "timeoutMs"
+>;
+
+function checkSubject(target: SerializedTarget | undefined, check: CheckDetails): string {
+  const { property, operator, expected, scope } = check;
+  return JSON.stringify([target?.role, target?.name, target?.label, property, operator, expected, scope]);
+}
+
 export class RecorderSession {
   readonly sessionId = newUuid();
   #mode: RecorderMode = "idle";
@@ -470,17 +480,11 @@ export class RecorderSession {
     this.#reviewing = false;
   }
 
-  async pause(
-    page: Page | null,
-    reason: string,
-    options: { correcting?: boolean } = {},
-  ): Promise<void> {
+  async pause(page: Page | null, reason: string): Promise<void> {
     if (this.#mode !== "recording") return;
     this.#mode = "paused";
     this.#pauseReason = reason;
-    // MVP-26: putting the page right after a failed insertion is setup, not a
-    // recorded gesture, so it leaves no gap behind it.
-    this.#correcting = options.correcting === true;
+    this.#correcting = false;
     if (page !== null) await this.#applyMode(page);
     this.#publish();
   }
@@ -543,16 +547,16 @@ export class RecorderSession {
    */
   async failInsertion(page: Page | null, failure: InsertionFailure): Promise<void> {
     this.#executing = false;
-    if (this.#mode !== "recording") {
-      this.#publish();
-      return;
+    if (this.#mode === "recording" || this.#mode === "paused") {
+      this.#mode = "paused";
+      this.#pauseReason = `${failure.blockName} stopped at action ${failure.operationNumber} · ${failure.instruction}`;
+      this.#insertion = failure;
+      // MVP-26: putting the page right after a failed insertion is setup, not a
+      // recorded gesture, so it leaves no gap behind it.
+      this.#correcting = true;
+      this.#gapFlagged = false;
+      if (page !== null) await this.#applyMode(page);
     }
-    this.#insertion = failure;
-    await this.pause(
-      page,
-      `${failure.blockName} stopped at action ${failure.operationNumber} · ${failure.instruction}`,
-      { correcting: true },
-    );
     this.#publish();
   }
 
@@ -652,6 +656,7 @@ export class RecorderSession {
     if (this.#mode === "recording") await this.flushPendingEdits(page);
     if (this.pendingOperations === 0) return false;
     this.#reviewing = true;
+    this.#gapFlagged = false;
     this.#mode = "paused";
     this.#pauseReason = "Capture is paused while you review this step.";
     if (page !== null) await this.#applyMode(page);
@@ -669,6 +674,10 @@ export class RecorderSession {
 
   async #returnToCapture(page: Page | null, paused: string | null = null): Promise<void> {
     this.#reviewing = false;
+    if (page !== null && paused === null && this.#gapFlagged) {
+      this.#recordGap(page, "The page was used while a step was being reviewed, so those actions were not recorded.");
+      this.#gapFlagged = false;
+    }
     this.#mode = paused === null ? "recording" : "paused";
     this.#pauseReason = paused;
     if (page !== null) await this.#applyMode(page);
@@ -780,12 +789,11 @@ export class RecorderSession {
   addCheck(
     page: Page,
     target: SerializedTarget | undefined,
-    check: Pick<RecorderEvent, "property" | "operator" | "expected" | "requireOrder" | "screenshot" | "scope" | "timeoutMs"> & {
-      readonly instruction?: string;
-    },
+    check: CheckDetails & { readonly instruction?: string },
   ): number {
     if (this.#mode !== "recording") throw new Error("Resume recording before adding a check.");
     const { instruction, ...details } = check;
+    this.#replaceSameCheck(target, details);
     this.#ordinal += 1;
     this.#events.push({
       sessionId: this.sessionId,
@@ -802,6 +810,14 @@ export class RecorderSession {
     const key = this.#ordinal;
     this.#publish();
     return key;
+  }
+
+  #replaceSameCheck(target: SerializedTarget | undefined, details: CheckDetails): void {
+    const last = this.operations("pending").at(-1);
+    const previous = this.#events.find((event) => event.sequence === last?.key);
+    if (previous?.type === "check" && checkSubject(previous.target, previous) === checkSubject(target, details)) {
+      this.#revise(previous.sequence, { removed: true });
+    }
   }
 
   requestCredential(event: RecorderEvent, mode: "use" | "create"): boolean {
@@ -956,6 +972,7 @@ export class RecorderSession {
    */
   discardPending(): void {
     this.#events = this.#events.filter((event) => event.sequence <= this.#confirmedThrough);
+    this.#revisions = new Map([...this.#revisions].filter(([key]) => key <= this.#confirmedThrough));
     this.#ordinal = this.#confirmedThrough;
     this.#reviewing = false;
     this.#publish();

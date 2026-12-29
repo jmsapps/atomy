@@ -279,18 +279,20 @@ export function useCaseEditing(
   const occurrenceOf = (stepId: string | null): { occurrence?: string } =>
     shared?.from == null || stepId === null ? {} : { occurrence: `${shared.from.occurrence}/${stepId}` };
 
-  const prepare = (place: RecordingPlace, caseUuid: string, confirm: boolean): void => {
+  const prepare = (place: RecordingPlace, caseUuid: string, confirm?: string): void => {
     setRecordingAt(place);
-    if (confirm) setSetup(null);
-    void send({
+    if (confirm !== undefined) setSetup(null);
+    setError("");
+    void sendQuietly({
       type: "prepare-position",
       caseUuid,
       boundary: place.boundary,
       stepId: place.stepId,
       ...occurrenceOf(place.stepId),
-      ...(confirm ? { confirm } : {}),
+      ...(confirm === undefined ? {} : { confirm }),
     }).then((reply) => {
       if (reply.ok) return;
+      setError(refusalOf(reply) ?? "");
       setSetup(null);
       setRecordingAt(null);
     });
@@ -430,7 +432,7 @@ export function useCaseEditing(
     },
     cancelBlockReview: () => setBlockReview(null),
     recordAt: (place) => {
-      if (openCase !== null) prepare(place, openCase.uuid, false);
+      if (openCase !== null) prepare(place, openCase.uuid);
     },
     previewRange: (stepId) => {
       setRecordingAt(null);
@@ -440,7 +442,7 @@ export function useCaseEditing(
       }
     },
     startRecording: () => {
-      if (openCase !== null && recordingAt !== null) prepare(recordingAt, openCase.uuid, true);
+      if (openCase !== null && recordingAt !== null && setup !== null) prepare(recordingAt, openCase.uuid, setup.review);
     },
     cancelRecording: () => {
       underway.current = false;
@@ -465,7 +467,7 @@ export function useCaseEditing(
       );
       setRecovered(null);
       void sendQuietly({ type: "discard-recording", sessionId });
-      prepare({ boundary, stepId, instructionId: anchor?.instruction.id ?? null }, caseUuid, false);
+      prepare({ boundary, stepId, instructionId: anchor?.instruction.id ?? null }, caseUuid);
     },
     discardRecovered: () => {
       if (recovered === null) return;

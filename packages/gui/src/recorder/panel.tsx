@@ -6,6 +6,8 @@ import { connect, send, useView } from "./channel";
 import { FormProvider, useAct } from "./form";
 import { Icon } from "./Icon";
 import "./recorder.css";
+import { ConnectValuesFields, readAnswers } from "../workspace/ConnectValuesForm";
+import { VaultNotice } from "../workspace/VaultNotice";
 import { Check } from "./screens/Check";
 import { Credential, enteredValue } from "./screens/Credential";
 import { Insert } from "./screens/Insert";
@@ -45,6 +47,24 @@ function Body({ view }: { view: PanelView }): ReactNode {
       return <p role="status">Capture is off while Atomy runs this block.</p>;
     case "credential":
       return <Credential screen={screen} />;
+    case "connect":
+      return (
+        <>
+          <small>{screen.note}</small>
+          <VaultNotice
+            vault={screen.vault}
+            busy={screen.busy}
+            onUnlock={() => act("unlock")}
+            onCheckAgain={() => act("check-vault")}
+          />
+          <ConnectValuesFields
+            requests={screen.requests}
+            required
+            disabled={screen.busy || screen.vault.state !== "ready"}
+          />
+          {screen.requests.length === 0 && screen.vault.state === "ready" && <p>These values are connected.</p>}
+        </>
+      );
     case "unfinished":
       return (
         <>
@@ -118,6 +138,15 @@ function footerFor(view: PanelView, act: (action: string) => void): FooterAction
                 disabled: screen.busy || screen.vault.state !== "ready",
                 run: (form) => send({ type: "save-value", token: view.token, ...enteredValue(form) }),
               },
+      };
+    case "connect":
+      return {
+        secondary: [{ label: "Cancel setup", run: () => act("cancel-setup") }],
+        primary: {
+          label: screen.busy ? "Connecting…" : "Confirm and continue",
+          disabled: screen.busy || screen.vault.state !== "ready",
+          run: (form) => send({ type: "connect-values", token: view.token, answers: readAnswers(form, screen.requests) }),
+        },
       };
     case "step":
       return {

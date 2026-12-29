@@ -90,31 +90,53 @@ describe("the recorder controls' own channel (ST-23.1)", () => {
     expect(control({ ...save, token: undefined })).toBeNull();
   });
 
+  it("carries answers about missing values, and only in their two shapes", () => {
+    const answers = {
+      type: "connect-values",
+      token: "t",
+      answers: [
+        { key: "0", source: { kind: "existing", valueId: "one" } },
+        { key: "1", source: { kind: "new", localName: "Mine", value: "synthetic" } },
+      ],
+    };
+    expect(control({ ...answers, site: "https://elsewhere.test" })).toEqual(answers);
+    expect(control({ ...answers, token: undefined })).toBeNull();
+    expect(control({ ...answers, answers: "all" })).toBeNull();
+    expect(control({ ...answers, answers: [{ key: "0" }] })).toBeNull();
+    expect(control({ ...answers, answers: [{ source: answers.answers[0]!.source }] })).toBeNull();
+  });
+
   it("refuses anything that is not JSON", () => {
     expect(parseRecorderControl("record")).toBeNull();
   });
 });
 
 describe("saved values over the authenticated channel (CRED-01, ST-6.2)", () => {
-  const SAVE = {
-    type: "save-credential",
-    referenceId: null,
-    role: "password",
-    site: "https://portal.example.test",
-    field: "Password",
-    localName: "Admin password",
-    value: "practice-password",
-  };
+  const needed = { referenceId: "cred_1", site: "https://portal.example.test" };
+  const created = { kind: "new", localName: "Admin password", value: "practice-password" };
+  const connect = (...values: readonly unknown[]) => parseCommand({ id: "1", body: { type: "connect-values", values } });
 
-  it("accepts a save with a declared role and a confirmed field", () => {
-    const parsed = parseCommand({ id: "1", body: SAVE });
-    expect(parsed?.body).toEqual(SAVE);
+  it("accepts new and existing values for the references that need them", () => {
+    const values = [
+      { ...needed, source: created },
+      { ...needed, referenceId: "cred_2", source: { kind: "existing", valueId: "value-1" } },
+    ];
+    expect(connect(...values)?.body).toEqual({ type: "connect-values", values });
   });
 
-  it("refuses a save with a role the assertion matrix never declared", () => {
-    expect(parseCommand({ id: "1", body: { ...SAVE, role: "master-key" } })).toBeNull();
-    expect(parseCommand({ id: "1", body: { ...SAVE, site: 42 } })).toBeNull();
-    expect(parseCommand({ id: "1", body: { ...SAVE, value: undefined } })).toBeNull();
+  it("drops a role or field the page claims, so only the saved case decides them", () => {
+    expect(connect({ ...needed, role: "username", field: "Email", source: created })?.body).toEqual({
+      type: "connect-values",
+      values: [{ ...needed, source: created }],
+    });
+  });
+
+  it("refuses the whole connection when any part of it is malformed", () => {
+    expect(connect()).toBeNull();
+    expect(connect({ ...needed, site: 42, source: created })).toBeNull();
+    expect(connect({ ...needed, source: { ...created, value: undefined } })).toBeNull();
+    expect(connect({ ...needed, source: { kind: "by-name", localName: "Email" } })).toBeNull();
+    expect(connect({ ...needed, source: created }, { ...needed, source: null })).toBeNull();
   });
 
   it("carries every request about a stored value by its identity alone", () => {

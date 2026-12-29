@@ -1,6 +1,7 @@
 import { generatedInstruction, instructionFor, type SetupPreviewEvent, type Step } from "@atomy/core";
 import type { ReactNode } from "react";
 import type { CaseEditing } from "../manager/useCaseEditing.js";
+import { listed } from "../workspace/ConnectValuesForm.js";
 import { stepLabel } from "./labels.js";
 
 const VERBS = {
@@ -48,6 +49,13 @@ export function SetupPane({ editing, busy }: { editing: CaseEditing; busy: boole
           : "Atomy runs these steps first to reach the right page, then starts recording."}
       </p>
       <RunsFirst setup={setup.setup} repeats={setup.repeats} />
+      {(setup.asksFor.length > 0 || setup.unlocks) && (
+        <p className="notice" id="setup-values">
+          {setup.unlocks
+            ? "The browser asks you to unlock your saved values first."
+            : `The browser asks you to connect ${listed(setup.asksFor)} first.`}
+        </p>
+      )}
       {setup.blockers.length > 0 && (
         <p className="error" role="alert" id="setup-blocked">
           {setup.blockers.map((blocker) => blocker.detail).join(" ")}

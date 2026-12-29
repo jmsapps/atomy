@@ -188,9 +188,16 @@ function Strip({ view }: { view: StripView }) {
             </div>
           </>
         ) : (
-          <button className="primary" data-first aria-expanded="false" onClick={() => send({ type: "expand" })}>
-            <Icon name="left" /> {view.attention}
-          </button>
+          <>
+            <button className="primary" data-first aria-expanded="false" onClick={() => send({ type: "expand" })}>
+              <Icon name="left" /> {view.attention}
+            </button>
+            {view.activity === "preparing" && (
+              <button className="ghost" onClick={() => send({ type: "stop" })}>
+                Cancel
+              </button>
+            )}
+          </>
         )}
       </div>
       {view.notice !== null && (

@@ -1,5 +1,7 @@
-import type { CollectionsEvent, CollectionSelection, LibraryCaseRow, LibraryGroupRow } from "@atomy/core";
+import type { CollectionsEvent, CollectionSelection, LibraryCaseRow, LibraryGroupRow, ValueNeed } from "@atomy/core";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { neededCount } from "../workspace/ConnectValues.js";
+import type { VaultView } from "../workspace/VaultNotice.js";
 import { Icon } from "../recorder/Icon.js";
 import { VerdictBadge } from "../ui/Badge.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -31,10 +33,14 @@ export interface CasesPageProps {
   readonly groups: readonly LibraryGroupRow[];
   readonly suites: CollectionsEvent["suites"];
   readonly loaded: boolean;
+  readonly needs: readonly ValueNeed[];
+  readonly usingValues: readonly string[];
+  readonly vault: VaultView["state"];
   readonly view: CasesView;
   readonly selected: readonly string[];
   readonly busy: boolean;
   readonly running: boolean;
+  valuesNotice(caseUuid: string): ReactNode;
   onView(change: Partial<CasesView>): void;
   onSelect(caseUuids: readonly string[]): void;
   onRun(row: LibraryCaseRow): void;
@@ -194,7 +200,14 @@ export function CasesPage(props: CasesPageProps): ReactNode {
           />
           <span className="id">{row.tcid}</span>
           <strong className="grow">{row.name}</strong>
-          <Readiness row={row} onFix={(stepId) => props.onEdit(row.uuid, stepId)} />
+          <Readiness
+            row={row}
+            needs={props.needs.filter((need) => need.caseUuids.includes(row.uuid))}
+            vault={props.usingValues.includes(row.uuid) ? props.vault : "ready"}
+            expanded={open}
+            onFix={(stepId) => props.onEdit(row.uuid, stepId)}
+            onShow={() => props.onView({ expanded: open ? null : row.uuid })}
+          />
           <span className="result">
             <VerdictBadge
               outcome={row.lastRun?.outcome ?? null}
@@ -227,6 +240,7 @@ export function CasesPage(props: CasesPageProps): ReactNode {
         </div>
         {open && (
           <div className="expanded">
+            {!row.archived && props.valuesNotice(row.uuid)}
             <button
               type="button"
               className="compact"
@@ -499,7 +513,14 @@ export function CasesPage(props: CasesPageProps): ReactNode {
   );
 }
 
-function Readiness({ row, onFix }: { row: LibraryCaseRow; onFix(stepId?: string): void }): ReactNode {
+function Readiness({ row, needs, vault, expanded, onFix, onShow }: {
+  row: LibraryCaseRow;
+  needs: readonly ValueNeed[];
+  vault: VaultView["state"];
+  expanded: boolean;
+  onFix(stepId?: string): void;
+  onShow(): void;
+}): ReactNode {
   if (row.archived) return <span className="status">Archived</span>;
   if (row.activeNumber === null) return <span className="status">Draft</span>;
   const version = `v${row.activeNumber}`;
@@ -526,6 +547,25 @@ function Readiness({ row, onFix }: { row: LibraryCaseRow; onFix(stepId?: string)
         >
           {problem.label}
         </button>
+      </span>
+    );
+  }
+  const waiting =
+    needs.length > 0 ? neededCount(needs) : vault === "ready" ? null : vault === "locked" ? "Values locked" : "Values unavailable";
+  if (waiting !== null) {
+    return (
+      <span className="status">
+        <button
+          type="button"
+          className="link warn-text"
+          aria-label={`${waiting}: ${row.tcid}`}
+          aria-expanded={expanded}
+          onClick={onShow}
+        >
+          {waiting}
+        </button>
+        {` · ${version}`}
+        {row.hasDraft && <small>Unsaved edits</small>}
       </span>
     );
   }

@@ -7,6 +7,7 @@ import {
   suggestedExpectation,
   type BlockInput,
   type Choice,
+  type ConnectionAnswer,
   type CredentialRole,
   type CredentialScreen,
   type DockEdge,
@@ -27,6 +28,7 @@ import {
   type StepTarget,
   type StripView,
   type ToastContent,
+  type ValueRequest,
 } from "@atomy/core";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -110,6 +112,13 @@ export interface RecorderServices {
   viewCase?: (uuid: string) => "shown" | "opened";
 }
 
+export interface ValueReview {
+  readonly note: string;
+  readonly needsVault: boolean;
+  requests(): readonly ValueRequest[];
+  connect(answers: readonly ConnectionAnswer[]): Promise<void>;
+}
+
 const NO_VAULT: VaultStatus = { state: "unsupported", reason: "Saved values are not available here." };
 
 const NO_SERVICES: RecorderServices = {
@@ -157,6 +166,13 @@ interface ValueForm {
   busy: boolean;
 }
 
+interface ConnectForm {
+  readonly review: ValueReview;
+  vault: VaultStatus;
+  busy: boolean;
+  settle(confirmed: boolean): void;
+}
+
 interface ReviewForm {
   name: string;
   tcid: string | null;
@@ -166,6 +182,12 @@ interface ReviewForm {
   confirmingDiscard: boolean;
 }
 
+interface SetupInProgress {
+  readonly cancellation: AbortController;
+  readonly finished: Promise<void>;
+  finish(): void;
+}
+
 type Work =
   | { readonly id: "timeline"; confirmingCancel: boolean }
   | { readonly id: "check"; readonly form: CheckForm }
@@ -173,6 +195,7 @@ type Work =
   | { readonly id: "stopped" }
   | { readonly id: "preparing"; readonly label: string }
   | { readonly id: "credential"; readonly form: ValueForm }
+  | { readonly id: "connect"; readonly form: ConnectForm }
   | { readonly id: "step"; readonly form: StepForm; readonly returnTo: "review" | "timeline" | null }
   | { readonly id: "unfinished" }
   | { readonly id: "empty" }
@@ -214,6 +237,7 @@ export class RecorderDesk {
   #error: string | null = null;
   #notice: string | null = null;
   #editing = false;
+  #setup: SetupInProgress | null = null;
   #picking: "check" | "screenshot" | null = null;
   #queue: Promise<void> = Promise.resolve();
   readonly #sizes = new Map<SurfaceName, { width: number; height: number }>();
@@ -249,6 +273,7 @@ export class RecorderDesk {
   }
 
   detach(): void {
+    this.#setup?.cancellation.abort();
     this.#host = null;
     this.#panelOpen = false;
     this.#picking = null;
@@ -315,7 +340,48 @@ export class RecorderDesk {
 
   cancel(): Promise<void> {
     if (this.#session.preparing) this.#session.cancelInsertion();
+    this.#setup?.cancellation.abort();
     return this.#perform(() => this.#cancelRecording());
+  }
+
+  beginSetup(): AbortSignal {
+    let finish = (): void => undefined;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    this.#setup = { cancellation: new AbortController(), finished, finish };
+    return this.#setup.cancellation.signal;
+  }
+
+  endSetup(): void {
+    this.#setup?.finish();
+    this.#setup = null;
+  }
+
+  async askForValues(review: ValueReview): Promise<boolean> {
+    const signal = this.#setup?.cancellation.signal;
+    if (signal === undefined || signal.aborted) return false;
+    const answer = new Promise<boolean>((settle) => {
+      signal.addEventListener("abort", () => settle(false), { once: true });
+      void this.#perform(async () => {
+        const form: ConnectForm = { review, vault: await this.services.vault(), busy: false, settle };
+        if (signal.aborted) return;
+        await this.#host?.waitFor("strip");
+        this.#clearToast();
+        this.#show({ id: "connect", form });
+        await this.#openPanel();
+      }).catch(() => settle(false));
+    });
+    return answer;
+  }
+
+  valuesChanged(): void {
+    if (this.#work.id !== "connect") return;
+    const { form } = this.#work;
+    this.#queue = this.#queue.then(async () => {
+      form.vault = await this.services.vault().catch(() => form.vault);
+      this.#render();
+    });
   }
 
   adoptDraft(): void {
@@ -329,6 +395,11 @@ export class RecorderDesk {
   async leave(): Promise<void> {
     const active = this.#session.mode === "recording" || this.#session.mode === "paused";
     if (!active) return;
+    if (this.#setup !== null && !this.#setup.cancellation.signal.aborted) {
+      this.#setup.cancellation.abort();
+      await this.#session.cancel(null);
+      return;
+    }
     if (this.#destination !== "browser" || this.#session.edit !== null) await this.#session.finish(null);
     else await this.#session.cancel(null);
   }
@@ -355,12 +426,12 @@ export class RecorderDesk {
       this.#place();
       return;
     }
-    if (control.type === "act" && control.action === "cancel-setup") {
-      this.#session.cancelInsertion();
-      return;
-    }
-    if (control.type === "stop" && this.#session.preparing) {
-      this.#session.cancelInsertion();
+    const cancels =
+      (control.type === "act" && control.action === "cancel-setup") ||
+      (control.type === "stop" && this.#session.preparing);
+    if (cancels) {
+      if (this.#setup === null) this.#session.cancelInsertion();
+      else if (!this.#setup.cancellation.signal.aborted) void this.cancel().catch(() => undefined);
       return;
     }
     void this.#enqueue(() => this.#apply(surface, control));
@@ -399,7 +470,7 @@ export class RecorderDesk {
   async #apply(surface: SurfaceName, control: RecorderControl): Promise<void> {
     switch (control.type) {
       case "expand":
-        if (this.#session.mode === "recording") await this.#session.flushPendingEdits(this.#page());
+        if (this.#session.mode === "recording" && !this.#session.preparing) await this.#session.flushPendingEdits(this.#page());
         if (!this.#hasDecision) this.#show({ id: "timeline", confirmingCancel: false });
         return this.#openPanel();
       case "collapse":
@@ -455,6 +526,11 @@ export class RecorderDesk {
       case "save-value":
         if (control.token === this.#token && this.#work.id === "credential") {
           await this.#storeValue(this.#work.form, control);
+        }
+        return;
+      case "connect-values":
+        if (control.token === this.#token && this.#work.id === "connect") {
+          await this.#connect(this.#work.form, control.answers);
         }
         return;
       case "change":
@@ -544,6 +620,7 @@ export class RecorderDesk {
       throw new Error("The recorder controls did not load. Choose Open browser again to reopen the window.");
     }
     if (this.#session.mode === "paused") return this.#resume();
+    if (this.#setup?.cancellation.signal.aborted === true) await this.#setup.finished;
     this.#clearToast();
     this.#destination = this.#session.kind === "case" ? destination : "browser";
     this.#editing = false;
@@ -730,7 +807,7 @@ export class RecorderDesk {
     });
   }
 
-  async #whileBusy<T>(form: ValueForm, work: () => Promise<T>): Promise<T> {
+  async #whileBusy<T>(form: { busy: boolean }, work: () => Promise<T>): Promise<T> {
     form.busy = true;
     this.#render();
     try {
@@ -1131,6 +1208,31 @@ export class RecorderDesk {
     await this.#openPanel();
   }
 
+  async #actOnConnect(form: ConnectForm, action: string): Promise<void> {
+    if (action !== "unlock" && action !== "check-vault") return;
+    await this.#whileBusy(form, async () => {
+      form.vault = action === "unlock" ? await this.services.unlockVault() : await this.services.vault();
+    });
+    if (form.vault.state === "ready" && form.review.requests().length === 0) await this.#confirmValues(form);
+  }
+
+  async #connect(form: ConnectForm, answers: readonly ConnectionAnswer[]): Promise<void> {
+    if (form.busy) return;
+    try {
+      await this.#whileBusy(form, () => form.review.connect(answers));
+    } finally {
+      form.vault = await this.services.vault();
+    }
+    const ready = !form.review.needsVault || form.vault.state === "ready";
+    if (ready && form.review.requests().length === 0) await this.#confirmValues(form);
+  }
+
+  async #confirmValues(form: ConnectForm): Promise<void> {
+    if (this.#work.id !== "connect" || this.#work.form !== form) return;
+    await this.#retreat();
+    form.settle(true);
+  }
+
   async #insert(form: InsertForm): Promise<void> {
     const block = this.services.blocks().find((entry) => entry.uuid === form.selected);
     if (block === undefined) throw new Error("Choose a block to insert.");
@@ -1236,6 +1338,8 @@ export class RecorderDesk {
         return;
       case "credential":
         return this.#actOnValue(work.form, action, key);
+      case "connect":
+        return this.#actOnConnect(work.form, action);
       case "insert":
         if (action === "choose") {
           work.form.selected = key;
@@ -1510,6 +1614,10 @@ export class RecorderDesk {
       }
       case "credential":
         return this.#credentialScreen(work.form);
+      case "connect": {
+        const { review, vault, busy } = work.form;
+        return { id: "connect", note: review.note, requests: review.requests(), vault, busy };
+      }
       case "step":
         return stepScreen(work.form, this.#operationsFor(work.form), {
           number: (work.form.index ?? session.boundaries.length) + 1,
@@ -1551,6 +1659,8 @@ export class RecorderDesk {
         return `${screen.insertion.name} stopped`;
       case "credential":
         return screen.mode === "use" ? "Use a saved value" : `Save ${screen.field} to your vault`;
+      case "connect":
+        return "Connect saved values";
       case "step":
         return `${screen.editing ? "Edit" : "Save"} Step ${screen.number}`;
       case "unfinished":
@@ -1572,7 +1682,7 @@ export class RecorderDesk {
     const kind = this.#session.kind === "block" ? "Block" : "Case";
     if (screen.id === "timeline") return activity === "paused" ? "Paused" : "Recording";
     if (screen.id === "stopped") return "Paused";
-    if (screen.id === "preparing") return "Capture off";
+    if (screen.id === "preparing" || screen.id === "connect") return "Capture off";
     return screen.id === "step" || screen.id === "review" ? `${kind} · Reviewing` : kind;
   }
 

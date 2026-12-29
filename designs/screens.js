@@ -23,10 +23,13 @@ const dialog = body => `<div class="shade"><section class="sheet pad stack dialo
 const views = {
   empty:'First launch', projects:'Projects', new:'New project', start:'Empty project',
   cases:'Cases', expanded:'Expanded case', selected:'Cross-group selection', suite:'Name a suite',
+  missing:'Cases needing values', missingExpanded:'Missing value details', missingEditor:'Values in the editor', repair:'Connect values in Atomy',
   suites:'Suites', blocks:'Blocks', edit:'Case editor', wording:'Resolve stale wording',
+  lastPassed:'Passed last run', lastStale:'Last run on an earlier version', menu:'Project menu', bundle:'Export project bundle', conflict:'Choose Login steps',
+  caseConflict:'Choose an expectation', confirmImport:'Review import', staleImport:'Stale review',
   result:'Failed run', settings:'Browser settings', vault:'Saved values', locked:'Locked vault',
   idle:'Before recording', live:'Recording', timeline:'Timeline', paused:'Paused', failed:'Failed insertion',
-  value:'Save and fill', bind:'Missing bindings', check:'Heading check', step:'Review a step',
+  value:'Save and fill', bind:'Values before setup replay', check:'Heading check', step:'Review a step',
   block:'Stage Login', data:'Resolve a typed value', next:'Capture resumed', options:'Option check',
   second:'Second step', unfinished:'Unfinished step', stop:'Stop and name case', retry:'Resolve a duplicate ID',
   saved:'Saved in browser', ready:'Run immediately', standalone:'Standalone block', exchange:'Review team changes',
@@ -64,16 +67,111 @@ let firstCaseExample = false
 const currentSelection = () => cases.map((name,i)=>i).filter(i=>checked.has(i))
 const members = indices => indices.map(i=>`<div class="flex"><span class="id">${ids[i]}</span>${cases[i]}</div>`).join('')
 
+function valueSummary(to) {
+  return `<div class="split notice warn">
+    <div><strong>Login needs Email and Password</strong><p>https://portal.example.test · Used by ACC-001 and ACC-002</p></div>
+    ${button('Connect values',to,'compact')}</div>`
+}
+function bindingFields() {
+  return `<div class="stack">
+    <div><strong>Login · https://portal.example.test</strong><small>Used by ACC-001 and ACC-002</small></div>
+    ${['Email','Password'].map((name,i)=>`<div class="stack">
+      <label>${name}<select data-binding><option>Use Admin ${name.toLowerCase()}</option><option ${i?'selected':''}>Create saved value</option></select></label>
+      <div class="stack" ${i?'':'hidden'}>${field('Local name','Admin '+name.toLowerCase())}<label>New ${name.toLowerCase()}<input type="${i?'password':'email'}" autocomplete="off"></label></div>
+    </div>`).join('<hr>')}
+  </div>`
+}
+const failure='Step 2 · Account type includes the unexpected option “Guest”.'
+function lastRun(i,latest) {
+  if(latest||i===3) return '<small>No runs yet.</small>'
+  const login = [
+    ['Open the login page.'], ['Enter a saved value in “Email”.'], ['Enter a saved value in “Password”.'],
+    ['Select Sign in.'], ['Check the heading.','Dashboard','Dashboard']
+  ]
+  const rows = [
+    [...login, ['Open account settings.'], ['Check available account types.','Administrator, Standard user','Administrator, Standard user, Guest']],
+    [...login, ['Open the profile.'], ['Check the heading.','Profile','Profile']],
+    [['Open customer search.'],['Search for Acme.'],['Check the first result.','Acme','Acme']]
+  ][i]
+  return `<section class="sheet last-run" aria-label="Last run for ${ids[i]}">
+    <div class="run-heading"><div class="flex"><h3>Last run</h3>${i?badge('Passed','good'):badge('Failed','bad')}
+      <small>v${[3,1,2][i]} · 28 Dec 2026, 10:42 AM</small></div>
+      ${i?'':`<p class="error-line">${failure}</p>`}</div>
+    <table><thead><tr>${['Step','Result','Expected','Observed','Evidence'].map(x=>`<th>${x}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(([action,expected='',observed=''],n)=>{
+      const failed=expected!==observed
+      const title=failed?'Account settings':observed
+      return `<tr class="${failed?'failed-row':''}"><td>${action}</td><td>${failed?badge('Failed','bad'):badge('Passed','good')}</td>
+        <td>${expected}</td><td>${observed}</td><td>${expected?`<button class="thumbnail" data-picture="${title}" aria-label="View screenshot of ${title}"><b>Customer Portal</b><strong>${title}</strong></button>`:''}</td></tr>`
+    }).join('')}</tbody></table>
+  </section>`
+}
+function showEvidence(title) {
+  const shot=document.createElement('dialog')
+  shot.className='sheet pad evidence'
+  shot.innerHTML=`<div class="split"><h2>${title}</h2><form method="dialog"><button>Close</button></form></div>
+    <section class="example-picture"><b>Customer Portal</b><h1>${title==='Acme'?'Search results':title}</h1>
+    ${title==='Account settings'?'<strong>Account type</strong><p>Administrator</p><p>Standard user</p><p>Guest</p>':title==='Acme'?'<p>Acme</p>':title==='Dashboard'?'<p>Signed in as an administrator</p>':''}</section>`
+  screenRoot.append(shot)
+  shot.addEventListener('close',()=>shot.remove(),{once:true})
+  shot.showModal()
+}
+
+const picks=['Incoming','Current']
+function exchange(id) {
+  const review = (index,title,context,lines,alternatives) => {
+    const next=index?'confirmImport':'caseConflict'
+    return `<div class="split"><h2>${title}</h2>${badge('Decision '+(index+1)+' of 2')}</div>
+      <p>${context}</p>
+      <div class="cols">${['Current','Incoming'].map((side,i)=>`<a class="choice sheet stack pad" data-pick-side="${index}" href="#${next}">
+        <h3>${side}</h3>
+        ${lines.map((text,j)=>`<div class="choice-line ${text?'':'warn'}"><small>${j+1}</small><span>${text||alternatives[i]}</span></div>`).join('')}
+        <strong>${i?'Use incoming':'Keep current'} →</strong></a>`).join('')}</div>
+      <div class="split">${link('← Back',index?'conflict':'exchange')}${button('Cancel','cases','ghost')}</div>`
+  }
+  const screens={
+    bundle:`<h2>Customer Portal.atomy</h2><p>4 saved cases · 2 blocks</p>
+      <p>Includes Login, Fill customer details and the test data these cases use.</p>
+      <details><summary>Review sites and test data</summary><p>https://portal.example.test · Acme</p></details>
+      <small>Saved values, personal suites, settings, run results and unfinished work stay here.</small>
+      <div class="split">${button('Cancel','cases','ghost')}${save('Download bundle',null)}</div>`,
+    exchange:`<h2>Customer Portal.atomy</h2><p>500 cases follow Login. Two have compatible edits that Atomy can combine. One has a conflicting change.</p>
+      <div class="split"><strong>Unchanged cases</strong>497</div><hr>
+      <div class="split"><strong>Automatic combinations</strong>2</div><hr>
+      <div class="split"><strong>Decisions needed</strong>${badge('1 block · 1 case','warn')}</div>
+      <p class="small">Your groups, order, suites and settings stay as they are.</p>
+      <div class="split">${button('Cancel','cases','ghost')}${save('Review changes','conflict')}</div>`,
+    conflict:review(0,'Login · Block','500 cases follow Login. Your choice applies to all of them. Three pinned cases stay on their saved version.',
+      ['Enter email','Enter password','','Verify Dashboard'],['Click Sign in','Click Continue']),
+    caseConflict:review(1,'Check account types · Case','ACC-001 · Both versions keep the independent badge check. Choose the expected account types.',
+      ['Sign in using Login','Check the administrator badge','Open account settings',''],['Expect Administrator and Standard user','Expect Administrator and Member']),
+    confirmImport:`<h2>Review import</h2><p>Two cases will combine automatically. You reviewed one block and one case.</p>
+      <div class="split"><strong>Login</strong>${picks[0]} · ${picks[0]==='Current'?'Sign in':'Continue'}</div>
+      <small>${picks[0]==='Current'?'500 cases keep the current Login steps.':'500 cases will use the incoming Login steps.'} Three pins are unchanged.</small><hr>
+      <div class="split"><strong>Check account types</strong>${picks[1]}</div>
+      <small>Administrator and ${picks[1]==='Current'?'Standard user':'Member'}</small>
+      <div class="split">${link('← Back','caseConflict')}<div class="flex">${button('Cancel','cases','ghost')}${save('Confirm import',null)}</div></div>`,
+    staleImport:`<h2>The project changed during review</h2><p>Login has a newer version. Nothing was imported. Review the updated comparison before confirming.</p>
+      <div class="split">${button('Cancel','cases','ghost')}${save('Refresh review','exchange')}</div>`
+  }
+  return header+`<div class="container narrow exchange">${back('Back to cases','cases')}<h1 class="space">${id==='bundle'?'Export project bundle':'Import project bundle'}</h1>
+    <section class="sheet stack pad">${screens[id]}</section></div>`
+}
+
 function row(i,id) {
-  const open=(id==='expanded'||id==='readyExpanded') && i===expandedIndex
+  const missing=id.startsWith('missing') && i<2
+  const stale=id==='lastStale' && i===0
+  const open=id==='lastPassed'?i===1:stale||['expanded','readyExpanded','missingExpanded'].includes(id) && i===expandedIndex
   const latest=id==='ready'||id==='readyExpanded'
+  const toggle=missing?(open?'missing':'missingExpanded'):latest?(open?'ready':'readyExpanded'):(open?'cases':'expanded')
+  const status=missing?`${link('Needs 2 values',toggle)} · v${i?1:3}`:`Ready · v${latest?1:stale?4:[3,1,2,1][i]}`
   return `<div class="row ${checked.has(i)||open?'selected':''}">
     <input type="checkbox" data-index="${i}" aria-label="Select ${cases[i]}" ${checked.has(i)?'checked':''}>
     <span class="id">${latest?caseId:ids[i]}</span><strong class="grow">${cases[i]}</strong>
-    <span class="status" title="Ready to run">Ready · v${latest?1:[3,1,2,1][i]}</span>
-    <span class="result" title="Last run">${latest?badge("Not run"):[badge('Failed','bad'),badge('Passed','good'),badge('Passed','good'),badge('Not run')][i]}</span>
-    ${button(icon('run')+' Run',latest?'passed':i===0?'result':null,'compact')}${button(icon(open?'up':'down'),latest?(open?'ready':'readyExpanded'):(open?'cases':'expanded'),'compact ghost',(open?'Collapse ':'Expand ')+cases[i])}</div>
-    ${open?`<div class="expanded flex">${button('Edit',!i&&!latest?'edit':null,'primary compact')}${button('Rename',null,'ghost compact')}${button('Move to group',null,'ghost compact')}<span class="grow"></span>${link('Revisions',null)}${link('Run history',null)}</div>`:''}`
+    <span class="status ${id.startsWith('missing')?'value-status':''}">${status}</span>
+    <span class="result" title="${!i&&!latest?failure:'Last run'}">${latest?badge("Not run"):[stale?badge('Failed · v3 ⓘ'):badge('Failed ⓘ','bad'),badge('Passed','good'),badge('Passed','good'),badge('Not run')][i]}</span>
+    ${button(icon('run')+' Run',missing?null:latest?'passed':i===0?'result':null,'compact')}${button(icon(open?'up':'down'),toggle,'compact ghost',(open?'Collapse ':'Expand ')+cases[i])}</div>
+    ${open?`<div class="expanded stack">${missing?valueSummary('repairRow'):''}<div class="flex">${button('Edit',!i&&!latest?(missing?'missingEditor':'edit'):null,'primary compact')}${button('Rename',null,'ghost compact')}${button('Move to group',null,'ghost compact')}<span class="grow"></span>${link('Revisions',null)}${link('Run history',null)}</div>${lastRun(i,latest)}</div>`:''}`
 }
 function group(name,index,id) {
   return `<section class="sheet space"><div class="group split"><div class="flex">${icon('down')} ${name} <small>2 cases</small></div>${link('Run group',null)}</div>${row(index,id)}${row(index+1,id)}</section>`
@@ -88,7 +186,7 @@ function project(id) {
   if(id==='blocks'||id==='suites') body=`<section class="sheet">${(id==='blocks'?['Login','Fill customer details']:['Release smoke tests']).map((item,i)=>`
     <div class="row"><strong class="grow">${item}</strong><span class="small">${id==='blocks'?['1 step · Used by 3 cases','2 steps · Used by 1 case'][i]:savedSuite.length+(savedSuite.length===1?' case':' cases')}</span>
     ${button('Edit',id==='blocks'?null:'editSuite','compact')}${id==='suites'?button(icon('run')+' Run',null,'compact'):''}</div>`).join('')}</section>`
-  const menu = id==='menu'?dialog(`<h2>Customer Portal</h2>${field('Default URL (optional)','https://portal.example.test')} ${link('Saved values','vault')} ${link('Run history',null)} ${link('Import and export',null)}<span>Datasets</span>${button('Close','cases')}`):''
+  const menu = id==='menu'?dialog(`<h2>Customer Portal</h2>${field('Default URL (optional)','https://portal.example.test')} ${link('Saved values','vault')} ${link('Run history',null)} ${link('Import project bundle','exchange')} ${link('Export project bundle','bundle')}<span>Datasets</span>${button('Close','cases')}`):''
   return header+`<div class="container">${back('Back to projects','projects')}<div class="split" style="margin-top:12px">
     <h1>Customer Portal</h1><div class="flex">${button('Project '+icon('down'),'menu','ghost')}${launch}</div></div>
     <nav class="tabs">${['Cases','Blocks','Suites'].map((t,i)=>`<a href="#${t.toLowerCase()}" class="${tab===t.toLowerCase()?'active':''}">${t} <span>${counts[i]}</span></a>`).join('')}</nav>${body}</div>${menu}`
@@ -110,10 +208,12 @@ function selection() {
     ${button('Review selection','selection','ghost')}${button('Run selected','runSelection')}${save('Save as suite','suite')}<button class="ghost" id="clear">Clear</button></div>`:''
 }
 function editor(id) {
+  const missing=id==='missingEditor'||id==='repair'
   const issue=id==='wording'
   const inspecting=id==='inspect'
-  return header+`<div class="container">${back('Back to cases','expanded')}
+  return header+`<div class="container">${back('Back to cases',missing?'missingExpanded':'expanded')}
     <div class="split space"><h1>Check account types</h1><div class="flex">${button('Undo',null,'ghost')}${button('Redo',null,'ghost')}${save('Save',issue?null:'cases')}</div></div>
+    ${missing?`<div class="space">${valueSummary('repair')}</div>`:''}
     <div class="cols editor"><section class="sheet">
     <div class="group split">Steps ${button('Insert step '+icon('down'),'insert','compact')}</div>
     <div class="row">${icon('right')} 1 <strong class="grow">Login</strong>${badge('Block · 1 step')}</div>
@@ -152,10 +252,8 @@ function secondary(id) {
     locked:`<h2>Saved values are locked</h2><p>Authenticate to manage Admin password for Customer Portal.</p><div class="split">${button('Cancel','vault')}${save('Authenticate',null)}</div>`,
     result:`<div class="split"><h2>Check account types</h2>${badge('Failed','bad')}</div><small>ACC-001 · v3 · Step 2 · Check available options</small><hr>
       <div class="cols"><div><strong>Expected</strong><p>Administrator, Standard user</p></div><div><strong>Observed</strong><p>Administrator, Standard user, Guest</p></div></div>
-      <p class="notice bad">Unexpected option “Guest”</p><div class="split">${link('View evidence',null)}${save('Edit failing step','inspect')}</div>`,
-    exchange:`<div class="split"><h2>Check account types</h2>${badge('Both edited','warn')}</div><p>Step 2 · Keep both additions in this order</p>
-      <div class="row sheet">1 <strong class="grow">Account menu check</strong> Incoming</div><div class="row sheet">2 <strong class="grow">Plan check with a screenshot</strong> Local</div>
-      <div class="split">${button('Swap order',null)}${save('Review combined case',null)}</div>`
+      <p class="notice bad">Unexpected option “Guest”</p><div class="split">${button('Export this run',null,'ghost')}${save('Edit failing step','inspect')}</div>`,
+
   }
   return header+`<div class="container narrow">${back(id==='settings'?'Projects':'Customer Portal',id==='settings'?'projects':'cases')}<h1 class="space">${views[id]}</h1><section class="sheet stack pad">${bodies[id]}</section></div>`
 }
@@ -165,7 +263,7 @@ function portal(id) {
   return `<div class="portal"><header>Customer Portal</header><article>
     ${id==='standalone'?`<h1>Customer details</h1><p>Contact details and billing address</p>`:
     id==='data'?`<h1>Customer search</h1>${field('City','Toronto')}`:
-    id==='bind'?'<h1>Preparing run</h1>':login?`<div class="stack" style="max-width:380px"><h1>Sign in</h1><label>Email<input data-pick="value" autocomplete="off"></label><label>Password<input type="password" data-pick="password" autocomplete="off"></label>${button('Sign in',id==='recording'?'dashboard':null,'login')}</div>`:
+    login?`<div class="stack" style="max-width:380px"><h1>Sign in</h1><label>Email<input data-pick="value" autocomplete="off"></label><label>Password<input type="password" data-pick="password" autocomplete="off"></label>${button('Sign in',id==='recording'?'dashboard':null,'login')}</div>`:
     settings?`<div class="stack" style="max-width:390px"><h1>Account settings</h1>${select('Account type','Administrator','Standard user')}</div>`:
     `<h1 data-pick="check" class="${id==='check'||id==='visible'?'picked':''}">Dashboard</h1><p>Signed in as an administrator</p>
       <div class="space flex">${button('Account settings',id==='next'?'account':null)}${button('Sign out',null,'ghost')}</div>`}</article></div>`
@@ -197,7 +295,7 @@ function recorder(id) {
   const forms={
     value:['Save a value',`<p>Customer Portal<small>https://portal.example.test · Email</small></p>${select('Use as','Username','Sensitive value')}${field('Local name','Admin email')}<label>Value<input type="password" autocomplete="off"></label>`,'Save and fill','recording','recording'],
     password:['Save a value',`<p>Customer Portal<small>https://portal.example.test · Password</small></p>${select('Use as','Password')}${field('Local name','Admin password')}<label>Value<input type="password" autocomplete="off"></label>`,'Save and fill','recording','recording'],
-    bind:['Connect saved values',`<p>Login · Used by 10 cases</p><p class="small">https://portal.example.test</p>${select('Email','Use saved value','Create saved value')}${select('Password','Create saved value','Use saved value')}${link('Review 10 uses',null)}`,'Confirm and continue',null,null],
+    bind:['Connect saved values',`<p class="small">Record before Step 2 · Capture is off. Confirm these values to replay Login once.</p>${bindingFields()}`,'Confirm and continue',null,'missingEditor','Cancel setup'],
     visible:['Add a check',`<div class="split"><strong>Dashboard</strong>${badge('1 match','good')}</div><p class="small">Heading · Dashboard</p><div class="cols">${select('Property','Visibility','Text')}${select('Comparison','Visible')}</div><label class="check"><input type="checkbox">Take a screenshot</label><hr><strong>Check that the heading is visible.</strong><small>Timeout · 5 seconds</small>`,'Add check','verified','dashboard'],
     check:['Add a check',`<div class="split"><strong>Dashboard</strong>${badge('1 match','good')}</div><p class="small">Heading · Dashboard</p><div class="cols">${select('Property','Text','Visibility')}${select('Comparison','Equals')}</div>${field('Expected text','Dashboard')}<label class="check"><input type="checkbox" checked>Take a screenshot</label><hr><strong>Check that the heading reads “Dashboard”.</strong><small>Timeout · 5 seconds</small>`,'Add check','live','dashboard'],
     options:['Check available options',`${badge('Dropdown · Account type')}${select('Comparison','Contains exactly')}<label class="check"><input type="checkbox" checked>Administrator</label><label class="check"><input type="checkbox" checked>Standard user</label><hr><label class="check"><input type="checkbox">Require matching order</label><label class="check"><input type="checkbox" checked>Take a screenshot</label>`,'Add check','captured','account'],
@@ -234,10 +332,11 @@ function recorder(id) {
 function render() {
   const id=location.hash.slice(1)
   // The first publication and the populated library are independent story examples.
-  if(id.startsWith('ready') || ['cases','selected','expanded','projects'].includes(id)) {
+  if(id.startsWith('ready') || ['cases','selected','expanded','projects','missing','missingExpanded'].includes(id)) {
     if(firstCaseExample!==id.startsWith('ready')) { checked.clear(); filterText='' }
     firstCaseExample=id.startsWith('ready')
   }
+  if(id==='readyExpanded') expandedIndex=0
   if(id==='retry') caseId='ACC-001'
   if(!id) {
     checked.clear()
@@ -251,7 +350,13 @@ function render() {
   }
   document.title='Atomy · '+(views[id]||'Screen designs')
   if(['empty','projects','new'].includes(id)) screenRoot.innerHTML=projects(id)
-  else if(['start','cases','expanded','selected','menu','suites','blocks','ready','readyExpanded','suite','selection','runSelection','editSuite'].includes(id)) {
+  else if(['repair','repairRow'].includes(id)) {
+    const rowRepair=id==='repairRow'
+    screenRoot.innerHTML=(rowRepair?project('missingExpanded'):editor(id))+dialog(`<h2>Connect saved values</h2>${bindingFields()}
+      <div class="split">${button('Cancel',rowRepair?'missingExpanded':'missingEditor','ghost')}${save('Confirm for this site',null)}</div>`)
+  }
+  else if(['bundle','exchange','conflict','caseConflict','confirmImport','staleImport'].includes(id)) screenRoot.innerHTML=exchange(id)
+  else if(['start','cases','lastPassed','lastStale','expanded','selected','menu','suites','blocks','ready','readyExpanded','suite','selection','runSelection','editSuite','missing','missingExpanded'].includes(id)) {
     if(id==='selected'||(id==='suite'&&!checked.size)) checked=new Set([0,2])
     if(id==='start') { checked.clear(); filterText='' }
     screenRoot.innerHTML=project(id)
@@ -267,13 +372,13 @@ function render() {
       ${members(currentSelection())}<hr><div class="split">${button('Back','cases','ghost')}${id==='selection'?button('Run selected','runSelection'):save('Run',null)}</div>`
     if(content) screenRoot.insertAdjacentHTML('beforeend',dialog(content))
   }
-  else if(['edit','inspect','wording','insert','actions'].includes(id)) {
+  else if(['edit','inspect','wording','insert','actions','missingEditor'].includes(id)) {
     screenRoot.innerHTML=editor(id)
     if(id==='insert'||id==='actions') screenRoot.insertAdjacentHTML('beforeend',dialog(id==='insert'?
       `<h2>Insert step</h2><div class="cols">${button('Record before',null)}${button('Record after',null)}${button('Add before',null)}${button('Add after',null)}</div>${link('Cancel','edit')}`:
       `<h2>Step actions</h2>${['Record over','Extract block','Duplicate step','Move to section','Delete step','Cancel'].map(t=>button(t,t==='Cancel'?'edit':null,t==='Delete step'?'danger':'')).join('')}`))
   }
-  else if(['result','settings','vault','locked','exchange','shared','impact','passed'].includes(id)) screenRoot.innerHTML=secondary(id)
+  else if(['result','settings','vault','locked','shared','impact','passed'].includes(id)) screenRoot.innerHTML=secondary(id)
   else if(['complete','password','finishSecond','oneStep'].includes(id)) screenRoot.innerHTML=recorder(id)
   else if(id==='corrected') { caseId='ACC-003'; screenRoot.innerHTML=recorder('stop') }
   else screenRoot.innerHTML=Object.hasOwn(views,id)?recorder(id):guide()
@@ -281,10 +386,13 @@ function render() {
 }
 window.addEventListener('hashchange',render)
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape') location.hash=''
+  if(e.key==='Escape'&&!document.querySelector('dialog[open]')) location.hash=''
   if(e.key==='Enter'&&location.hash==='#new') location.hash='start'
 })
 document.addEventListener('change',e=>{
+  if(e.target.matches('[data-binding]')) {
+    e.target.closest('label').nextElementSibling.hidden=e.target.selectedIndex===0
+  }
   if(e.target.matches('select') && e.target.closest('label')?.firstChild.textContent==='Property') location.hash=e.target.value==='Text'?'check':'visible'
   if(e.target.id==='reuseOptions') document.querySelector('#optionsBlock').hidden=!e.target.checked
   if(e.target.matches('select') && e.target.closest('label')?.firstChild.textContent==='Group') document.querySelector('#newGroup').hidden=e.target.value!=='New group'
@@ -317,10 +425,13 @@ document.addEventListener('mousedown',e=>{
 })
 document.addEventListener('click',e=>{
   const anchor=e.target.closest('a')
+  const picture=e.target.closest('[data-picture]')
+  if(picture) showEvidence(picture.dataset.picture)
+  if(anchor?.hasAttribute('data-pick-side')) picks[Number(anchor.dataset.pickSide)]=anchor.querySelector('h3').textContent
   if(anchor?.hash==='#verified') headingCheck=location.hash==='#visible'?'The Dashboard heading is visible.':'The heading reads “Dashboard”.'
   if(anchor?.textContent==='Save Step' && document.querySelector('#reuseOptions')) stagedOptions=document.querySelector('#reuseOptions').checked
   if(anchor?.hash==='#oneStep') stagedOptions=false
-  if(anchor?.closest('.row') && ['#expanded','#readyExpanded'].includes(anchor.hash)) {
+  if(anchor?.closest('.row') && ['#expanded','#readyExpanded','#missingExpanded'].includes(anchor.hash)) {
     expandedIndex=Number(anchor.closest('.row').querySelector('[data-index]').dataset.index)
     if(location.hash===anchor.hash) render()
   }

@@ -5,11 +5,15 @@ import {
   credentialReferenceId,
   credentialValue,
   describeFill,
+  isConnected,
   isCredentialId,
   isLegacyAlias,
   isSensitive,
   missingBindings,
   newCredentialId,
+  parseConnectionSource,
+  valueRequest,
+  type CredentialEntry,
   type CredentialReference,
 } from "./credentials.js";
 
@@ -102,5 +106,62 @@ describe("what a run still needs bound (CRED-01, ST-6.1)", () => {
   it("still describes a legacy alias it has no declaration for", () => {
     const missing = missingBindings([use("qa.password", "Login")], [], []);
     expect(missing[0]).toMatchObject({ referenceId: "qa.password", role: "password" });
+  });
+
+  it("names the blocks that fill the value, once each", () => {
+    const [missing] = missingBindings(
+      [{ ...use(ADMIN, "ACC-001"), block: "Login" }, { ...use(ADMIN, "ACC-002"), block: "Login" }, use(ADMIN, "ACC-003")],
+      references,
+      [],
+    );
+    expect(missing).toMatchObject({ usedBy: ["ACC-001", "ACC-002", "ACC-003"], blocks: ["Login"] });
+  });
+
+  it("never falls back to showing the raw reference", () => {
+    expect(missingBindings([use(ADMIN, "ACC-001")], [], [])[0]!.field).toBe("Saved value");
+  });
+});
+
+describe("choosing a saved value for what is missing (T-26)", () => {
+  const SITE = "https://portal.example.test";
+  const [needed] = missingBindings([{ referenceId: SECRET, destination: SITE, where: "ACC-001" }], references, []);
+  const entry = (changes: Partial<CredentialEntry>): CredentialEntry => ({
+    referenceId: ADMIN, valueId: "one", localName: "Password", role: "password", site: SITE, field: "Password", stored: true, ...changes,
+  });
+
+  it("offers stored values of the same kind and marks the ones saved for another site", () => {
+    const { choices } = valueRequest("0", needed!, [
+      entry({ valueId: "here", localName: "Mine" }),
+      entry({ valueId: "elsewhere", localName: "Theirs", site: "https://other.example.test" }),
+      entry({ valueId: "gone", stored: false }),
+      entry({ valueId: "email", role: "username" }),
+    ]);
+    expect(choices).toEqual([
+      { valueId: "here", localName: "Mine", savedFor: null },
+      { valueId: "elsewhere", localName: "Theirs", savedFor: "https://other.example.test" },
+    ]);
+  });
+
+  it("lists a value once when it is connected in several places", () => {
+    const { choices } = valueRequest("0", needed!, [
+      entry({ site: "https://other.example.test" }),
+      entry({ referenceId: "qa.password" }),
+    ]);
+    expect(choices).toEqual([{ valueId: "one", localName: "Password", savedFor: null }]);
+  });
+
+  it("counts only the required reference at the required site as connected", () => {
+    expect(isConnected(needed!, [entry({})])).toBe(false);
+    expect(isConnected(needed!, [entry({ referenceId: SECRET, site: "https://other.example.test" })])).toBe(false);
+    expect(isConnected(needed!, [entry({ referenceId: SECRET, stored: false })])).toBe(false);
+    expect(isConnected(needed!, [entry({ referenceId: SECRET })])).toBe(true);
+  });
+
+  it("accepts an answer only in one of its two shapes", () => {
+    expect(parseConnectionSource({ kind: "existing", valueId: "one", extra: 1 })).toEqual({ kind: "existing", valueId: "one" });
+    expect(parseConnectionSource({ kind: "new", localName: "Mine", value: "v" })).toEqual({ kind: "new", localName: "Mine", value: "v" });
+    for (const raw of [null, "one", { kind: "existing" }, { kind: "new", localName: "Mine" }, { kind: "other", valueId: "one" }]) {
+      expect(parseConnectionSource(raw)).toBeNull();
+    }
   });
 });

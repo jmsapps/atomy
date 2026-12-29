@@ -298,8 +298,9 @@ html:has(#cases) { scroll-padding: 90px 0 110px; }
 .case.selected, .case:has(> .expanded) { background: #eff9f6; }
 .case.revealed { box-shadow: inset 3px 0 var(--green); background: #eff9f6; }
 .case:last-child { border-radius: 0 0 11px 11px; }
-.status { width: 122px; font-size: 13px; color: var(--muted); }
+.status { width: 136px; font-size: 13px; color: var(--muted); }
 .status .link { min-height: 0; font-size: 13px; }
+.status .warn-text { color: #794b01; text-decoration: underline; text-underline-offset: 3px; }
 .result { width: 120px; }
 .expanded { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 20px 14px 47px; }
 .expanded .link { margin-left: 8px; font-size: 13px; }
@@ -435,12 +436,17 @@ table.grid th { overflow-wrap: normal; font-size: 13px; color: var(--muted); fon
 .saved-values-refused { padding: 12px 14px; border-radius: 8px; background: #ffedeb; color: #8f2129; }
 .saved-values-hidden { min-width: 90px; color: var(--muted); }
 .saved-values-hidden.dots { font-size: 20px; line-height: 1; letter-spacing: 2px; }
-.missing-value { padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
-.panel fieldset.missing-value { display: grid; gap: 12px; margin: 0; }
-.missing-value legend { padding: 0 6px; font-weight: 600; }
-.missing-value p { overflow-wrap: anywhere; }
-.missing-value-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.panel .missing-value-row label { display: grid; gap: 5px; flex: 1 1 170px; font-weight: 600; }
+.connect-values { overflow-wrap: anywhere; }
+.destination, .value-request { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.destination + .destination, .value-request + .value-request { padding-top: 14px; border-top: 1px solid var(--line); }
+.panel .value-request { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+.panel .value-request > :not(label) { grid-column: 1 / -1; }
+.expanded > .values-notice { flex-basis: 100%; min-width: 0; margin-bottom: 4px; }
+.values-notice { display: grid; gap: 10px; }
+.values-notice .notice p { margin-top: 2px; }
+.values-notice .notice button { flex: none; }
+.editor > .values-notice { margin-bottom: 14px; }
+.values-notice:empty { display: none; }
 .vault-notice { padding: 14px; border-radius: 9px; background: #fff4db; color: #5f3b02; font-size: 14px; }
 .vault-notice p { margin: 4px 0 10px; }
 .vault-notice p:last-child { margin-bottom: 0; }

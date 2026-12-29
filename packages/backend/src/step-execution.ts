@@ -97,6 +97,7 @@ export interface ExecutionContext {
   readonly baseUrl: string;
   readonly credentials?: CredentialValues;
   readonly timeoutMs: number;
+  readonly beforeFill?: () => Promise<void>;
 }
 
 async function fillCredential(context: ExecutionContext, step: Step): Promise<void> {
@@ -110,6 +111,7 @@ async function fillCredential(context: ExecutionContext, step: Step): Promise<vo
     if (control === null || current !== planned) {
       throw new StepFailure(`refusing to fill a credential on ${current}; this case runs against ${planned}`);
     }
+    await context.beforeFill?.();
     try {
       await control.fill(resolveValue(step.value, context.credentials), { timeout });
       return;

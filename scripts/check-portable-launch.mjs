@@ -160,10 +160,8 @@ async function saveAndRun(page, url) {
   await runPracticeCase(page, url);
   for (const [field, value] of Object.entries(SAVED)) {
     const needed = page.getByRole("group", { name: field, exact: true });
-    await needed.getByLabel("New local name").fill(`Practice ${field}`);
+    await needed.getByLabel("Local name").fill(`Practice ${field}`);
     await needed.getByLabel("New value").fill(value);
-    await needed.getByRole("button", { name: `Save for ${field}` }).click();
-    await needed.getByText("Confirmed.").waitFor({ timeout: 10_000 });
   }
   await page.getByRole("button", { name: "Continue run" }).click();
   await page.locator("#run-outcome", { hasText: "Passed" }).waitFor({ timeout: 30_000 });

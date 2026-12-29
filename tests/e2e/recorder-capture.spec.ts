@@ -362,14 +362,16 @@ test.describe("picking a target and confirming a check (ST-3.1)", () => {
     const activity = page.getByRole("heading", { name: "Recent activity" });
     await activity.waitFor();
     await session.start(page);
+    const before = capturedSummaries(session).length;
 
     for (const block of ["start", "end"] as const) {
       await activity.evaluate((node, edge) => node.scrollIntoView({ block: edge }), block);
       const scroll = await page.evaluate(() => window.scrollY);
-      const before = capturedSummaries(session).length;
+      const previous = session.steps().at(-1)?.sequences;
       await panel.pick(activity);
       await panel.click("Add check");
       expect(capturedSummaries(session)).toHaveLength(before + 1);
+      expect(session.steps().at(-1)!.sequences).not.toEqual(previous);
       expect(session.steps().at(-1)!.step).toMatchObject({
         kind: "assert",
         property: "visibility",

@@ -4,7 +4,7 @@ Open [the screen index](index.html) locally in a browser. No server or network i
 
 | Project list | Expanded case | Selection |
 |---|---|---|
-| ![Projects](previews/projects.png) | ![Edit options below the selected case](previews/expanded.png) | ![Two cases checked across groups](previews/selected.png) |
+| ![Projects](previews/projects.png) | ![Full last run inside the expanded case](previews/expanded.png) | ![Two cases checked across groups](previews/selected.png) |
 | Save Step and stage Login | Stop and publish | Edit an existing case |
 | ![Action instructions and block fields](previews/block.png) | ![Case details and two steps](previews/stop.png) | ![Steps and focused properties](previews/edit.png) |
 
@@ -22,7 +22,7 @@ The examples use fixed data. Form edits, credentials, navigation, captures and r
 
 - **Recording.** Open browser starts on the optional project URL or the Atomy address page. [Idle](index.html#idle) shows the site after navigation. Record starts capture. Ctrl+click or keyboard picking offers relevant actions. Save and fill fills one field. The analyst submits the form. A screenshot is a tick box on a check. A check and a step boundary are independent actions. The illustrated five operations belong to one numbered step.
 - **Saving.** Save as Block starts unchecked on every case step. Each choice stages one linked occurrence. Confirming a continuous step resumes capture. A step finished from Stop returns to final review. Editor-initiated insertions and replacements use REC-04. The optional View in Cases link illustrates returning to the manager. The case is already saved and runnable.
-- **Results.** Ready means runnable. Failed refers to a previous run. A new approved case can run directly. Opening a failed check preserves the saved expectation. An unexpected Guest option is a failure, never an instruction to accept Guest. The wording warning illustrates a separate deliberate edit.
+- **Last run.** Expanding the case shows the full result below the existing management actions. Keep the existing Run history links and pill tooltip. Only a screenshot opens a modal. Ready means runnable. Failed refers to a previous run. A new approved case can run directly. Opening a failed check preserves the saved expectation. An unexpected Guest option is a failure, never an instruction to accept Guest. The wording warning illustrates a separate deliberate edit.
 - **Collections.** Only checkboxes select cases. Review selection inspects members. Run selected applies RUN-01 to those members. Save as suite names and stores the selection. The first publication, populated library and later shared-block examples use different snapshots. Their counts are examples, never constants.
 - **Shared edits.** The registration example shows a read-only child of Fill customer details. Editing shared content requires an explicit choice and a separate save. The impact example shows the later Login change in story §11. Detach affects one occurrence. See PROJ-05 for both paths.
 
@@ -32,11 +32,20 @@ The examples use fixed data. Form edits, credentials, navigation, captures and r
 |---|---|---|
 | §1 | [First launch](index.html#empty) · [Projects](index.html#projects) · [Create](index.html#new) · [Cases](index.html#start) · [Settings](index.html#settings) | One centered start action. Reopen by row. One activation opens the browser. The browser preference applies across projects. |
 | §§1–3 | [Idle](index.html#idle) · [Recording](index.html#live) · [Timeline](index.html#timeline) · [Paused](index.html#paused) · [Visible suggestion](index.html#visible) · [Text equals](index.html#check) | Task buttons and a separated edge chevron. Picking shows choices in one side panel. A deliberate pause has Resume. A successful continuous Save Step returns to active capture. |
-| §§2, 12 | [Save and fill](index.html#value) · [Missing bindings](index.html#bind) · [Saved values](index.html#vault) · [Locked](index.html#locked) | Show site, field and destination. Keep management project-scoped. Require authentication before reveal or edit. |
+| §§2, 12 | [Save and fill](index.html#value) · [Saved values](index.html#vault) · [Locked](index.html#locked) | Show site, field and destination. Keep management project-scoped. Require authentication before reveal or edit. |
 | §§3–4 | [Step](index.html#step) · [Optional block](index.html#block) · [Typed value](index.html#data) · [Resumed](index.html#next) · [Options](index.html#options) · [Second step](index.html#second) | Edit the action lines and numbered instruction together. Toggle Save as Block to see name and start. Keep one step, one reference and a single submission. |
 | §§4–6 | [Unfinished](index.html#unfinished) · [Stop](index.html#stop) · [Duplicate ID](index.html#retry) · [Saved](index.html#saved) · [Run](index.html#ready) · [First result](index.html#passed) · [Insertion failure](index.html#failed) · [Standalone block](index.html#standalone) | No manager switch to publish. Show a remedy instead of Ready when blocked. A newly saved case has Run on its row. Failed insertion awaits deliberate Resume. |
+| §§7–8, 11–12 | [Missing values](index.html#missing) · [Expanded details](index.html#missingExpanded) · [Editor notice](index.html#missingEditor) · [Repair in Atomy](index.html#repair) · [Browser setup](index.html#bind) | Two cases share Login. Open the count, then connect values here or in the editor. The browser example shows a separate Record before request with both values still missing. |
 | §§7–9, 11 | [Cases](index.html#cases) · [Expand](index.html#expanded) · [Steps](index.html#edit) · [Saved check](index.html#inspect) · [Wording](index.html#wording) · [Blocks](index.html#blocks) · [Shared child](index.html#shared) · [Impact](index.html#impact) | Run stays visible. Expand for Edit and history. Only one selected item's properties are shown. Extraction lives in Step actions. Real conflicts have direct choices. |
-| §§10–12 | [Selection](index.html#selected) · [Save as suite](index.html#suite) · [Suites](index.html#suites) · [Failure](index.html#result) · [Both edited](index.html#exchange) | Check two cases, search for “profile” to see the hidden count, then review the members. Group and suite membership remain independent. Compare expected and observed together. |
+| §§10–12 | [Selection](index.html#selected) · [Save as suite](index.html#suite) · [Suites](index.html#suites) · [Failure](index.html#result) · [Review changes](index.html#exchange) | Compare a failed step, run a selection and review only conflicting changes in a project bundle. |
+
+## T-27 walkthrough
+
+[Last run preview](previews/expanded.png) · [Conflict cards preview](previews/conflict.png)
+
+- Open [the expanded case](index.html#expanded) and scroll through the inline table. Open a screenshot and press Escape to return to the same row. Compare a [pass](index.html#lastPassed), [earlier revision](index.html#lastStale), [unrun case](index.html#readyExpanded) and [missing values](index.html#missingExpanded). The existing [run detail](index.html#result) keeps Export this run. The mockup shows a failure excerpt. Preserve the full result in the app.
+- In the [Project menu](index.html#menu), open [Export project bundle](index.html#bundle). The four-case export and the 500-follower import are separate examples. The latter starts after choosing a file.
+- Open the [import preview](index.html#exchange), choose a [Login version](index.html#conflict) and then an [expectation](index.html#caseConflict). Check the [summary](index.html#confirmImport), go back and change a choice. Compare a [stale review](index.html#staleImport). Confirmation and downloads are illustrative. No project is changed.
 
 ## Try the two-step example
 

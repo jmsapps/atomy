@@ -207,10 +207,9 @@ test("running a test asks for a removed value by its field name", async ({ page 
   const needed = page.getByRole("region", { name: "Saved values this run needs" });
   await expect(needed.getByRole("group", { name: "Password" })).toBeVisible();
   await expect(needed).not.toContainText("cred_");
-  await expect(needed.getByLabel("New local name")).toHaveValue("Password");
+  await expect(needed.getByLabel("Local name")).toHaveValue("Password");
   await expect(needed.getByLabel("New value")).toHaveAttribute("type", "password");
   await needed.getByLabel("New value").fill(PRACTICE_ACCOUNT.password);
-  await needed.getByRole("button", { name: "Save for Password" }).click();
   await needed.getByRole("button", { name: "Continue run" }).click();
   await expectSignedIn("AUTH-001");
 });

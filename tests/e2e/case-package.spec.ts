@@ -316,20 +316,18 @@ test("asks once for what ten uses of Login need and keeps private data out of bo
     await page.getByRole("button", { name: "Approve and run" }).click();
     const panel = page.getByRole("region", { name: "Saved values this run needs" });
     await expect(panel.getByRole("group")).toHaveCount(2);
-    const everyUse = uuids.map((_, index) => `LOGIN-${String(index + 1).padStart(2, "0")}`).join(", ");
-    for (const field of ["Email", "Password"]) {
-      await expect(panel.getByRole("group", { name: field })).toContainText(`at ${VITE_URL}. Used by ${everyUse}.`);
-    }
+    const everyUse = uuids.map((_, index) => `LOGIN-${String(index + 1).padStart(2, "0")}`);
+    await expect(panel).toContainText(` · ${VITE_URL}`);
+    await expect(panel).toContainText(`Used by ${new Intl.ListFormat("en").format(everyUse)}`);
     await expect(panel.getByRole("button", { name: "Continue run" })).toBeDisabled();
     expect(target.store.latestRun(uuids[0]!)).toBeNull();
 
     const user = panel.getByRole("group", { name: "Email" });
-    await user.getByLabel("Existing value").selectOption({ label: `My admin email (username, ${VITE_URL})` });
-    await user.getByRole("button", { name: "Use for Email" }).click();
+    await user.getByLabel("Saved value for Email").selectOption({ label: "Use My admin email" });
     const secret = panel.getByRole("group", { name: "Password" });
-    await secret.getByLabel("New local name").fill("My admin password");
+    await secret.getByLabel("Saved value for Password").selectOption({ label: "Create saved value" });
+    await secret.getByLabel("Local name").fill("My admin password");
     await secret.getByLabel("New value").fill(PRACTICE_ACCOUNT.password);
-    await secret.getByRole("button", { name: "Save for Password" }).click();
     await panel.getByRole("button", { name: "Continue run" }).click();
     await expectOutcome(page, "Passed");
     const first = target.store.latestRun(uuids[0]!)!;

@@ -264,10 +264,8 @@ try {
   await page.getByRole("button", { name: "Run KIT-001" }).click();
   for (const [field, value] of Object.entries({ Email: ACCOUNT.email, Password: ACCOUNT.password })) {
     const needed = page.getByRole("group", { name: field, exact: true });
-    await needed.getByLabel("New local name").fill(`Kit ${field}`);
+    await needed.getByLabel("Local name").fill(`Kit ${field}`);
     await needed.getByLabel("New value").fill(value);
-    await needed.getByRole("button", { name: `Save for ${field}` }).click();
-    await needed.getByText("Confirmed.").waitFor({ timeout: 10_000 });
   }
   await page.getByRole("button", { name: "Continue run" }).click();
   step(`saved the values it asked for and replayed it from a fresh context: ${await runResult("Passed")}`);

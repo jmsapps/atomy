@@ -1,6 +1,6 @@
 # Atomy user story — From a new project to a shared test
 
-**Review draft · 24 December 2026** · [Current MVP spec](Atomy-MVP-Spec-v0.1.md) · Original story in local notes at `notes/feedback/user-story.md`
+**Review draft · 29 December 2026** · [Current MVP spec](Atomy-MVP-Spec-v0.1.md) · Original story in local notes at `notes/feedback/user-story.md`
 
 As a QA analyst, I want to record reusable tests in the browser, edit and run them from my project, and share them with teammates who use their own accounts.
 
@@ -167,7 +167,11 @@ Back in Atomy, I open **Cases**. By now I've also recorded a customer search tes
   ☐ Find a customer                           [Run] [⌄]
 ```
 
-I can run a case right from its row. I expand the row to edit, rename, move or inspect its revisions or run history. Only the checkbox adds it to my selection. I use **Open browser** for new recordings. The manager lets me edit saved cases offline. In **Blocks**, I can open *Login* in the same step editor and see which cases use it. **Suites** holds the custom sets of cases I want to run together.
+If *Login* needs my email and password, the row says **Needs 2 values**. I can still see the last run’s result. I click the count or expand the row to see which fields are missing, the site and where they’re used. I can choose a compatible saved value or create one here, or do the same in the editor without losing my place. Once I confirm the site, every case using those values there updates immediately. Nothing runs just because I fixed a value. If my vault is locked, Atomy offers to unlock it.
+
+I can run a case right from its row. I expand the row to edit, rename, move or inspect its revisions or run history. The same accordion shows **Last run** below those controls. I see every step, its result, what I expected, what happened and any screenshots. If a step failed, the explanation sits beside that step. I can still hover over the result pill for a quick explanation. Only opening a screenshot brings up a modal. Closing it leaves me in the expanded row.
+
+If I edit a case after running it, I can see that the case is now v4 and the last result belongs to v3. Only the checkbox adds it to my selection. I use **Open browser** for new recordings. The manager lets me edit saved cases offline. In **Blocks**, I can open *Login* in the same step editor and see which cases use it. **Suites** holds the custom sets of cases I want to run together.
 
 I click **Edit** in the expanded row for *Check account types*. I see the steps on the left and **Properties** for the selected item on the right.
 
@@ -203,7 +207,9 @@ In editor             [Add before]       [Add after]
 
 I choose **Record before**. I could reach the same spot by selecting Step 1 and choosing **Record after**.
 
-Atomy shows me the preceding steps and asks me to confirm any submissions I would repeat. It opens the browser and replays those steps in order with capture off. Here, only Step 1 runs. Once *Login* succeeds, recording starts on the dashboard, right before the click that opens account settings.
+Atomy shows me the preceding steps and asks me to confirm any submissions I would repeat. It opens the browser with capture off. If *Login* needs values, the side panel asks for them together before replay starts. I can unlock my vault, choose existing values or save new ones and confirm the site here. I don’t have to supply values for Step 2 to get to the dashboard. If another value becomes unavailable during replay, I can resolve it at that point without repeating earlier actions. If I cancel setup, recording stays off. My draft, selection and any values I explicitly saved are still there.
+
+Here, only Step 1 runs. Once *Login* succeeds, recording starts on the dashboard, right before the click that opens account settings.
 
 I Ctrl+click the badge, check that its text equals *Administrator* and tick **Take a screenshot**. I click **Save Step**, enter *Verify the administrator badge* and leave **Save as Block** unchecked. If I check it, I can name a reusable block here just as I did for *Login*.
 
@@ -270,7 +276,7 @@ For a quick release check I tick *Check account types* and *Find a customer*. I 
 2 selected   [Review selection]   [Run selected]   [Save as suite]   [Clear]
 ```
 
-I click **Run selected**. Only those two cases run. I can open either result to see which step failed and inspect its screenshots. I can find the run again in the project's run history.
+I click **Run selected**. Only those two cases run. I can open either result to see which step failed and inspect its screenshots. I can find the run again in the project's run history. On the run detail page, **Export this run** downloads one Excel file with the steps, results and screenshots. I can open it offline. I can see the same information in Atomy without downloading anything.
 
 With the same two cases checked, I click **Save as suite**, name it *Release smoke tests*, review the members and click **Save**. Both cases stay in their original groups. Next time I open **Suites**.
 
@@ -301,13 +307,17 @@ Save changes to Login?
 
 ## 12. I share my tests and receive a teammate's changes
 
-I created and ran everything above before opening a workbook. Now I export the Accounts group and send it to a teammate. The workbook includes readable instructions, executable definitions and the blocks the cases use.
+I choose **Export project bundle** in the Project menu and send *Customer Portal.atomy* to a teammate. It contains the saved cases, blocks and the data and reference images they need. My personal suites, settings, runs, screenshots from those runs, unfinished work and saved values stay on my machine.
 
-My teammate imports the workbook into their project. The references for Email and Password travel with the steps. My values and the personal names I gave them stay on my machine. Atomy handles identity and naming collisions internally.
+My teammate chooses **Import project bundle**. New cases start in the groups I used. If my teammate has already moved or reordered a case, it stays where they put it. We never have to agree on workspace settings. Email and Password travel as references. Our actual values and personal names stay private.
 
-The first time my teammate clicks **Run**, Atomy lists the missing values together, with the site, field labels and where they're used. My teammate can pick existing local values or create their own, confirm the destination and continue the run. A shared Login block used by ten cases needs only one set of bindings. Two values with the same display name never get linked by name alone.
+If my teammate hasn’t already connected the values in Cases or the editor, clicking **Run** lists the missing values together, with the site, field labels and where they're used. My teammate can pick existing local values or create their own, confirm the destination and continue the run. A shared Login block used by ten cases needs only one set of bindings. Two values with the same display name never get linked by name alone.
 
-While my teammate adds a check to *Check account types*, I add a check with a screenshot to the same case. When their workbook comes back, Atomy flags **Both edited**. I compare our changes, keep both, choose their order and save. We can each trace the combined case back to the version we worked on.
+We both change the sign-in button in *Login* and the same expectation in *Check account types*. I also add an unrelated check. When I import the returned bundle, Atomy keeps my independent addition and shows me the two decisions that remain.
+
+I see *Login* first. **Current** is on the left and **Incoming** is on the right. The changed action is highlighted, and I can see how many cases follow the block. I pick the card with the right button. Even if 500 cases use *Login*, I make that choice once. Atomy checks what’s left and takes me straight to the competing expectation. I can go back and change my mind.
+
+I review the summary and click **Confirm import**. Until then I can cancel without changing anything. When we exchange the same changes again, Atomy remembers our decisions.
 
 ## Decisions to review before updating the MVP spec
 

@@ -28,6 +28,7 @@ export interface CaseEditorProps {
   readonly groupName: string;
   readonly back: string;
   readonly running: boolean;
+  readonly valuesNotice: ReactNode;
   readonly focus: EditorFocus | null;
   onFocused(): void;
   onBack(): void;
@@ -430,6 +431,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
               </button>
             </div>
           )}
+          {props.valuesNotice}
           <div className="editor-columns">
             <StepList
               workspace={workspace}

@@ -123,8 +123,8 @@ test("ten imported logins share two values, and the old batch re-exports as it r
 
   const needed = neededValues(page);
   await expect(needed.getByRole("group")).toHaveCount(2);
+  await expect(needed).toContainText(`Used by ${new Intl.ListFormat("en").format(TCIDS)}`);
   for (const [field, value] of [["Email", PRACTICE_ACCOUNT.email], ["Password", PRACTICE_ACCOUNT.password]] as const) {
-    await expect(needed.getByRole("group", { name: field })).toContainText(TCIDS.join(", "));
     await saveNeededValue(page, field, value, `practice ${field}`);
   }
   await needed.getByRole("button", { name: "Continue run" }).click();

@@ -52,8 +52,12 @@ import {
   parseCommand,
   parseTargetUrl,
   PROTOCOL_VERSION,
+  credentialIdsIn,
+  isConnected,
   isLegacyAlias,
   missingBindings,
+  sameSite,
+  siteOf,
   lacksOwnPage,
   newCredentialId,
   resolveInstructions,
@@ -63,6 +67,7 @@ import {
   upgradeOccurrences,
   type CredentialReference,
   type MissingBinding,
+  type NeededUse,
   type NewStep,
   type RecordingKind,
   type RunPlan,
@@ -71,6 +76,11 @@ import {
   type CollectionPreview,
   type CollectionMember,
   type ServerEvent,
+  type ValueConnection,
+  type ValueNeed,
+  type PreparePositionCommand,
+  type SetupPlan,
+  valueRequest,
   explainOutcome,
   rollUpVerdicts,
   type BatchMessage,
@@ -82,7 +92,7 @@ import { BrowserService } from "./browser-service.js";
 import { SavedValues, SavedValuesUnreachable, type ResolvedValues, type ValueUse } from "./saved-values.js";
 import { NoProtectedStore, SecretMissing, type ProtectedStore } from "./secret-store.js";
 import { startPageHtml } from "./start-page.js";
-import type { NeededValue, PublishedRecording, RecorderDesk, RecordingPublication } from "./recorder-desk.js";
+import type { NeededValue, PublishedRecording, RecorderDesk, RecordingPublication, ValueReview } from "./recorder-desk.js";
 import type { RecorderSession, RecordingCheckpoint } from "./recorder-session.js";
 import {
   StaleWriteError,
@@ -101,7 +111,7 @@ import {
   locatorFor,
   StepFailure,
 } from "./step-execution.js";
-import { bringIntoView } from "./check-screenshot.js";
+import { replayProblem, replaySetup, replayStep, type SetupValues } from "./setup-replay.js";
 import {
   freezePlan,
   resolveSetup,
@@ -272,37 +282,31 @@ async function readUpload(request: IncomingMessage, limit: number): Promise<Buff
   return Buffer.concat(chunks, size);
 }
 
+const PLACES = { before: "Record before", after: "Record after", replace: "Record over", append: "Record at the end" } as const;
+
+function placeWording(
+  definition: CaseDefinition,
+  { boundary, stepId, occurrence }: Pick<PreparePositionCommand, "boundary" | "stepId" | "occurrence">,
+): string {
+  if (boundary === "append") return PLACES.append;
+  const instructions = definition.sections.flatMap((section) => resolveInstructions(section));
+  const at = occurrence === undefined ? instructions.findIndex(({ operationIds }) => operationIds.includes(stepId ?? "")) : -1;
+  return `${PLACES[boundary]} ${at === -1 ? "this step" : `Step ${at + 1}`}`;
+}
+
+interface ProjectValueUse extends NeededUse {
+  readonly caseUuid: string;
+  readonly declared: readonly CredentialReference[];
+}
+
+function fills(use: NeededUse, need: Pick<MissingBinding, "referenceId" | "site">): boolean {
+  return use.referenceId === need.referenceId && sameSite(use.destination, need.site);
+}
+
 async function readImportPackage(request: IncomingMessage) {
   const staged = await stageMigration(await readUpload(request, 50_200_000));
   if (!staged.summary.ok) throw new MigrationRefused(staged.summary.problems);
   return { graph: confirmMigration(staged), migration: describeMigration(staged.summary) };
-}
-
-async function replayProblem(page: Page, step: NewStep, cause: unknown): Promise<string> {
-  const message = cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
-  const path = new URL(page.url()).pathname;
-  const name = step.target?.name ?? step.target?.label ?? "the element";
-  const timedOut = /Timeout \d+ms exceeded/.test(message);
-  if (cause instanceof StepFailure && cause.expected !== undefined) {
-    return cause.observed === "no matching element" || cause.observed === "detached"
-      ? `Couldn’t find ${name} on ${path}.`
-      : `The check on ${name} did not pass: ${message}.`;
-  }
-  if (step.target === undefined) return timedOut ? "The page took too long to respond." : message;
-  if (!timedOut) return message;
-  const found = await locatorFor(page, step.target, step.scope).count().catch(() => 0);
-  if (found === 0) return `Couldn’t find ${name} on ${path}.`;
-  if (found > 1) return `Found ${found} elements named ${name} on ${path}.`;
-  return `${name} on ${path} could not be used.`;
-}
-
-async function replayStep(execution: ExecutionContext, step: Step): Promise<void> {
-  if (step.kind === "manual") {
-    throw new StepFailure("This step is done by hand. Do it in the browser and get to the page you want, then resume.");
-  }
-  if (step.kind !== "assert") return executeAction(execution, step);
-  await executeAssertion(execution, step);
-  await bringIntoView(execution.page, step).catch(() => null);
 }
 
 export class EditorServer {
@@ -318,6 +322,9 @@ export class EditorServer {
   readonly #reportFolders = new Set<string>();
   #importSession: { workspaceId: string; session: ImportSession; migration: readonly string[] } | null = null;
   readonly #collectionPreviews = new WeakMap<WebSocket, { token: string; workspaceId: string; selection: CollectionSelection; preview: CollectionPreview; draftVersions: string }>();
+  readonly #askedValues = new WeakMap<WebSocket, readonly MissingBinding[]>();
+  #targetOrigin: string | null = null;
+  #setupRun: Promise<void> = Promise.resolve();
   #unsubscribe: (() => void) | null = null;
   readonly #browsers: BrowserService;
   readonly #saved: SavedValues;
@@ -378,6 +385,10 @@ export class EditorServer {
         environmentLabel: snapshot.environmentLabel,
         ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
       });
+      const origin = snapshot.url === null ? null : siteOf(snapshot.url);
+      if (origin === this.#targetOrigin) return;
+      this.#targetOrigin = origin;
+      this.#publishReadiness();
     });
 
     return this.#address;
@@ -816,26 +827,9 @@ export class EditorServer {
           return ok();
         }
 
-        case "save-credential": {
-          const project = this.#project();
-          const reference: CredentialReference = {
-            id: command.body.referenceId ?? newCredentialId(() => randomUUID().replaceAll("-", "")),
-            role: command.body.role,
-            site: command.body.site,
-            field: command.body.field,
-          };
-          await this.#saved.save(project, socket, reference, command.body.localName, command.body.value);
-          await this.#refreshMasking();
-          await this.#publishCredentials();
+        case "connect-values":
+          await this.#connectValues(socket, command.body.values, this.#askedValues.get(socket) ?? []);
           return ok();
-        }
-
-        case "bind-credential": {
-          const { referenceId, fromValueId, role, site, field } = command.body;
-          this.#saved.bind(this.#project(), { id: referenceId, role, site, field }, fromValueId);
-          await this.#publishCredentials();
-          return ok();
-        }
 
         case "rename-credential":
           this.#saved.rename(this.#project(), command.body.valueId, command.body.localName);
@@ -997,12 +991,14 @@ export class EditorServer {
             password: command.body.password,
           });
           this.#publishRecorder();
+          this.#publishReadiness();
           return ok();
 
         case "clear-credentials":
           // FORM-05: clearing cancels credential-dependent activity.
           recorder?.clearCredentials();
           this.#publishRecorder();
+          this.#publishReadiness();
           return ok();
 
         case "start-recording":
@@ -1106,7 +1102,7 @@ export class EditorServer {
           });
           this.#send(socket, {
             type: "collection-preview", token, caseCount: preview.caseCount, rowCount: preview.rowCount, members, problems: preview.problems,
-            missing: missingBindings(uses, declared, []),
+            missing: this.#ask(socket, missingBindings(uses, declared, [])),
             approvals: [...unapproved].map(([origin, tcids]) => ({ origin, tcids: [...tcids] })),
           });
           return ok();
@@ -1752,7 +1748,7 @@ export class EditorServer {
       const resolved = await this.#credentialsFor(plan);
       if (resolved.missing.length > 0) {
         await this.#publishCredentials();
-        this.#send(socket, { type: "credentials-missing", caseUuid, missing: this.#withEveryUse(resolved.missing) });
+        this.#send(socket, { type: "credentials-missing", caseUuid, missing: this.#ask(socket, resolved.missing) });
         return;
       }
 
@@ -1944,16 +1940,65 @@ export class EditorServer {
    * this only previews what would be replayed; with one it replays exactly that
    * setup with capture suspended and hands the same page to the recorder.
    */
-  async #preparePosition(
-    body: {
-      caseUuid: string;
-      boundary: SetupBoundary;
-      stepId?: string;
-      occurrence?: string;
-      confirm?: boolean;
-    },
-    socket: WebSocket,
-  ): Promise<void> {
+  async #preparePosition(body: Omit<PreparePositionCommand, "type">, socket: WebSocket): Promise<void> {
+    const { definition, baseUrl, setup, review } = this.#setupFor(body);
+    const { controller } = this.#options;
+
+    if (body.confirm === undefined) {
+      const needed = this.#setupNeeds(definition, setup).filter((need) => !this.#isAvailable(need));
+      this.#send(socket, {
+        type: "setup-preview",
+        caseUuid: body.caseUuid,
+        boundary: body.boundary,
+        stepId: body.stepId ?? null,
+        setup: setup.setup.map((planned) => planned.instruction),
+        repeats: setup.repeatedSubmissions.map((entry) => entry.instruction),
+        blockers: setup.blockers.map((blocker) => ({ kind: blocker.kind, detail: blocker.detail })),
+        asksFor: needed.map(({ field }) => field),
+        unlocks: this.#usesVault(setup) && (await this.#saved.status()).state !== "ready",
+        review,
+      });
+      return;
+    }
+
+    if (body.confirm !== review) {
+      throw new Error("This case changed after you reviewed what runs first. Choose Record again.");
+    }
+    if (setup.blockers.length > 0) {
+      throw new Error(setup.blockers.map((blocker) => blocker.detail).join("; "));
+    }
+
+    const recorder = this.#recorderOrThrow();
+    const requireIdle = (): void => {
+      if (recorder.mode === "recording" || recorder.mode === "paused") {
+        throw new Error("Finish or cancel the recording in progress first.");
+      }
+    };
+    if (controller.page !== null) requireIdle();
+    await this.#setupRun;
+    if (controller.page === null) {
+      await controller.desk?.leave();
+      await controller.openTarget(baseUrl);
+    }
+    const page = controller.page;
+    if (page === null) throw new Error("The browser could not be opened.");
+    requireIdle();
+
+    const run = this.#runSetup(page, definition, setup, body);
+    this.#setupRun = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    if (!(await run)) return;
+    this.#send(socket, {
+      type: "position-prepared",
+      caseUuid: body.caseUuid,
+      boundary: body.boundary,
+      stepId: body.stepId ?? null,
+    });
+  }
+
+  #setupFor(body: Omit<PreparePositionCommand, "type">) {
     const store = this.#store();
     // PROJ-04: the setup is the one the case would actually run, so it is resolved
     // from the saved revision and never from an unsaved draft.
@@ -1966,115 +2011,160 @@ export class EditorServer {
       throw new Error("Needs destination: give this case a start page, or open a browser to prepare it.");
     }
 
-    const dataset = store.datasetFor(definition);
-    const rows = selectedRows(definition.dataset, dataset);
     const position: EditPosition = {
       boundary: body.boundary,
       ...(body.stepId === undefined ? {} : { stepId: body.stepId }),
       ...(body.occurrence === undefined ? {} : { occurrence: body.occurrence }),
     };
-
-    const setup = resolveSetup(definition, {
+    const [row] = selectedRows(definition.dataset, store.datasetFor(definition));
+    const resolved = resolveSetup(definition, {
       position,
       baseUrl,
       environmentLabel: profile?.environmentLabel ?? "Local",
       approvedOrigins: profile?.approvedOrigins ?? [],
       resolveBlock: store.blockResolver(),
-      ...(rows[0] === undefined ? {} : { row: rows[0] }),
-      available: { credentials: await this.#boundReferences(definition, baseUrl) },
+      ...(row === undefined ? {} : { row }),
+    });
+    const setup = { ...resolved, blockers: resolved.blockers.filter(({ kind }) => kind !== "missing-credential") };
+    const review = createHash("sha256")
+      .update(JSON.stringify([setup.revisionId, setup.datasetRowId, baseUrl, position, setup.setup, setup.replaced]))
+      .digest("hex");
+    return { definition, baseUrl, setup, review };
+  }
+
+  #setupNeeds(definition: CaseDefinition, setup: SetupPlan): readonly MissingBinding[] {
+    const destination = siteOf(setup.baseUrl);
+    const uses = setup.setup.flatMap(({ step, blockRevisionIds }) => {
+      const block = blockRevisionIds?.[0] === undefined ? undefined : this.#store().readBlockRevision(blockRevisionIds[0])?.name;
+      return credentialIdsIn(step.value).map((referenceId) => ({
+        referenceId,
+        destination,
+        where: definition.id,
+        ...(block === undefined ? {} : { block }),
+      }));
+    });
+    return this.#withEveryUse(missingBindings(uses, this.#declaredReferences({ ...setup, steps: setup.setup }), []));
+  }
+
+  #sessionProvides(referenceId: string): boolean {
+    return this.#options.recorder?.hasCredentials === true && isLegacyAlias(referenceId);
+  }
+
+  #isAvailable(need: MissingBinding): boolean {
+    const entries = this.#saved.entries(this.#project());
+    if (isConnected(need, entries)) return true;
+    const bound = entries.some((entry) => entry.referenceId === need.referenceId && sameSite(entry.site, need.site));
+    return !bound && this.#sessionProvides(need.referenceId);
+  }
+
+  #usesVault(setup: SetupPlan): boolean {
+    return setup.requiredCredentials.some(
+      (id) => this.#project().credentialFor(id, setup.baseUrl) !== null || !this.#sessionProvides(id),
+    );
+  }
+
+  async #runSetup(
+    page: Page,
+    definition: CaseDefinition,
+    setup: SetupPlan,
+    body: Omit<PreparePositionCommand, "type">,
+  ): Promise<boolean> {
+    const recorder = this.#recorderOrThrow();
+    const desk = this.#deskOrThrow();
+    const needs = this.#setupNeeds(definition, setup);
+    const usesVault = this.#usesVault(setup);
+    const signal = desk.beginSetup();
+    const reviewOf = (note: string, asked: readonly MissingBinding[], needsVault: boolean): ValueReview => ({
+      note,
+      needsVault,
+      requests: () => {
+        const entries = this.#saved.entries(this.#project());
+        return asked.flatMap((need, index) =>
+          this.#isAvailable(need) ? [] : [valueRequest(String(index), need, entries)],
+        );
+      },
+      connect: (answers) =>
+        this.#connectValues(
+          recorder,
+          answers.map(({ key, source }) => {
+            const need = asked[Number(key)];
+            if (need === undefined) throw new Error("What’s missing has changed. Check the list and confirm again.");
+            return { referenceId: need.referenceId, site: need.site, source };
+          }),
+          asked,
+        ),
     });
 
-    if (body.confirm !== true) {
-      this.#send(socket, {
-        type: "setup-preview",
+    let handedOver = false;
+    try {
+      // REC-04: when setup replayed, the page is already where the edit belongs and
+      // the case already carries its own start, so the recording suggests none. A
+      // position with nothing before it still owns the opening navigation.
+      await recorder.start(page, { seedStart: setup.setup.length === 0, preparing: true });
+      // MVP-14: both sides of the edit, so an interruption can be recovered exactly.
+      desk.adoptDraft();
+      recorder.setEdit({
         caseUuid: body.caseUuid,
         boundary: body.boundary,
         stepId: body.stepId ?? null,
-        setup: setup.setup.map((planned) => planned.instruction),
-        repeats: setup.repeatedSubmissions.map((entry) => entry.instruction),
-        blockers: setup.blockers.map((blocker) => ({ kind: blocker.kind, detail: blocker.detail })),
+        replacing: setup.replaced.map((planned) => planned.stepId),
+        ...(body.occurrence === undefined ? {} : { occurrence: body.occurrence }),
       });
-      return;
-    }
+      await page.bringToFront();
 
-    if (setup.blockers.length > 0) {
-      throw new Error(setup.blockers.map((blocker) => blocker.detail).join("; "));
-    }
-
-    const recorder = this.#recorderOrThrow();
-    if (this.#options.controller.page === null) {
-      await this.#options.controller.desk?.leave();
-      await this.#options.controller.openTarget(baseUrl);
-    }
-    const page = this.#options.controller.page;
-    if (page === null) throw new Error("The browser could not be opened.");
-    if (recorder.mode === "recording" || recorder.mode === "paused") {
-      throw new Error("Finish or cancel the recording in progress first.");
-    }
-
-    const values = await this.#credentialsForSteps(setup.setup.map(({ step }) => step), baseUrl);
-
-    // REC-04: when setup replayed, the page is already where the edit belongs and
-    // the case already carries its own start, so the recording suggests none. A
-    // position with nothing before it still owns the opening navigation.
-    await recorder.start(page, { seedStart: setup.setup.length === 0, preparing: true });
-    // MVP-14: both sides of the edit, so an interruption can be recovered exactly.
-    this.#options.controller.desk?.adoptDraft();
-    recorder.setEdit({
-      caseUuid: body.caseUuid,
-      boundary: body.boundary,
-      stepId: body.stepId ?? null,
-      replacing: setup.replaced.map((planned) => planned.stepId),
-      ...(body.occurrence === undefined ? {} : { occurrence: body.occurrence }),
-    });
-    const execution: ExecutionContext = {
-      page,
-      baseUrl,
-      ...(values.size === 0 ? {} : { credentials: values }),
-      timeoutMs: 10_000,
-    };
-
-    let decided = false;
-    try {
-      for (const [index, planned] of setup.setup.entries()) {
-        if (recorder.insertionCancelled) return;
-        try {
-          await replayStep(execution, planned.step);
-        } catch (cause) {
-          const reason = await replayProblem(page, planned.step, cause);
-          // REC-04: the draft is untouched and capture waits, paused, for the
-          // analyst to put the page right by hand.
-          decided = true;
-          await recorder.failInsertion(page, {
-            blockName: "Setup",
-            operationNumber: index + 1,
-            instruction: planned.instruction,
-            reason,
-            url: page.url(),
-          });
-          return;
-        }
+      const lacking = needs.some((need) => !this.#isAvailable(need));
+      if (lacking || (usesVault && (await this.#saved.status()).state !== "ready")) {
+        const note = `${placeWording(definition, body)} · Capture is off. Confirm these values to run the earlier steps once.`;
+        if (!(await desk.askForValues(reviewOf(note, needs, usesVault)))) return false;
       }
 
-      await settle(page, 2000).catch(() => undefined);
-      decided = true;
-      await recorder.abandonInsertion(page);
-      this.#send(socket, {
-        type: "position-prepared",
-        caseUuid: body.caseUuid,
-        boundary: body.boundary,
-        stepId: body.stepId ?? null,
+      const outcome = await replaySetup({
+        page,
+        baseUrl: setup.baseUrl,
+        steps: setup.setup,
+        signal,
+        approves: (url) => recorder.approves(url),
+        resolve: (referenceIds) => this.#valuesForFill(referenceIds, setup.baseUrl),
+        ask: (planned) => {
+          const asked = needs.filter(({ referenceId }) => credentialIdsIn(planned.step.value).includes(referenceId));
+          return desk.askForValues(
+            reviewOf(`Setup is waiting at “${planned.instruction}” · Capture is off. Earlier steps won’t run again.`, asked, true),
+          );
+        },
       });
+      if (outcome.kind === "cancelled") return false;
+      handedOver = true;
+      desk.endSetup();
+      if (outcome.kind === "ready") {
+        await recorder.abandonInsertion(page);
+        return true;
+      }
+      // REC-04: the draft is untouched and capture waits, paused, for the
+      // analyst to put the page right by hand.
+      await recorder.failInsertion(page, {
+        blockName: "Setup",
+        operationNumber: outcome.index + 1,
+        instruction: setup.setup[outcome.index]!.instruction,
+        reason: outcome.reason,
+        url: page.url(),
+      });
+      return true;
     } finally {
-      if (!decided) await recorder.abandonInsertion(page);
+      if (!handedOver && !signal.aborted) await desk.cancel();
+      desk.endSetup();
     }
   }
 
-  /** CRED-01: the references this project can already bind, without revealing any. */
-  async #boundReferences(definition: CaseDefinition, baseUrl: string): Promise<readonly string[]> {
-    const plan = freezePlan(definition, { baseUrl, resolveBlock: this.#store().blockResolver() });
-    const { values } = await this.#bindCredentials(plan.requiredCredentials, baseUrl);
-    return [...values.keys()];
+  async #valuesForFill(referenceIds: readonly string[], destination: string): Promise<SetupValues | null> {
+    try {
+      const { values, unbound } = await this.#bindCredentials(referenceIds, destination);
+      if (unbound.length > 0) return null;
+      await this.#refreshMasking();
+      return { values, removed: this.#holdInTarget(values, destination) };
+    } catch (cause) {
+      if (cause instanceof SavedValuesUnreachable) return null;
+      throw cause;
+    }
   }
 
   #deskOrThrow(): RecorderDesk {
@@ -2306,6 +2396,8 @@ export class EditorServer {
     if (this.#options.store === undefined || this.#openProjectId() === null) return;
     const vault = await this.#saved.status();
     this.#broadcast({ type: "credentials", authenticates: this.#saved.authenticates, entries: this.#saved.entries(this.#project()), vault });
+    this.#publishReadiness();
+    this.#options.controller.desk?.valuesChanged();
   }
 
   async #bindCredentials(referenceIds: readonly string[], destination: string): Promise<ResolvedValues> {
@@ -2337,9 +2429,10 @@ export class EditorServer {
     );
   }
 
-  #holdInTarget(values: Map<string, string>, destination: string): void {
-    if (values.size === 0) return;
-    this.#targetUses.add(this.#saved.use(this.#project(), destination, values));
+  #holdInTarget(values: Map<string, string>, destination: string): AbortSignal {
+    const use = this.#saved.use(this.#project(), destination, values);
+    if (values.size > 0) this.#targetUses.add(use);
+    return use.removed;
   }
 
   #releaseTargetValues(): void {
@@ -2380,7 +2473,7 @@ export class EditorServer {
         unbound.map((referenceId) => ({
           referenceId,
           destination: plan.baseUrl,
-          where: plan.caseName,
+          where: plan.tcid,
         })),
         declared,
         [],
@@ -2450,36 +2543,108 @@ export class EditorServer {
     return values.filter((value) => value !== "");
   }
 
+  #valueUses(): readonly ProjectValueUse[] {
+    const store = this.#store();
+    const names = new Map<string, string | undefined>();
+    const blockName = (revisionId: string): string | undefined => {
+      if (!names.has(revisionId)) names.set(revisionId, store.readBlockRevision(revisionId)?.name);
+      return names.get(revisionId);
+    };
+    return this.#previewCollection({ kind: "all" }).members.flatMap(({ caseUuid, plans }) =>
+      plans.flatMap((plan) => {
+        const destination = parseTargetUrl(plan.baseUrl);
+        if (!destination.ok || plan.requiredCredentials.length === 0) return [];
+        const declared = this.#declaredReferences(plan);
+        return plan.steps.flatMap(({ step, blockRevisionIds }) => {
+          const block = blockRevisionIds?.[0] === undefined ? undefined : blockName(blockRevisionIds[0]);
+          return credentialIdsIn(step.value).map((referenceId) => ({
+            referenceId,
+            destination: destination.origin,
+            where: plan.tcid,
+            caseUuid,
+            declared,
+            ...(block === undefined ? {} : { block }),
+          }));
+        });
+      }),
+    );
+  }
+
+  #valueNeeds(uses = this.#valueUses()): readonly ValueNeed[] {
+    const entries = this.#saved.entries(this.#project());
+    const missing = uses.filter(({ referenceId, destination }) => {
+      const binding = entries.find((entry) => entry.referenceId === referenceId && sameSite(entry.site, destination));
+      if (binding === undefined) return !this.#sessionProvides(referenceId);
+      return !binding.stored && this.#saved.reachable;
+    });
+    return missingBindings(missing, missing.flatMap(({ declared }) => declared), []).map((need) => ({
+      ...need,
+      caseUuids: [...new Set(missing.filter((use) => fills(use, need)).map(({ caseUuid }) => caseUuid))],
+    }));
+  }
+
+  #publishReadiness(): void {
+    if (this.#options.store === undefined || this.#openProjectId() === null) return;
+    const uses = this.#valueUses();
+    this.#broadcast({
+      type: "value-readiness",
+      needs: this.#valueNeeds(uses),
+      using: [...new Set(uses.map(({ caseUuid }) => caseUuid))],
+    });
+  }
+
   /** CRED-01: name every case here that fills the same value at the same destination. */
   #withEveryUse(missing: readonly MissingBinding[]): readonly MissingBinding[] {
-    const store = this.#store();
-    const plans = store.listCases(this.#workspaceId()).flatMap((row) => {
-      const definition = store.readActive(row.uuid);
-      if (definition === null) return [];
-      const baseUrl = startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl ?? this.#projectStartUrl() ?? undefined;
-      if (baseUrl === undefined) return [];
-      try {
-        const plan = freezePlan(definition, {
-          baseUrl,
-          environmentLabel: "Local",
-          approvedOrigins: [],
-          resolveBlock: store.blockResolver(),
-        });
-        return [{ tcid: row.tcid, plan }];
-      } catch (cause) {
-        if (cause instanceof ExpansionError) return [];
-        throw cause;
-      }
+    const uses = this.#valueUses();
+    return missing.map((entry) => {
+      const site = siteOf(entry.site);
+      const shared = uses.filter((use) => fills(use, { ...entry, site }));
+      return {
+        ...entry,
+        site,
+        usedBy: [...new Set([...entry.usedBy, ...shared.map(({ where }) => where)])].sort(),
+        blocks: [...new Set([...entry.blocks, ...shared.flatMap(({ block }) => block ?? [])])],
+      };
     });
-    const originOf = (url: string): string => new URL(url).origin;
-    return missing.map((entry) => ({
-      ...entry,
-      site: originOf(entry.site),
-      usedBy: plans
-        .filter(({ plan }) => plan.requiredCredentials.includes(entry.referenceId) && originOf(plan.baseUrl) === originOf(entry.site))
-        .map(({ tcid }) => tcid)
-        .sort(),
-    }));
+  }
+
+  #ask(socket: WebSocket, missing: readonly MissingBinding[]): readonly MissingBinding[] {
+    const asked = this.#withEveryUse(missing);
+    this.#askedValues.set(socket, asked);
+    return asked;
+  }
+
+  async #connectValues(
+    holder: object,
+    connections: readonly ValueConnection[],
+    asked: readonly MissingBinding[],
+  ): Promise<void> {
+    const project = this.#project();
+    const entries = this.#saved.entries(project);
+    const needs = [...this.#valueNeeds(), ...asked.filter((need) => !isConnected(need, entries))];
+    const confirmed = connections.map((connection, at) => {
+      const need = needs.find((entry) => entry.referenceId === connection.referenceId && sameSite(entry.site, connection.site));
+      const repeated = connections.findIndex(
+        (other) => other.referenceId === connection.referenceId && sameSite(other.site, connection.site),
+      ) !== at;
+      if (need === undefined || repeated) throw new Error("What’s missing has changed. Check the list and confirm again.");
+      const { referenceId: id, role, site, field } = need;
+      if (connection.source.kind === "existing") {
+        this.#saved.requireCompatible(project, need, connection.source.valueId);
+      } else if (connection.source.localName.trim() === "" || connection.source.value === "") {
+        throw new Error(`Enter a name and a value for ${field}.`);
+      }
+      return { reference: { id, role, site, field }, source: connection.source };
+    });
+    try {
+      for (const { reference, source } of confirmed) {
+        if (source.kind === "existing") this.#saved.bind(project, reference, source.valueId);
+        else await this.#saved.save(project, holder, reference, source.localName, source.value);
+      }
+      await this.#refreshMasking();
+    } finally {
+      await this.#publishCredentials();
+    }
   }
 
   #awaitsApproval(plan: RunPlan): boolean {
@@ -2511,7 +2676,7 @@ export class EditorServer {
     return all.length === 0 ? definition : { ...definition, credentials: all };
   }
 
-  #declaredReferences(plan: RunPlan): readonly CredentialReference[] {
+  #declaredReferences(plan: Pick<RunPlan, "revisionId" | "steps" | "baseUrl">): readonly CredentialReference[] {
     const definition = this.#options.store?.readRevision(plan.revisionId);
     const declared = definition?.credentials ?? [];
     return [
@@ -2644,6 +2809,7 @@ export class EditorServer {
         ...this.#firstIssue(row.uuid),
       })),
     });
+    this.#publishReadiness();
     this.#publishProjects();
   }
 

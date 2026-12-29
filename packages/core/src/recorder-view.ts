@@ -1,4 +1,11 @@
-import { CREDENTIAL_ROLES, type CredentialRole, type VaultState } from "./credentials.js";
+import {
+  CREDENTIAL_ROLES,
+  parseConnectionSource,
+  type ConnectionSource,
+  type CredentialRole,
+  type ValueRequest,
+  type VaultState,
+} from "./credentials.js";
 
 export const DOCK_EDGES = ["top", "right", "bottom", "left"] as const;
 export type DockEdge = (typeof DOCK_EDGES)[number];
@@ -140,6 +147,19 @@ export interface CredentialScreen {
   readonly busy: boolean;
 }
 
+export interface ConnectScreen {
+  readonly id: "connect";
+  readonly note: string;
+  readonly requests: readonly ValueRequest[];
+  readonly vault: { readonly state: VaultState; readonly reason: string | null };
+  readonly busy: boolean;
+}
+
+export interface ConnectionAnswer {
+  readonly key: string;
+  readonly source: ConnectionSource;
+}
+
 export interface StepScreen {
   readonly id: "step";
   readonly number: number;
@@ -186,6 +206,7 @@ export type PanelScreen =
   | { readonly id: "stopped"; readonly insertion: InsertionStopView }
   | { readonly id: "preparing"; readonly label: string }
   | CredentialScreen
+  | ConnectScreen
   | StepScreen
   | { readonly id: "unfinished"; readonly number: number; readonly summary: string; readonly earlier: string }
   | { readonly id: "empty" }
@@ -241,7 +262,15 @@ export type RecorderControl =
       readonly role: CredentialRole;
       readonly name: string;
       readonly value: string;
-    };
+    }
+  | { readonly type: "connect-values"; readonly token: string; readonly answers: readonly ConnectionAnswer[] };
+
+function parseAnswer(raw: unknown): ConnectionAnswer | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { key, source } = raw as Record<string, unknown>;
+  const parsed = parseConnectionSource(source);
+  return typeof key === "string" && parsed !== null ? { key, source: parsed } : null;
+}
 
 export function parseRecorderControl(raw: string): RecorderControl | null {
   let parsed: unknown;
@@ -297,6 +326,12 @@ export function parseRecorderControl(raw: string): RecorderControl | null {
       return typeof token === "string" && typeof name === "string" && typeof value === "string" && role !== undefined
         ? { type, token, role, name, value }
         : null;
+    }
+    case "connect-values": {
+      const { token, answers } = record;
+      if (typeof token !== "string" || !Array.isArray(answers)) return null;
+      const parsedAnswers = answers.map(parseAnswer);
+      return parsedAnswers.includes(null) ? null : { type, token, answers: parsedAnswers as ConnectionAnswer[] };
     }
     default:
       return null;

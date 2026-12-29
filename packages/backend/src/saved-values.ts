@@ -48,6 +48,7 @@ interface ActiveUse {
 export class SavedValues {
   readonly #vault: ProtectedStore;
   readonly #active = new Set<ActiveUse>();
+  #lastState: VaultState = "ready";
   #managing = new WeakMap<object, { readonly handle: string; readonly until: number }>();
 
   constructor(vault: ProtectedStore) {
@@ -58,12 +59,16 @@ export class SavedValues {
     return this.#vault.authenticates;
   }
 
-  status(): Promise<VaultStatus> {
-    return this.#vault.status();
+  get reachable(): boolean {
+    return this.#lastState === "ready";
   }
 
-  unlock(): Promise<VaultStatus> {
-    return this.#vault.unlock();
+  async status(): Promise<VaultStatus> {
+    return this.#remember(await this.#vault.status());
+  }
+
+  async unlock(): Promise<VaultStatus> {
+    return this.#remember(await this.#vault.unlock());
   }
 
   entries(project: ProjectView): readonly CredentialEntry[] {
@@ -141,9 +146,15 @@ export class SavedValues {
     project.bindCredential({ ...reference, site: siteOf(reference.site) }, { localName, handle });
   }
 
-  bind(project: ProjectView, reference: CredentialReference, fromValueId: string): void {
-    const source = this.#binding(project, fromValueId);
+  requireCompatible(project: ProjectView, { role, field }: Pick<CredentialReference, "role" | "field">, valueId: string): CredentialBinding {
+    const source = this.#binding(project, valueId);
     if (!this.#vault.has(source.handle)) throw new SecretMissing();
+    if (source.role !== role) throw new Error(`${source.localName} isn’t the kind of value ${field} needs. Choose another or save a new one.`);
+    return source;
+  }
+
+  bind(project: ProjectView, reference: CredentialReference, fromValueId: string): void {
+    const source = this.requireCompatible(project, reference, fromValueId);
     project.bindCredential(
       { ...reference, site: siteOf(reference.site) },
       { localName: source.localName, handle: source.handle },
@@ -199,6 +210,11 @@ export class SavedValues {
   close(): void {
     this.#managing = new WeakMap();
     this.#vault.close();
+  }
+
+  #remember(status: VaultStatus): VaultStatus {
+    this.#lastState = status.state;
+    return status;
   }
 
   async #stored(binding: CredentialBinding): Promise<string | null> {

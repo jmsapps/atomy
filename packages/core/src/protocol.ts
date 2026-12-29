@@ -1,9 +1,10 @@
 import type { NewStep } from "./case-draft.js";
 import {
-  CREDENTIAL_ROLES,
+  parseConnectionSource,
   type CredentialEntry,
-  type CredentialRole,
   type MissingBinding,
+  type ValueConnection,
+  type ValueNeed,
   type VaultState,
 } from "./credentials.js";
 import {
@@ -57,25 +58,9 @@ export interface ListCredentialsCommand {
   readonly type: "list-credentials";
 }
 
-/** CRED-01: create or update a saved value, outside the target document. */
-export interface SaveCredentialCommand {
-  readonly type: "save-credential";
-  readonly referenceId: string | null;
-  readonly role: CredentialRole;
-  readonly site: string;
-  readonly field: string;
-  readonly localName: string;
-  readonly value: string;
-}
-
-/** CRED-01: map a portable reference to a value this project already holds. */
-export interface BindCredentialCommand {
-  readonly type: "bind-credential";
-  readonly referenceId: string;
-  readonly fromValueId: string;
-  readonly role: CredentialRole;
-  readonly site: string;
-  readonly field: string;
+export interface ConnectValuesCommand {
+  readonly type: "connect-values";
+  readonly values: readonly ValueConnection[];
 }
 
 export interface RenameCredentialCommand {
@@ -184,7 +169,7 @@ export interface PreparePositionCommand {
   readonly boundary: SetupBoundary;
   readonly stepId?: string;
   readonly occurrence?: string;
-  readonly confirm?: boolean;
+  readonly confirm?: string;
 }
 
 /** PROJ-05: run this block at the live page and record one reference for it. */
@@ -387,8 +372,7 @@ export type CommandBody =
   | SelectBrowserCommand
   | SetProjectUrlCommand
   | ListCredentialsCommand
-  | SaveCredentialCommand
-  | BindCredentialCommand
+  | ConnectValuesCommand
   | RenameCredentialCommand
   | RevealCredentialCommand
   | AuthenticateCredentialCommand
@@ -775,6 +759,9 @@ export interface SetupPreviewEvent {
   /** EDIT-04: setup actions whose replay repeats something the application did. */
   readonly repeats: readonly string[];
   readonly blockers: readonly { kind: string; detail: string }[];
+  readonly asksFor: readonly string[];
+  readonly unlocks: boolean;
+  readonly review: string;
 }
 
 /** REC-04: the setup ran and the recorder now owns the page at this position. */
@@ -828,6 +815,12 @@ export interface CredentialsEvent {
   readonly entries: readonly CredentialEntry[];
   readonly authenticates: boolean;
   readonly vault: { readonly state: VaultState; readonly reason: string | null };
+}
+
+export interface ValueReadinessEvent {
+  readonly type: "value-readiness";
+  readonly needs: readonly ValueNeed[];
+  readonly using: readonly string[];
 }
 
 /** CRED-01: a reveal answers the one socket that asked, and is never broadcast. */
@@ -1107,6 +1100,7 @@ export type ServerEvent =
   | CredentialsEvent
   | CredentialRevealedEvent
   | CredentialsMissingEvent
+  | ValueReadinessEvent
   | RecordingsEvent
   | ShowCaseEvent
   | RecordingRecoveredEvent
@@ -1139,6 +1133,14 @@ const SIMPLE_TYPES = new Set([
 ]);
 
 const CASE_REF_TYPES = new Set(["open-case", "list-history", "discard-draft", "recover-draft"]);
+
+function parseConnection(raw: unknown): ValueConnection | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { referenceId, site, source } = raw as Record<string, unknown>;
+  if (typeof referenceId !== "string" || typeof site !== "string") return null;
+  const parsed = parseConnectionSource(source);
+  return parsed === null ? null : { referenceId, site, source: parsed };
+}
 
 /** GUI-07: validate event type and payload; never accept anything else from the channel. */
 export function parseCommand(raw: unknown): Command | null {
@@ -1227,43 +1229,13 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type, purpose: record["purpose"] === "replacement" ? "replacement" : "draft" } };
   }
 
-  if (type === "save-credential") {
-    const reference = record["referenceId"];
-    if (reference !== null && typeof reference !== "string") return null;
-    if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
-    for (const field of ["site", "field", "localName", "value"]) {
-      if (typeof record[field] !== "string") return null;
-    }
-    return {
-      id,
-      body: {
-        type: "save-credential",
-        referenceId: reference,
-        role: record["role"] as CredentialRole,
-        site: record["site"] as string,
-        field: record["field"] as string,
-        localName: record["localName"] as string,
-        value: record["value"] as string,
-      },
-    };
-  }
-
-  if (type === "bind-credential") {
-    if (!(CREDENTIAL_ROLES as readonly string[]).includes(record["role"] as string)) return null;
-    for (const field of ["referenceId", "fromValueId", "site", "field"]) {
-      if (typeof record[field] !== "string") return null;
-    }
-    return {
-      id,
-      body: {
-        type: "bind-credential",
-        referenceId: record["referenceId"] as string,
-        fromValueId: record["fromValueId"] as string,
-        role: record["role"] as CredentialRole,
-        site: record["site"] as string,
-        field: record["field"] as string,
-      },
-    };
+  if (type === "connect-values") {
+    const values = record["values"];
+    if (!Array.isArray(values) || values.length === 0) return null;
+    const connections = values.map(parseConnection);
+    return connections.includes(null)
+      ? null
+      : { id, body: { type, values: connections as readonly ValueConnection[] } };
   }
 
   if (type === "rename-credential") {
@@ -1444,7 +1416,7 @@ export function parseCommand(raw: unknown): Command | null {
         boundary,
         ...(typeof stepId === "string" ? { stepId } : {}),
         ...(typeof occurrence === "string" && occurrence !== "" ? { occurrence } : {}),
-        ...(record["confirm"] === true ? { confirm: true } : {}),
+        ...(typeof record["confirm"] === "string" ? { confirm: record["confirm"] } : {}),
       },
     };
   }

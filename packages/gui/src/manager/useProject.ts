@@ -15,6 +15,7 @@ import type {
   RecoverableRecording,
   RevisionSummary,
   RunSummaryMessage,
+  ValueNeed,
 } from "@atomy/core";
 import { useCallback, useEffect, useState } from "react";
 import type { VaultView } from "../workspace/VaultNotice.js";
@@ -47,6 +48,8 @@ interface ProjectContents {
   readonly revisions: { readonly caseUuid: string; readonly history: readonly RevisionSummary[] } | null;
   readonly runs: readonly RunSummaryMessage[];
   readonly recordings: readonly RecoverableRecording[];
+  readonly needs: readonly ValueNeed[];
+  readonly usingValues: readonly string[];
 }
 
 const EMPTY: ProjectContents = {
@@ -64,6 +67,8 @@ const EMPTY: ProjectContents = {
   revisions: null,
   runs: [],
   recordings: [],
+  needs: [],
+  usingValues: [],
 };
 
 export interface ProjectState extends ProjectContents {
@@ -142,6 +147,8 @@ export function useProject(server: Server): ProjectState {
         return keep({ runs: event.runs });
       case "recordings":
         return keep({ recordings: event.recordings });
+      case "value-readiness":
+        return keep({ needs: event.needs, usingValues: event.using });
       case "credentials":
         setValues(event.entries);
         setVault(event.vault);

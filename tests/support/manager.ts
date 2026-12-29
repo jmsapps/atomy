@@ -1,4 +1,4 @@
-import { newUuid, type CaseDefinition, type Step } from "@atomy/core";
+import { newUuid, type CaseDefinition, type CredentialReference, type Step } from "@atomy/core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { RunningEditor } from "./editor.js";
 
@@ -10,6 +10,7 @@ export interface SeedCase {
   readonly steps?: readonly SeedStep[];
   readonly instructions?: readonly { readonly id: string; readonly text?: string; readonly expectedResult?: string; readonly operationIds: readonly string[] }[];
   readonly groupId?: string;
+  readonly credentials?: readonly CredentialReference[];
 }
 
 export function clickStep(id: string, name: string): SeedStep {
@@ -30,6 +31,7 @@ export function seedCase(editor: RunningEditor, seed: SeedCase): string {
     id: seed.tcid,
     name: seed.name,
     revisionId: newUuid(),
+    ...(seed.credentials === undefined ? {} : { credentials: seed.credentials }),
     sections: [
       {
         id: "steps",
@@ -166,11 +168,11 @@ export function neededValues(page: Page): Locator {
 }
 
 export async function saveNeededValue(page: Page, field: string, value: string, localName: string): Promise<void> {
-  const group = neededValues(page).getByRole("group", { name: field });
-  await group.getByLabel("New local name").fill(localName);
+  const group = neededValues(page).getByRole("group", { name: field, exact: true });
+  const choice = group.getByLabel(`Saved value for ${field}`);
+  if ((await choice.count()) > 0) await choice.selectOption({ label: "Create saved value" });
+  await group.getByLabel("Local name").fill(localName);
   await group.getByLabel("New value").fill(value);
-  await group.getByRole("button", { name: `Save for ${field}` }).click();
-  await expect(group).toContainText("Confirmed.");
 }
 
 export async function exportNewestBatch(page: Page): Promise<string> {

@@ -145,6 +145,71 @@ export interface MissingBinding {
   readonly field: string;
   /** CRED-01: where it is used, so ten uses of one reference ask once. */
   readonly usedBy: readonly string[];
+  readonly blocks: readonly string[];
+}
+
+export interface NeededUse {
+  readonly referenceId: string;
+  readonly destination: string;
+  readonly where: string;
+  readonly block?: string;
+}
+
+export interface ValueNeed extends MissingBinding {
+  readonly caseUuids: readonly string[];
+}
+
+export type ConnectionSource =
+  | { readonly kind: "existing"; readonly valueId: string }
+  | { readonly kind: "new"; readonly localName: string; readonly value: string };
+
+export interface ValueConnection {
+  readonly referenceId: string;
+  readonly site: string;
+  readonly source: ConnectionSource;
+}
+
+export function parseConnectionSource(raw: unknown): ConnectionSource | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { kind, valueId, localName, value } = raw as Record<string, unknown>;
+  if (kind === "existing" && typeof valueId === "string") return { kind, valueId };
+  if (kind === "new" && typeof localName === "string" && typeof value === "string") return { kind, localName, value };
+  return null;
+}
+
+export interface ValueChoice {
+  readonly valueId: string;
+  readonly localName: string;
+  readonly savedFor: string | null;
+}
+
+export interface ValueRequest {
+  readonly key: string;
+  readonly field: string;
+  readonly role: CredentialRole;
+  readonly site: string;
+  readonly usedBy: readonly string[];
+  readonly blocks: readonly string[];
+  readonly choices: readonly ValueChoice[];
+}
+
+export function isConnected(
+  { referenceId, site }: Pick<MissingBinding, "referenceId" | "site">,
+  entries: readonly CredentialEntry[],
+): boolean {
+  return entries.some((entry) => entry.stored && entry.referenceId === referenceId && sameSite(entry.site, site));
+}
+
+export function valueRequest(key: string, needed: MissingBinding, entries: readonly CredentialEntry[]): ValueRequest {
+  const compatible = entries.filter((entry) => entry.stored && entry.role === needed.role);
+  const choices = [...new Set(compatible.map((entry) => entry.valueId))].map((valueId) => {
+    const uses = compatible.filter((entry) => entry.valueId === valueId);
+    const here = uses.find((entry) => sameSite(entry.site, needed.site));
+    const { localName, site } = here ?? uses[0]!;
+    return { valueId, localName, savedFor: here === undefined ? site : null };
+  });
+  const { field, role, site, usedBy, blocks } = needed;
+  return { key, field, role, site, usedBy, blocks, choices };
 }
 
 /**
@@ -157,11 +222,11 @@ const LEGACY_FIELDS: Readonly<Record<string, string>> = {
 };
 
 export function missingBindings(
-  uses: readonly { referenceId: string; destination: string; where: string }[],
+  uses: readonly NeededUse[],
   references: readonly CredentialReference[],
   bound: readonly string[],
 ): readonly MissingBinding[] {
-  const byKey = new Map<string, { entry: MissingBinding; places: Set<string> }>();
+  const byKey = new Map<string, { entry: MissingBinding; places: Set<string>; blocks: Set<string> }>();
 
   for (const use of uses) {
     if (bound.includes(use.referenceId)) continue;
@@ -170,6 +235,7 @@ export function missingBindings(
     const existing = byKey.get(key);
     if (existing !== undefined) {
       existing.places.add(use.where);
+      if (use.block !== undefined) existing.blocks.add(use.block);
       continue;
     }
     byKey.set(key, {
@@ -177,14 +243,20 @@ export function missingBindings(
         referenceId: use.referenceId,
         role: reference?.role ?? LEGACY_ALIASES[use.referenceId] ?? "other",
         site: use.destination,
-        field: reference?.field ?? LEGACY_FIELDS[use.referenceId] ?? use.referenceId,
+        field: reference?.field ?? LEGACY_FIELDS[use.referenceId] ?? "Saved value",
         usedBy: [],
+        blocks: [],
       },
       places: new Set([use.where]),
+      blocks: new Set(use.block === undefined ? [] : [use.block]),
     });
   }
 
-  return [...byKey.values()].map(({ entry, places }) => ({ ...entry, usedBy: [...places] }));
+  return [...byKey.values()].map(({ entry, places, blocks }) => ({
+    ...entry,
+    usedBy: [...places],
+    blocks: [...blocks],
+  }));
 }
 
 export class CredentialRefused extends Error {

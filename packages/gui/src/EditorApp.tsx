@@ -1,4 +1,4 @@
-import type { CommandBody, LibraryCaseRow, MissingBinding } from "@atomy/core";
+import type { CommandBody, LibraryCaseRow, MissingBinding, ValueConnection } from "@atomy/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CaseEditor, type EditorFocus } from "./editor/CaseEditor.js";
 import type { Address } from "./manager/addresses.js";
@@ -26,7 +26,7 @@ import { Icon } from "./recorder/Icon.js";
 import { BatchPanel } from "./workspace/BatchPanel.js";
 import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
 import { DataPanel } from "./workspace/DataPanel.js";
-import { MissingValuesPanel } from "./workspace/MissingValuesPanel.js";
+import { ConnectValuesDialog, RunValuesPanel, ValuesNotice } from "./workspace/ConnectValues.js";
 import { ReportsPanel } from "./workspace/ReportsPanel.js";
 import { SavedValuesPage } from "./workspace/SavedValuesPage.js";
 import { VaultNotice } from "./workspace/VaultNotice.js";
@@ -84,6 +84,7 @@ export function EditorApp(): ReactNode {
   const [subject, setSubject] = useState<string | null>(null);
   const [focus, setFocus] = useState<EditorFocus | null>(null);
   const [offered, setOffered] = useState<{ uuid: string; name: string } | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
   const [shownOutcome, setShownOutcome] = useState("");
   const lastBatch = useRef<string | null>(null);
 
@@ -128,6 +129,7 @@ export function EditorApp(): ReactNode {
     setBlock(null);
     setSubject(null);
     setOffered(null);
+    setConnecting(null);
   }, [projectId]);
 
   const showCase = async (caseUuid: string): Promise<void> => {
@@ -174,23 +176,42 @@ export function EditorApp(): ReactNode {
     />
   );
 
+  const connection = {
+    entries: project.values,
+    vault: project.vault,
+    vaultNotice,
+    busy,
+    onConnect: (values: readonly ValueConnection[]) => attempt({ type: "connect-values", values }),
+  };
+
   const missingValues = (missing: readonly MissingBinding[], onRun: () => void, onCancel: () => void): ReactNode => (
-    <MissingValuesPanel
-      missing={missing}
-      entries={project.values}
-      ready={project.vault.state === "ready"}
-      notice={vaultNotice}
+    <RunValuesPanel {...connection} needs={missing} onRun={onRun} onCancel={onCancel} />
+  );
+
+  const needsOf = (caseUuid: string): readonly MissingBinding[] =>
+    project.needs.filter((need) => need.caseUuids.includes(caseUuid));
+
+  const valuesNotice = (caseUuid: string): ReactNode => (
+    <ValuesNotice
+      needs={needsOf(caseUuid)}
+      usesValues={project.usingValues.includes(caseUuid)}
+      vaultNotice={project.vault.state === "ready" ? null : vaultNotice}
       busy={busy}
-      onUse={({ referenceId, role, site, field }, fromValueId) =>
-        void send({ type: "bind-credential", referenceId, fromValueId, role, site, field })
-      }
-      onCreate={({ referenceId, role, site, field }, localName, value) =>
-        void send({ type: "save-credential", referenceId, role, site, field, localName, value })
-      }
-      onRun={onRun}
-      onCancel={onCancel}
+      onConnect={() => setConnecting(caseUuid)}
     />
   );
+
+  const closeConnecting = (caseUuid: string): void => {
+    setConnecting(null);
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== document.body && document.activeElement !== null) return;
+      const next =
+        document.getElementById(`details-${caseUuid}`) ??
+        document.querySelector<HTMLElement>("#case-editor [role='option'][aria-selected='true']") ??
+        document.querySelector<HTMLElement>("#case-editor [role='option']");
+      next?.focus({ preventScroll: true });
+    });
+  };
 
   const showing = (): Address => {
     if (place === "settings") return { page: "settings", projectId: previous === "projects" ? null : projectId, id: null };
@@ -338,6 +359,10 @@ export function EditorApp(): ReactNode {
         groups={project.groups}
         suites={project.suites}
         loaded={project.loaded}
+        needs={project.needs}
+        usingValues={project.usingValues}
+        vault={project.vault.state}
+        valuesNotice={valuesNotice}
         view={cases.view}
         selected={selected}
         busy={busy}
@@ -707,6 +732,7 @@ export function EditorApp(): ReactNode {
             groupName={project.groups.find((group) => group.id === row?.groupId)?.name ?? "Ungrouped"}
             back={BACK_TO[previous]}
             running={runs.running}
+            valuesNotice={editing.openCase === null ? null : valuesNotice(editing.openCase.uuid)}
             focus={focus}
             onFocused={() => setFocus(null)}
             onBack={() => void goBack()}
@@ -770,6 +796,13 @@ export function EditorApp(): ReactNode {
         </div>
       )}
       <main ref={main} tabIndex={-1}>{screen()}</main>
+      {connecting !== null && (
+        <ConnectValuesDialog
+          {...connection}
+          needs={needsOf(connecting)}
+          onClose={() => closeConnecting(connecting)}
+        />
+      )}
       {runs.review !== null && (
         <RunReview
           review={runs.review}

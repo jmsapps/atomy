@@ -161,6 +161,10 @@ export function checkTimeout(form: CheckForm): number | null {
 
 export function checkProblem(form: CheckForm): string | null {
   const counted = form.property === "count" || isPageProperty(form.property);
+  const { name, label } = form.event.target ?? {};
+  if (!isPageProperty(form.property) && (name ?? label ?? "") === "") {
+    return "This area has no name Atomy can find it by. Cancel, then pick a heading, button or text inside it.";
+  }
   if (!counted && form.matchCount === 0) return "This element is no longer on the page. Pick it again.";
   if (!counted && form.matchCount > 1) return `${form.matchCount} matches · Refine target`;
   if (checkTimeout(form) === null) return "Enter a timeout between 1 and 120 seconds.";
@@ -218,6 +222,8 @@ const OPERATION_KINDS: Readonly<Record<NewStep["kind"], OperationView["kind"]>> 
   manual: "manual",
 };
 
+const PAGE_OPENING_KEY = 0;
+
 export function wordingOf(operation: RecordedOperation): string {
   return operation.step.description ?? suggestedInstruction(operation.step);
 }
@@ -255,7 +261,8 @@ export function openStep(
   },
 ): StepForm {
   const steps = operations.map((operation) => operation.step);
-  const inserted = operations.length === 1 ? operations[0]?.wording : undefined;
+  const performed = operations.filter((operation) => operation.key !== PAGE_OPENING_KEY);
+  const inserted = performed.length === 1 ? performed[0]?.wording : undefined;
   return {
     index: position.index,
     finishing: position.finishing,
