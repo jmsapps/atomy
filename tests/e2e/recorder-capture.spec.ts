@@ -93,13 +93,44 @@ test.describe("safe ordered capture (ST-5.1)", () => {
     }
   });
 
+  test("keeps a slow sign-in across sites as one click, and still records a typed address", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`, [ALT_VITE_URL]);
+    const { page, session } = harness;
+    const context = page.context();
+    const answer = async (path: string, body: string): Promise<void> => {
+      await context.route(`**/${path}?*`, (route) => route.fulfill({ contentType: "text/html", body }));
+    };
+    await answer("authorize", `<form method="post" action="${VITE_URL}/callback?code=recorded"></form>
+      <script>setTimeout(() => document.forms[0].submit(), 1200)</script>`);
+    await answer("callback", '<meta http-equiv="refresh" content="1.2;url=/signed-in?from=callback">');
+    await answer("signed-in", `<h1>Signing in</h1><script>setTimeout(() => {
+      history.pushState({}, "", "/home");
+      document.querySelector("h1").textContent = "Home";
+    }, 1200)</script>`);
+    await answer("report", "<h1>Report</h1>");
+    await page.evaluate((site) => {
+      document.body.innerHTML = `<button onclick="location.href='${site}/authorize?state=recorded'">Sign in with Microsoft</button>`;
+    }, ALT_VITE_URL);
+    await session.start(page);
+
+    await page.getByRole("button", { name: "Sign in with Microsoft" }).click();
+    await expect(page.getByRole("heading", { name: "Home" })).toBeVisible({ timeout: 10_000 });
+    expect(new URL(page.url()).pathname).toBe("/home");
+    expect(session.mode).toBe("recording");
+    expect(capturedSummaries(session)).toEqual(["click Sign in with Microsoft"]);
+
+    await page.waitForTimeout(1200);
+    await page.goto(`${VITE_URL}/report?year=2026`);
+    await expect.poll(() => capturedSummaries(session)).toEqual(["click Sign in with Microsoft", "goto /report?year=2026"]);
+  });
+
   test("names a button by what it shows, wherever inside it the click lands", async () => {
     harness = await openRecorderTarget(`${VITE_URL}/login`);
     const { page, session } = harness;
     await page.evaluate(() => {
       const icon = '<svg width="20" height="20"><path d="M0 0h20v20H0z"/></svg>';
       document.body.innerHTML = `
-        <form onsubmit="return false">
+        <form onsubmit="return false" style="padding: 240px 40px">
           <input type="submit" id="next" value="Next">
           <input type="button" id="no" value="No">
           <input type="submit" id="yes" value="Yes" aria-label="Stay signed in">

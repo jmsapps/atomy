@@ -26,7 +26,7 @@ svg { flex: none; vertical-align: middle; }
 code, pre { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; padding: 12px; background: #f5f7f9; border: 1px solid var(--line); border-radius: 8px; }
 summary { color: var(--green); font-size: 14px; font-weight: 600; cursor: pointer; }
-main:focus, [role="dialog"]:focus, h2:focus { outline: none; }
+main:focus, [role="dialog"]:focus, h1:focus, h2:focus { outline: none; }
 :focus-visible { outline: 3px solid #3376c2; outline-offset: 2px; }
 
 button {

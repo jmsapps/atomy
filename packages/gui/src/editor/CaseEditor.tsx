@@ -1,5 +1,5 @@
 import type { BlockDefinition, BlockSummary, CaseDraft, CredentialEntry, Step } from "@atomy/core";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CaseEditing } from "../manager/useCaseEditing.js";
 import type { Server } from "../manager/useServer.js";
 import { BackLink } from "../ui/BackLink.js";
@@ -81,8 +81,9 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
   const [pane, setPane] = useState<Pane>(SELECTION);
   const [child, setChild] = useState<BlockChild | null>(null);
   const [reveal, setReveal] = useState<string | null>(null);
-  const [leaving, setLeaving] = useState(false);
+  const [discarding, setDiscarding] = useState<"stay" | "leave" | null>(null);
   const [cursor, setCursor] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const issues = steps.flatMap((step) =>
     step.operations.flatMap((operation) =>
@@ -264,9 +265,23 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
         ];
 
   const leave = (): void => {
-    if (shared !== null && draft.dirty) setLeaving(true);
+    if (shared !== null && draft.dirty) setDiscarding("leave");
     else if (shared !== null && shared.from !== null) editing.closeBlock();
     else props.onBack();
+  };
+
+  const discard = (): void => {
+    setDiscarding(null);
+    if (discarding === "leave") {
+      const standalone = shared?.from == null;
+      editing.closeBlock();
+      if (standalone) props.onBack();
+      return;
+    }
+    setPane(SELECTION);
+    setChild(null);
+    editing.discardChanges();
+    window.requestAnimationFrame(() => heading.current?.focus());
   };
 
   const save = (): void => {
@@ -374,7 +389,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
       <BackLink onClick={leave}>{shared?.from != null ? "Back to the case" : props.back}</BackLink>
       <div className="split page-title editor-head">
         <div className="grow">
-          <h1>{shared === null ? draft.title : shared.block.name}</h1>
+          <h1 ref={heading} tabIndex={-1}>{shared === null ? draft.title : shared.block.name}</h1>
           <small id="open-case-id">
             {facts.join(" · ")}
             {draft.dirty && <strong id="unsaved-state"> · Unsaved changes</strong>}
@@ -387,6 +402,17 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
             )}
             <button type="button" className="ghost" disabled={!workspace.canUndo} onClick={workspace.undo}>Undo</button>
             <button type="button" className="ghost" disabled={!workspace.canRedo} onClick={workspace.redo}>Redo</button>
+            {draft.dirty && (
+              <button
+                type="button"
+                className="ghost danger"
+                id="discard-changes"
+                disabled={server.busy || editing.recordingAt !== null}
+                onClick={() => setDiscarding("stay")}
+              >
+                Discard changes
+              </button>
+            )}
             <button
               type="button"
               id={shared === null ? "save-case" : "save-shared-block"}
@@ -470,21 +496,20 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
           onConfirm={editing.publishBlock}
         />
       )}
-      {leaving && (
-        <Dialog title="Discard your changes?" onClose={() => setLeaving(false)}>
+      {discarding !== null && (
+        <Dialog title="Discard your changes?" onClose={() => setDiscarding(null)}>
           <div className="stack">
-            <p>Changes to this block have not been saved.</p>
+            <p>
+              {discarding === "leave"
+                ? "Changes to this block have not been saved."
+                : `This ${shared === null ? "case" : "block"} will go back to its last saved version. This can’t be undone.`}
+            </p>
             <div className="split">
-              <button type="button" className="ghost" onClick={() => setLeaving(false)}>Keep editing</button>
+              <button type="button" className="ghost" data-autofocus onClick={() => setDiscarding(null)}>Keep editing</button>
               <button
                 type="button"
                 className="destructive"
-                onClick={() => {
-                  setLeaving(false);
-                  const standalone = shared?.from == null;
-                  editing.closeBlock();
-                  if (standalone) props.onBack();
-                }}
+                onClick={discard}
               >
                 Discard changes
               </button>

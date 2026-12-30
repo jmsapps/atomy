@@ -288,6 +288,34 @@ test.describe("revisions, drafts and stale writes (ST-6.5, ST-6.6, ST-6.7)", () 
     expect(store.readDraft(uuid)).toBeNull();
   });
 
+  test("discards changes from the editor after asking, without reloading", async ({ page }) => {
+    const uuid = seedCase(editor, { tcid: "LOGIN-001", name: "published", steps: PASSING });
+    await openProject(page, editor);
+    await editCaseDetails(page, "LOGIN-001");
+    const discard = page.locator("#discard-changes");
+    const dialog = page.getByRole("dialog", { name: "Discard your changes?" });
+    await expect(discard).toHaveCount(0);
+    await page.getByLabel("Case title").fill("second thoughts");
+    await expect.poll(() => store.readDraft(uuid)?.payload ?? "").toContain("second thoughts");
+
+    await discard.click();
+    await dialog.getByRole("button", { name: "Keep editing" }).click();
+    await expect(page.getByLabel("Case title")).toHaveValue("second thoughts");
+
+    await page.getByLabel("Case title").fill("typed just before");
+    await discard.click();
+    await dialog.getByRole("button", { name: "Discard changes" }).click();
+    await expect(page.locator("#unsaved-state")).toHaveCount(0);
+    await expect(discard).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+    await expect(page.locator("#case-editor h1")).toBeFocused();
+    await page.getByRole("button", { name: "Case details" }).click();
+    await expect(page.getByLabel("Case title")).toHaveValue("published");
+    await page.waitForTimeout(1800);
+    expect(store.readDraft(uuid)).toBeNull();
+    expect(store.history(uuid)).toHaveLength(1);
+  });
+
   test("keeps a draft without leaving the editor", async ({ page }) => {
     const uuid = seedCase(editor, { tcid: "LOGIN-001", name: "published", steps: PASSING });
     await openProject(page, editor);

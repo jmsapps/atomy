@@ -112,7 +112,7 @@ export class TargetController {
       const page = opened.context.pages()[0] ?? (await opened.context.newPage());
       this.#page = page;
       const unavailable = await this.#installRecorder(opened, page, profile.approvedOrigins);
-      this.#watchNavigation(page);
+      await this.#watchNavigation(page);
       page.once("close", () => {
         if (this.#page !== page || this.#state !== "open") return;
         void this.#windowClosed();
@@ -170,21 +170,38 @@ export class TargetController {
     }
   }
 
-  #watchNavigation(page: Page): void {
-    page.on("framenavigated", (frame) => {
-      if (frame !== page.mainFrame()) return;
-      const url = frame.url();
-      const recorder = this.#recorder;
-      if (recorder === undefined || recorder.mode === "idle" || recorder.mode === "stopped") {
-        this.#adopt(url);
-      }
-      if (recorder === undefined) return;
-      recorder.noteNavigation(url, url);
-      void recorder
-        .checkOrigin(page, url)
-        .then(() => this.desk?.pageChanged(page))
-        .then(() => recorder.reattach(page));
+  async #watchNavigation(page: Page): Promise<void> {
+    const devtools = await page.context().newCDPSession(page);
+    const { frameTree } = await devtools.send("Page.getFrameTree");
+    const mainFrame = frameTree.frame.id;
+    let requestedByPage = false;
+
+    devtools.on("Page.frameRequestedNavigation", ({ frameId }) => {
+      if (frameId === mainFrame) requestedByPage = true;
     });
+    devtools.on("Page.frameNavigated", ({ frame }) => {
+      if (frame.id !== mainFrame) return;
+      const startedByPage = requestedByPage;
+      requestedByPage = false;
+      this.#navigated(page, frame.url + (frame.urlFragment ?? ""), startedByPage);
+    });
+    devtools.on("Page.navigatedWithinDocument", ({ frameId, url, navigationType }) => {
+      if (frameId === mainFrame) this.#navigated(page, url, navigationType === "historyApi");
+    });
+    await devtools.send("Page.enable");
+  }
+
+  #navigated(page: Page, url: string, startedByPage: boolean): void {
+    const recorder = this.#recorder;
+    if (recorder === undefined || recorder.mode === "idle" || recorder.mode === "stopped") {
+      this.#adopt(url);
+    }
+    if (recorder === undefined) return;
+    recorder.noteNavigation(url, url, startedByPage);
+    void recorder
+      .checkOrigin(page, url)
+      .then(() => this.desk?.pageChanged(page))
+      .then(() => recorder.reattach(page));
   }
 
   /** NAV-01: exploring an approved page only changes the start Record would suggest. */

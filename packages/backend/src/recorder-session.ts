@@ -1039,15 +1039,19 @@ export class RecorderSession {
    * they are not operations of their own. A navigation with no gesture behind it
    * was entered deliberately, and that is a step the case has to carry.
    */
-  noteNavigation(url: string, documentId: string): void {
-    const kind = this.#sawInitialNavigation ? this.#navigationKind() : "initial";
+  noteNavigation(url: string, documentId: string, startedByPage = false): void {
+    const kind = this.#sawInitialNavigation ? this.#navigationKind(startedByPage) : "initial";
     this.#sawInitialNavigation = true;
     this.#navigatedAt = this.#now();
     forgetDocument(this.#admission, documentId);
     this.#pushNavigation(url, documentId, kind);
   }
 
-  #navigationKind(): "caused" | "deliberate" {
+  #navigationKind(startedByPage: boolean): "caused" | "deliberate" {
+    if (startedByPage) {
+      this.#causeAvailable = false;
+      return "caused";
+    }
     const since = this.#navigatedAt;
     // Redirects arrive immediately after the navigation they continue, so they are
     // its result and never an operation of their own.

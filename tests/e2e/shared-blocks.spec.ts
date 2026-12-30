@@ -103,6 +103,35 @@ test.afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test("discarding block changes restores the saved block and stays in the editor", async ({ page }) => {
+  const uuid = store.createBlock(editor.workspaceId, "BLK-1", "Recovery options");
+  store.saveBlock(uuid, {
+    schemaVersion: 2, kind: "block", uuid, id: "BLK-1", name: "Recovery options", revisionId: newUuid(), inputs: [],
+    steps: [
+      { enabled: true, ...clickStep("show", "Show recovery options") },
+      { enabled: true, ...clickStep("hide", "Hide recovery options") },
+    ],
+  });
+  await openProject(page, editor);
+  await showCollection(page, "Blocks");
+  await page.getByRole("button", { name: "Edit Recovery options" }).click();
+  await expect(stepRows(page)).toHaveCount(2);
+  await expect(page.locator("#discard-changes")).toHaveCount(0);
+  await stepRows(page).first().click();
+  await stepAction(page, "Delete step");
+  await expect(stepRows(page)).toHaveCount(1);
+
+  await page.locator("#discard-changes").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard changes" }).click();
+  await expect(stepRows(page)).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "Recovery options", level: 1 })).toBeVisible();
+  await expect(page.locator("#discard-changes")).toHaveCount(0);
+  await goBack(page);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit Recovery options" })).toBeVisible();
+  expect(store.history(uuid)).toHaveLength(1);
+});
+
 test.describe("shared login block (ST-13.1, BLK-01)", () => {
   test("extracts a login block and binds it twice in one case", async ({ page }) => {
     await recordLogin(page);

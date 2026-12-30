@@ -12,14 +12,14 @@ export interface RecorderHarness {
 }
 
 /** Opens a target with the recorder attached, exactly as the editor does. */
-export async function openRecorderTarget(url: string): Promise<RecorderHarness> {
+export async function openRecorderTarget(url: string, sites: readonly string[] = []): Promise<RecorderHarness> {
   const session = new RecorderSession();
   const controller = new TargetController({
     browsers: new BrowserService({ settings: { authoring: "headless", replay: "headless" } }),
     navigationTimeoutMs: 10_000,
     recorder: session,
   });
-  await openEnvironmentAt(controller, url);
+  await openEnvironmentAt(controller, url, sites);
   const page = controller.page;
   if (page === null) throw new Error("the target did not open");
   return {

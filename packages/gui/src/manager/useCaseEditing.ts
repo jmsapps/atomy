@@ -71,6 +71,7 @@ export interface CaseEditing {
   keepDraft(): Promise<boolean>;
   recoverDraft(): void;
   discardDraft(): void;
+  discardChanges(): void;
   save(): Promise<boolean>;
   definition(draft?: CaseDraft): CaseDefinition;
   expand(occurrenceId: string): void;
@@ -89,6 +90,21 @@ export interface CaseEditing {
   recoverEdit(sessionId: string): void;
   prepareRecovered(): void;
   discardRecovered(): void;
+}
+
+function draftOfBlock(block: BlockDefinition): CaseDraft {
+  return definitionToDraft({
+    uuid: block.uuid,
+    name: block.name,
+    sections: [
+      {
+        id: "block",
+        name: block.name,
+        steps: block.steps,
+        ...(block.instructions === undefined ? {} : { instructions: block.instructions }),
+      },
+    ],
+  });
 }
 
 export function useCaseEditing(
@@ -343,6 +359,12 @@ export function useCaseEditing(
     extract(block.name, stepIds ?? [], landed.draft);
   };
 
+  const discardDraft = (): void => {
+    if (openCase === null) return;
+    savedPayload.current = JSON.stringify(draft);
+    void request({ type: "discard-draft", caseUuid: openCase.uuid }, openCase.uuid);
+  };
+
   return {
     workspace,
     openCase,
@@ -366,8 +388,12 @@ export function useCaseEditing(
       workspace.replace({ ...(JSON.parse(interrupted) as CaseDraft), selectedStepId: null, dirty: true });
       setInterrupted(null);
     },
-    discardDraft: () => {
-      if (openCase !== null) void request({ type: "discard-draft", caseUuid: openCase.uuid }, openCase.uuid);
+    discardDraft,
+    discardChanges: () => {
+      if (shared === null) return discardDraft();
+      setBlockReview(null);
+      setBlockError("");
+      workspace.replace(draftOfBlock(shared.block));
     },
     save: async () => {
       if (openCase === null) return false;
@@ -397,18 +423,7 @@ export function useCaseEditing(
       setBlockReview(null);
       setShared({ block, from: from === null ? null : { draft, occurrence: from.occurrence } });
       if (from === null) setOpenCase(null);
-      const blockDraft = definitionToDraft({
-        uuid: block.uuid,
-        name: block.name,
-        sections: [
-          {
-            id: "block",
-            name: block.name,
-            steps: block.steps,
-            ...(block.instructions === undefined ? {} : { instructions: block.instructions }),
-          },
-        ],
-      });
+      const blockDraft = draftOfBlock(block);
       const childStepId = from?.childStepId;
       workspace.replace(
         childStepId !== undefined && block.steps.some((step) => step.id === childStepId)

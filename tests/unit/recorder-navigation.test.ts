@@ -85,6 +85,22 @@ describe("telling a typed address from a caused navigation (NAV-01, ST-5.2)", ()
     ]);
   });
 
+  it("never records a navigation the page started, however late it comes", async () => {
+    const clock = { now: 1_000 };
+    const session = await recording(clock);
+
+    gesture(session, "Sign in");
+    for (const page of ["authorise", "callback", "dashboard"]) {
+      clock.now += 5_000;
+      session.noteNavigation(`http://127.0.0.1:5174/${page}`, page, true);
+    }
+    expect(navigations(session)).toEqual([]);
+
+    clock.now += 5_000;
+    session.noteNavigation("http://127.0.0.1:5174/customers", "typed");
+    expect(navigations(session)).toEqual(["http://127.0.0.1:5174/customers"]);
+  });
+
   it("starts a fresh recording with no gesture carried over from the last one", async () => {
     const clock = { now: 1_000 };
     const session = await recording(clock);
