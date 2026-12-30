@@ -93,6 +93,45 @@ test.describe("safe ordered capture (ST-5.1)", () => {
     }
   });
 
+  test("names a button by what it shows, wherever inside it the click lands", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const { page, session } = harness;
+    await page.evaluate(() => {
+      const icon = '<svg width="20" height="20"><path d="M0 0h20v20H0z"/></svg>';
+      document.body.innerHTML = `
+        <form onsubmit="return false">
+          <input type="submit" id="next" value="Next">
+          <input type="button" id="no" value="No">
+          <input type="submit" id="yes" value="Yes" aria-label="Stay signed in">
+          <input type="submit" id="plain">
+          <button type="button">${icon.replace("<svg", '<svg id="in-button"')}<span>Sign in with Microsoft</span></button>
+          <button type="button" aria-label="Close">${icon.replace("<svg", '<svg id="icon-only"')}</button>
+          <div role="button" tabindex="0"><img id="in-tile" alt="" width="20" height="20"><div>qa@example.test</div></div>
+          <input type="image" id="picture" alt="Search" width="20" height="20">
+          <input type="reset" id="reset">
+        </form>`;
+    });
+    await session.start(page);
+    for (const id of ["next", "no", "yes", "plain", "in-button", "icon-only", "in-tile", "picture", "reset"]) await page.locator(`#${id}`).click();
+
+    await expect.poll(() => capturedSummaries(session).length).toBe(9);
+    const targets = session.steps().flatMap(({ step }) => (step.action === "click" ? [step.target] : []));
+    expect(targets.map((target) => [target?.role, target?.name])).toEqual([
+      ["button", "Next"],
+      ["button", "No"],
+      ["button", "Stay signed in"],
+      ["button", "Submit"],
+      ["button", "Sign in with Microsoft"],
+      ["button", "Close"],
+      ["button", "qa@example.test"],
+      ["button", "Search"],
+      ["button", "Reset"],
+    ]);
+    for (const target of targets) {
+      await expect(page.getByRole(target!.role as "button", { name: target!.name!, exact: true })).toHaveCount(1);
+    }
+  });
+
   test("never carries a credential, a keystroke or pasted text in an event", async () => {
     harness = await openRecorderTarget(`${VITE_URL}/login`);
     const page = harness.page;

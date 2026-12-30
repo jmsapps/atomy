@@ -215,7 +215,7 @@ function project(id) {
   if(id==='blocks'||id==='suites') body=`<section class="sheet">${(id==='blocks'?['Login','Fill customer details']:['Release smoke tests']).map((item,i)=>`
     <div class="row"><strong class="grow">${item}</strong><span class="small">${id==='blocks'?['1 step · Used by 3 cases','2 steps · Used by 1 case'][i]:savedSuite.length+(savedSuite.length===1?' case':' cases')}</span>
     ${button('Edit',id==='blocks'?null:'editSuite','compact')}${id==='suites'?button(icon('run')+' Run',null,'compact'):''}</div>`).join('')}</section>`
-  const menu = id==='menu'?dialog(`<h2>Customer Portal</h2>${link('Saved values','vault')} ${link('Run history',null)} ${link('Import project bundle','exchange')} ${link('Export project bundle','bundle')}<span>Datasets</span>${button('Close','cases')}`):environmentDialog(id)
+  const menu = id==='menu'?dialog(`<h2>Customer Portal</h2>${link('Saved values','vault')} ${link('Run history',null)} ${link('Import project bundle','exchange')} ${link('Export project bundle','bundle')}<span>Datasets</span><span style="color:#ab3234">Delete project</span>${button('Close','cases')}`):environmentDialog(id)
   return header+`<div class="container">${back('Back to projects','projects')}<div class="split" style="margin-top:12px">
     <h1>Customer Portal</h1>${button('Project '+icon('down'),'menu','ghost')}</div>
     ${id==='start'||id==='environmentFirst'?environmentBar():environmentBar('LOCAL','https://local.portal.example.test')}

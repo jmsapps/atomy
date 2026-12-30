@@ -350,6 +350,7 @@ export class EditorServer {
 
   constructor(options: EditorServerOptions) {
     this.#options = options;
+    this.#selectedProject = options.workspaceId ?? null;
     this.#saved = new SavedValues(options.secrets ?? new NoProtectedStore());
     this.#browsers =
       options.browsers ??
@@ -1185,6 +1186,10 @@ export class EditorServer {
           if (command.body.name.trim() === "") throw new Error("Give the project a name.");
           this.#store().renameWorkspace(command.body.projectId, command.body.name.trim());
           this.#publishProjects();
+          return ok();
+
+        case "delete-project":
+          await this.#deleteProject(command.body.projectId);
           return ok();
 
         case "switch-project": {
@@ -2338,7 +2343,7 @@ export class EditorServer {
   #selectedProject: string | null = null;
 
   #openProjectId(): string | null {
-    return this.#selectedProject ?? this.#options.workspaceId ?? null;
+    return this.#selectedProject;
   }
 
   #workspaceId(): string {
@@ -2477,6 +2482,21 @@ export class EditorServer {
     this.#publishBlocks(socket, {});
     this.#publishRecordings();
     await this.#publishCredentials();
+  }
+
+  async #deleteProject(projectId: string): Promise<void> {
+    this.#requireNotRecording("deleting a project");
+    if (this.#cancelRun !== null) throw new Error("Finish or cancel the run before deleting a project.");
+    const { evidence, handles } = this.#store().deleteWorkspace(projectId);
+    if (projectId === this.#openProjectId()) {
+      this.#selectedProject = null;
+      this.#options.recorder?.clearCredentials();
+      this.#options.recorder?.setMaskedValues([]);
+      await this.#leaveTarget();
+    }
+    this.#publishProjects();
+    await Promise.all(evidence.map((path) => rm(path, { force: true }).catch(() => undefined)));
+    await this.#saved.eraseAll(handles);
   }
 
   #groupNameOf(caseUuid: string): string {

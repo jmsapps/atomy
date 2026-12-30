@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
+import type { DatabaseSync as Database } from "node:sqlite";
 import {
   AuthenticationRefused,
   DuplicateGroupError,
@@ -26,6 +28,8 @@ import {
   InvalidEnvironment,
   type CredentialReference,
 } from "@atomy/core";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof Database };
 
 let root: string;
 let store: WorkspaceStore;
@@ -1326,6 +1330,61 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
 
     const fresh = reopened.createCase("ACC-002", "Two");
     expect(reopened.groupOf(fresh)).toBeNull();
+  });
+});
+
+describe("deleting a project (PROJ-01)", () => {
+  function contents(): Record<string, unknown[]> {
+    const database = new DatabaseSync(join(root, "workspace.sqlite"), { readOnly: true });
+    try {
+      const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+      return Object.fromEntries(tables.map(({ name }) => [name, database.prepare(`SELECT * FROM "${name}"`).all()]));
+    } finally {
+      database.close();
+    }
+  }
+
+  function fill(projectId: string, environmentId: string, prefix: string): void {
+    const project = store.project(projectId, environmentId);
+    const uuid = store.createCase(projectId, "LOGIN-001", "Login");
+    const { revisionId } = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    project.moveCase(uuid, project.createGroup("Accounts"));
+    store.saveSelectionSuite(projectId, { name: "Smoke", caseUuids: [uuid] });
+    store.saveDraft(uuid, "{}", revisionId);
+    store.recordRun(runIn(environmentId, uuid, revisionId, `${prefix}-run`, `/evidence/${prefix}.png`));
+    store.createBatch({
+      batchId: `${prefix}-batch`, workspaceId: projectId, environmentId, startedAt: "2026-12-29T00:00:00Z",
+      ownerPid: process.pid, frozen: "{}", rows: [],
+    });
+    store.finishBatch(`${prefix}-batch`, "finished", "2026-12-29T00:01:00Z");
+    store.checkpointRecording(projectId, environmentId, `${prefix}-recording`, "{}", null);
+    project.saveValue({ handle: `${prefix}-value`, localName: "Email", role: "username", field: "Email" });
+    project.bindCredential({ id: "cred_1", role: "username", site: "/", field: "Email" }, `${prefix}-value`);
+    store.rememberPortableIds(projectId, [{ portableId: "shared", localId: uuid, kind: "case" }]);
+    store.recordAncestry([{ entityId: uuid, revisionId, parentRevisionIds: [] }]);
+  }
+
+  it("removes everything it owns, names what to erase and leaves the other project exactly as it was", () => {
+    fill(workspace, environment, "kept");
+    const before = contents();
+    const doomed = store.createWorkspace("Doomed").id;
+    fill(doomed, useEnvironment(store, doomed), "doomed");
+
+    expect(store.deleteWorkspace(doomed)).toEqual({ evidence: ["/evidence/doomed.png"], handles: ["doomed-value"] });
+
+    expect(contents()).toEqual(before);
+    expect(() => store.deleteWorkspace(doomed)).toThrow("no longer here");
+  });
+
+  it("refuses while a run is still going and changes nothing", () => {
+    fill(workspace, environment, "kept");
+    store.createBatch({
+      batchId: "going", workspaceId: workspace, environmentId: environment, startedAt: "2026-12-29T00:00:00Z",
+      ownerPid: process.pid, frozen: "{}", rows: [],
+    });
+    const before = contents();
+    expect(() => store.deleteWorkspace(workspace)).toThrow("still going");
+    expect(contents()).toEqual(before);
   });
 });
 

@@ -2,7 +2,7 @@
 
 ## Start from a clean state
 
-1. Run `npm run build:gui` and `npm run typecheck`.
+1. Run `npm run build`.
 2. Start the practice app with `npm run fixtures:vite`.
 3. Start Atomy with a new, empty store: `npm start -- --workspace /tmp/atomy-m5.sqlite`.
 4. In the practice app, open `/fixtures` and choose **Reset practice data**.

@@ -1,7 +1,8 @@
 import type { ProjectRow } from "@atomy/core";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { BackLink } from "../ui/BackLink.js";
 import { Menu } from "../ui/Menu.js";
+import { DeleteProjectDialog } from "./DeleteProjectDialog.js";
 
 export type Collection = "cases" | "blocks" | "suites";
 export type Tool = "environments" | "details" | "values" | "data" | "runs" | "import" | "export";
@@ -21,7 +22,7 @@ const TOOLS: readonly { id: Tool; label: string }[] = [
   { id: "export", label: "Export project bundle" },
 ];
 
-export function ProjectShell({ project, current, recording, environment, onBack, onTool, onTab, children }: {
+export function ProjectShell({ project, current, recording, environment, onBack, onTool, onTab, onDelete, children }: {
   project: ProjectRow;
   current: Collection;
   recording: string | null;
@@ -29,8 +30,10 @@ export function ProjectShell({ project, current, recording, environment, onBack,
   onBack(): void;
   onTool(tool: Tool): void;
   onTab(tab: Collection): void;
+  onDelete(): Promise<void>;
   children: ReactNode;
 }): ReactNode {
+  const [deleting, setDeleting] = useState(false);
   return (
     <div className="container">
       <div className="project-head">
@@ -39,7 +42,13 @@ export function ProjectShell({ project, current, recording, environment, onBack,
           <h1>{project.name}</h1>
           <div className="flex">
             {recording !== null && <span className="badge recording" id="recording-mode">{recording}</span>}
-            <Menu label="Project" items={TOOLS.map(({ id, label }) => ({ label, onSelect: () => onTool(id) }))} />
+            <Menu
+              label="Project"
+              items={[
+                ...TOOLS.map(({ id, label }) => ({ label, onSelect: () => onTool(id) })),
+                { label: "Delete project", danger: true, divided: true, onSelect: () => setDeleting(true) },
+              ]}
+            />
           </div>
         </div>
         {environment}
@@ -60,6 +69,7 @@ export function ProjectShell({ project, current, recording, environment, onBack,
         </div>
       </div>
       <div role="tabpanel" id="collection" aria-labelledby={`tab-${current}`}>{children}</div>
+      {deleting && <DeleteProjectDialog name={project.name} onClose={() => setDeleting(false)} onDelete={onDelete} />}
     </div>
   );
 }

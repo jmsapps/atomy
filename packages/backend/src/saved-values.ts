@@ -237,6 +237,11 @@ export class SavedValues {
     await this.#vault.erase(handle);
   }
 
+  async eraseAll(handles: readonly string[]): Promise<void> {
+    this.#managing = new WeakMap();
+    await Promise.all(handles.map((handle) => this.#vault.erase(handle)));
+  }
+
   #stopUsing(handle: string, reason: ValueRemoved, affects: (use: ActiveUse) => boolean): void {
     for (const active of this.#active) {
       const affected = [...active.handles].filter(([, used]) => used === handle).map(([id]) => id);

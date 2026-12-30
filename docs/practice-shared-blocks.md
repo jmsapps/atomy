@@ -7,7 +7,7 @@ synthetic practice account.
 
 1. Stop Atomy and the practice app.
 2. Start the practice app with `npm run fixtures:vite`.
-3. Run `npm run build:gui` and `npm run typecheck`, then start Atomy on an empty library:
+3. Run `npm run build`, then start Atomy on an empty library:
    `npm start -- --workspace ./artifacts/shared-blocks-practice.sqlite`.
    Delete that file to reset.
 

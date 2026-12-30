@@ -10,11 +10,10 @@ window so that the secret never reaches the target browser's panel.
 ## Before you start
 
 From the repository root, install dependencies if needed with `npm install`.
-Use Node 22 or later. Build the current backend and GUI before launching.
+Use Node 22 or later. Build Atomy before launching.
 
 ```sh
-npm run typecheck
-npm run build:gui
+npm run build
 ```
 
 Start the practice app in one terminal.

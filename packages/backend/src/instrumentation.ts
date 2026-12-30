@@ -94,6 +94,13 @@ const SOURCE = String.raw`
     NAV: "navigation",
   };
 
+  const BUTTON_INPUT_CAPTIONS = { button: "", submit: "Submit", reset: "Reset", image: "Submit" };
+
+  const isButtonInput = (element) => element.tagName === "INPUT" && element.type in BUTTON_INPUT_CAPTIONS;
+
+  const captionOfButtonInput = (element) =>
+    ((element.type === "image" ? element.getAttribute("alt") : element.value) || BUTTON_INPUT_CAPTIONS[element.type]).trim();
+
   const roleOf = (element) => {
     const explicit = element.getAttribute("role");
     if (explicit) return explicit;
@@ -102,7 +109,7 @@ const SOURCE = String.raw`
       if (type === "checkbox") return "checkbox";
       if (type === "radio") return "radio";
       if (type === "search") return "searchbox";
-      if (type === "submit" || type === "button") return "button";
+      if (isButtonInput(element)) return "button";
       return "textbox";
     }
     return ROLE_FOR_TAG[element.tagName] || undefined;
@@ -134,6 +141,7 @@ const SOURCE = String.raw`
   const nameFor = (element) => {
     const label = labelTextFor(element);
     if (label) return label;
+    if (isButtonInput(element)) return captionOfButtonInput(element) || undefined;
     const text = (element.textContent || "").trim();
     if (text && text.length <= 120) return text;
     const placeholder = element.getAttribute("placeholder");
@@ -180,6 +188,14 @@ const SOURCE = String.raw`
     if (!name && !label) description.fragile = true;
     if (description.matchCount > 1) description.within = containersOf(element);
     return description;
+  };
+
+  const CLICKABLE = "button, a[href], [role=button], [role=link], [role=menuitem], [role=tab]";
+
+  const clickedControl = (element) => {
+    if (!element || element.nodeType !== 1 || element.matches("input, select, textarea") || nameFor(element)) return element;
+    const control = element.closest(CLICKABLE);
+    return control && nameFor(control) ? control : element;
   };
 
   const CONTAINER_ROLES = {
@@ -515,7 +531,7 @@ const SOURCE = String.raw`
       return;
     }
     if (mode !== "record") return;
-    emit({ type: "click", target: describe(event.target) });
+    emit({ type: "click", target: describe(clickedControl(event.target)) });
   };
 
   const onChange = (event) => {

@@ -519,6 +519,11 @@ export function EditorApp(): ReactNode {
           onBack={() => void goBack()}
           onTool={(next) => void navigate(next)}
           onTab={(tab) => go(tab, { from: ["projects"] })}
+          onDelete={async () => {
+            const refusal = await attempt({ type: "delete-project", projectId: current.id });
+            if (refusal === null) go("projects", { from: [] });
+            setError(refusal ?? "");
+          }}
         >
           {runs.live !== null && (
             <div className="notice split" role="status" id="run-underway">

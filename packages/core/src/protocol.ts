@@ -441,6 +441,7 @@ export type CommandBody =
   | CreateProjectCommand
   | SwitchProjectCommand
   | RenameProjectCommand
+  | DeleteProjectCommand
   | CreateGroupCommand
   | RenameGroupCommand
   | MoveCaseCommand
@@ -892,6 +893,11 @@ export interface CreateProjectCommand {
 
 export interface SwitchProjectCommand {
   readonly type: "switch-project";
+  readonly projectId: string;
+}
+
+export interface DeleteProjectCommand {
+  readonly type: "delete-project";
   readonly projectId: string;
 }
 
@@ -1347,9 +1353,9 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type, name: record["name"] } as CreateProjectCommand | CreateGroupCommand };
   }
 
-  if (type === "switch-project") {
+  if (type === "switch-project" || type === "delete-project") {
     if (typeof record["projectId"] !== "string") return null;
-    return { id, body: { type: "switch-project", projectId: record["projectId"] } };
+    return { id, body: { type, projectId: record["projectId"] } };
   }
 
   if (type === "rename-case" || type === "move-case-to-new-group") {

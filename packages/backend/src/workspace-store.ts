@@ -476,6 +476,11 @@ CREATE TABLE IF NOT EXISTS drafts (
 );
 `;
 
+export interface DeletedWorkspace {
+  readonly evidence: readonly string[];
+  readonly handles: readonly string[];
+}
+
 interface SqlRow {
   readonly [column: string]: unknown;
 }
@@ -893,6 +898,41 @@ export class WorkspaceStore {
 
   describeWorkspace(id: string, description: string): void {
     this.#prepare("UPDATE workspaces SET description = ? WHERE id = ?").run(description, id);
+  }
+
+  deleteWorkspace(id: string): DeletedWorkspace {
+    return this.#transaction(() => {
+      const project = this.listWorkspaces().find((entry) => entry.id === id);
+      if (project === undefined) throw new Error("That project is no longer here.");
+      if (this.#prepare("SELECT 1 FROM batches WHERE workspace_id = ? AND status = 'running'").get(id) !== undefined) {
+        throw new Error(`A run in ${project.name} is still going. Finish or cancel it before deleting the project.`);
+      }
+      const ownCases = "SELECT uuid FROM cases WHERE workspace_id = ?";
+      const evidence = this.#prepare(`SELECT steps FROM runs WHERE case_uuid IN (${ownCases})`)
+        .all(id)
+        .flatMap((row) => evidenceIn(JSON.parse(text(row as SqlRow, "steps")) as readonly StoredRunStep[]));
+      const handles = this.listValues(id).map(({ handle }) => handle);
+      for (const owned of [
+        "batch_rows WHERE batch_id IN (SELECT batch_id FROM batches WHERE workspace_id = ?)",
+        "batches WHERE workspace_id = ?",
+        `runs WHERE case_uuid IN (${ownCases})`,
+        "credential_bindings WHERE environment_id IN (SELECT id FROM environments WHERE workspace_id = ?)",
+        "saved_values WHERE workspace_id = ?",
+        "recordings WHERE workspace_id = ?",
+        "portable_ids WHERE workspace_id = ?",
+        `drafts WHERE case_uuid IN (${ownCases})`,
+        `imported_revisions WHERE revision_id IN (SELECT revision_id FROM revisions WHERE case_uuid IN (${ownCases}))`,
+        `ancestry WHERE entity_id IN (${ownCases})`,
+        `revisions WHERE case_uuid IN (${ownCases})`,
+        "cases WHERE workspace_id = ?",
+        "groups WHERE workspace_id = ?",
+        "environments WHERE workspace_id = ?",
+        "workspaces WHERE id = ?",
+      ]) {
+        this.#prepare(`DELETE FROM ${owned}`).run(id);
+      }
+      return { evidence, handles };
+    });
   }
 
   markWorkspaceOpened(id: string, at: string): void {

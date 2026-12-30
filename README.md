@@ -14,15 +14,13 @@ Requires Node 22 or later.
 ```sh
 npm install
 npx playwright install chromium
-npm run typecheck
-npm run build:gui
+npm run build
 npm start
 ```
 
 Open the full link printed in the terminal.
 
-`npm start` runs the compiled app. `npm run typecheck` compiles the backend and
-`npm run build:gui` compiles the interface, so run both again after pulling or
+`npm start` runs the compiled app, so run `npm run build` again after pulling or
 changing code.
 
 To record your first test, follow the [LOGIN-001 walkthrough](docs/quickstart-login-001.md).
