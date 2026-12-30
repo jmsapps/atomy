@@ -185,6 +185,7 @@ const REDIRECT_WINDOW_MS = 1000;
 
 function proposedRole(target: SerializedTarget | undefined): CredentialRole {
   if (target?.inputType === "password") return "password";
+  if (target?.inputType === "email") return "username";
   return roleForField(target?.label ?? target?.name ?? "");
 }
 

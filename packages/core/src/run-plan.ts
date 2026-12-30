@@ -2,7 +2,7 @@ import type { Step } from "./case-draft.js";
 import type { CaseDefinition } from "./definition.js";
 import { instructionFor } from "./case-draft.js";
 import { validateAssertion } from "./assertions.js";
-import { expandCase, type BlockResolver } from "./blocks.js";
+import { credentialsInBlocks, expandCase, type BlockResolver } from "./blocks.js";
 import { applyRow, type DatasetRow } from "./datasets.js";
 import { holdsAddress, resolveAddress } from "./addresses.js";
 import { isLegacyAlias, referencesIn, siteOf } from "./credentials.js";
@@ -60,8 +60,10 @@ function sitesForCredentials(
   definition: CaseDefinition,
   steps: readonly Step[],
   baseUrl: string,
+  resolveBlock: BlockResolver,
 ): Readonly<Record<string, string>> {
-  const declared = new Map((definition.credentials ?? []).map(({ id, site }) => [id, resolveSite(site, baseUrl)]));
+  const inBlocks = credentialsInBlocks(definition.sections.flatMap((section) => section.steps), resolveBlock);
+  const declared = new Map([...inBlocks, ...(definition.credentials ?? [])].map(({ id, site }) => [id, resolveSite(site, baseUrl)]));
   const inferred = new Map(
     referencesIn(steps, baseUrl).flatMap(({ id, site }) => (isLegacyAlias(id) ? [] : [[id, site] as const])),
   );
@@ -120,7 +122,8 @@ export function freezePlan(
     definition.sections.filter((section) => section.enabled !== false).map((section) => section.id),
   );
 
-  const expanded = expandCase(definition, options.resolveBlock ?? (() => null));
+  const resolveBlock = options.resolveBlock ?? (() => null);
+  const expanded = expandCase(definition, resolveBlock);
   const disabledChecks = expanded.filter(
     (entry) =>
       entry.step.kind === "assert" &&
@@ -191,7 +194,7 @@ export function freezePlan(
     environmentLabel: options.environmentLabel ?? "",
     steps,
     requiredCredentials,
-    credentialSites: sitesForCredentials(definition, all.map((planned) => planned.step), options.baseUrl),
+    credentialSites: sitesForCredentials(definition, all.map((planned) => planned.step), options.baseUrl, resolveBlock),
     approvedOrigins: [...new Set([options.baseUrl, ...(options.approvedOrigins ?? [])].map(siteOf))],
   };
 }

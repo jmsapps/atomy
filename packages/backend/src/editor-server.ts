@@ -47,6 +47,8 @@ import {
   siteOf,
   destinationOf,
   ENVIRONMENT_SITE,
+  credentialsInBlocks,
+  resolveSite,
   portableSite,
   resolveAddress,
   lacksStartPage,
@@ -1148,7 +1150,7 @@ export class EditorServer {
                 const definition = draftToDefinition(edited, { uuid: row.uuid, id: row.tcid, revisionId: newUuid() });
                 store.publishNewBlocks(this.#workspaceId(), definition, edited.newBlocks ?? []);
                 const prior = store.readActive(row.uuid);
-                store.saveSnapshot(row.uuid, this.#withCredentials(definition, prior?.credentials), { expectedActiveRevisionId: draft.baseRevisionId });
+                store.saveSnapshot(row.uuid, this.#withCredentials(definition, prior), { expectedActiveRevisionId: draft.baseRevisionId });
               }
             });
             this.#collectionPreviews.delete(socket);
@@ -1511,7 +1513,7 @@ export class EditorServer {
           const definition = command.body.definition as CaseDefinition;
           store.transaction(() => {
             store.publishNewBlocks(this.#workspaceId(), definition, newBlocks as readonly BlockDefinition[]);
-            store.saveSnapshot(caseUuid, this.#withCredentials(definition, store.readActive(caseUuid)?.credentials), {
+            store.saveSnapshot(caseUuid, this.#withCredentials(definition, store.readActive(caseUuid)), {
               expectedActiveRevisionId,
               ...(note === undefined ? {} : { note }),
             });
@@ -1859,7 +1861,11 @@ export class EditorServer {
         throw new Error(`${opened.origin} is not one of this environment’s sites. Add it under Manage environments first.`);
       }
     }
-    const references = referencesIn(steps, baseUrl, page.url());
+    const declared = credentialsInBlocks([reference], store.blockResolver());
+    const references = referencesIn(steps, baseUrl, page.url()).map((inferred) => {
+      const known = declared.find(({ id }) => id === inferred.id);
+      return known === undefined ? inferred : { ...known, site: resolveSite(known.site, baseUrl) };
+    });
 
     return {
       recorder,
@@ -2210,7 +2216,7 @@ export class EditorServer {
         const here = new Set(this.#saved.entries(this.#project()).filter((entry) => entry.site === site).map(({ valueId }) => valueId));
         return this.#saved
           .values(this.#project())
-          .filter((value) => value.stored && value.role === role && !here.has(value.valueId))
+          .filter((value) => value.stored && (role === undefined || value.role === role) && !here.has(value.valueId))
           .map(({ valueId, localName, usedIn }) => ({
             value: valueId,
             label: usedIn.length === 0 ? localName : `${localName} · used in ${usedIn.join(", ")}`,
@@ -2218,8 +2224,10 @@ export class EditorServer {
       },
       connectValue: (valueId, { referenceId, ...use }) => {
         const project = this.#project();
-        const id = referenceId ?? this.#saved.connect(project, use, valueId, freshCredentialId);
-        if (referenceId !== undefined) this.#saved.bind(project, { id, ...use }, valueId);
+        const chosen = this.#saved.values(project).find((value) => value.valueId === valueId);
+        const reference = { ...use, role: use.role === "other" ? (chosen?.role ?? use.role) : use.role };
+        const id = referenceId ?? this.#saved.connect(project, reference, valueId, freshCredentialId);
+        if (referenceId !== undefined) this.#saved.bind(project, { id, ...reference }, valueId);
         void this.#refreshMasking().then(() => this.#publishCredentials());
         return id;
       },
@@ -2805,10 +2813,11 @@ export class EditorServer {
     return withNewBlocks(this.#store().blockResolver(), newBlocks as readonly BlockDefinition[]);
   }
 
-  #withCredentials(definition: CaseDefinition, declared: readonly CredentialReference[] = []): CaseDefinition {
+  #withCredentials(definition: CaseDefinition, prior: CaseDefinition | null = null): CaseDefinition {
     const steps = definition.sections.flatMap((section) => section.steps);
     const baseUrl = this.#environment()?.baseUrl ?? UNCHOSEN_BASE;
-    const known = [...(definition.credentials ?? []), ...declared];
+    const known = [...(definition.credentials ?? []), ...(prior?.credentials ?? [])];
+    const detached = prior === null ? [] : this.#credentialsInBlocksOf(prior);
     const saved = this.#saved
       .entries(this.#project())
       .map(({ referenceId, role, site, field }) => ({ id: referenceId, role, site: portableSite(site, baseUrl), field }));
@@ -2821,7 +2830,7 @@ export class EditorServer {
     );
     const credentials = [...filled, ...elsewhere].map((reference) => {
       const sameId = ({ id }: CredentialReference): boolean => id === reference.id;
-      return known.find(sameId) ?? saved.find(sameId) ?? reference;
+      return known.find(sameId) ?? saved.find(sameId) ?? detached.find(sameId) ?? reference;
     });
     const unused = known.filter(({ id }, at) =>
       !credentials.some((reference) => reference.id === id) && known.findIndex((entry) => entry.id === id) === at);
@@ -2829,9 +2838,15 @@ export class EditorServer {
     return all.length === 0 ? definition : { ...definition, credentials: all };
   }
 
+  #credentialsInBlocksOf(definition: CaseDefinition): readonly CredentialReference[] {
+    return credentialsInBlocks(definition.sections.flatMap((section) => section.steps), this.#store().blockResolver());
+  }
+
   #declaredReferences(plan: Pick<RunPlan, "revisionId" | "steps" | "baseUrl">): readonly CredentialReference[] {
     const definition = this.#options.store?.readRevision(plan.revisionId);
-    const declared = definition?.credentials ?? [];
+    const declared = definition == null
+      ? []
+      : [...(definition.credentials ?? []), ...this.#credentialsInBlocksOf(definition)];
     return [
       ...declared,
       ...referencesIn(plan.steps.map(({ step }) => step), plan.baseUrl).filter(

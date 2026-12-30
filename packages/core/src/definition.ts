@@ -178,7 +178,7 @@ export function validateDefinition(definition: CaseDefinition): readonly Validat
  * only thing a definition says about a saved value. A value, a vault handle or a
  * private display name here would travel with the case, so none are accepted.
  */
-function validateCredentialReferences(
+export function validateCredentialReferences(
   entity: string,
   references: readonly CredentialReference[],
 ): readonly ValidationError[] {

@@ -97,7 +97,7 @@ export interface RecorderServices {
   groups(): readonly { readonly id: string; readonly name: string }[];
   projectName(): string;
   savedValues(site: string, role?: CredentialRole): readonly Choice[];
-  otherValues(site: string, role: CredentialRole): readonly Choice[];
+  otherValues(site: string, role?: CredentialRole): readonly Choice[];
   connectValue(valueId: string, use: Omit<NeededValue, "referenceId"> & { readonly referenceId?: string }): string;
   savedName(referenceId: string): string | null;
   vault(): Promise<VaultStatus>;
@@ -755,6 +755,7 @@ export class RecorderDesk {
   async #saveTyped(key: number, returnTo: Work | null): Promise<void> {
     const typed = this.#session.typedValue(key);
     if (typed === null) throw new Error("That value is no longer part of this recording.");
+    const { here, elsewhere } = this.#savedChoices(typed);
     await this.#openValue({
       origin: { kind: "typed", key },
       returnTo,
@@ -762,7 +763,7 @@ export class RecorderDesk {
       site: typed.site,
       role: typed.role,
       typed: typed.value,
-      mode: this.services.savedValues(typed.site, typed.role).length + this.services.otherValues(typed.site, typed.role).length > 0 ? "use" : "create",
+      mode: here.length + elsewhere.length > 0 ? "use" : "create",
     });
   }
 
@@ -787,11 +788,16 @@ export class RecorderDesk {
     await this.#openPanel();
   }
 
+  #savedChoices({ site, role }: Pick<ValueForm, "site" | "role">): { readonly here: readonly Choice[]; readonly elsewhere: readonly Choice[] } {
+    const wanted = role === "other" ? undefined : role;
+    return { here: this.services.savedValues(site, wanted), elsewhere: this.services.otherValues(site, wanted) };
+  }
+
   #valueChoices(form: ValueForm): readonly Choice[] {
-    const others = this.services
-      .otherValues(form.site, form.role)
+    const { here, elsewhere } = this.#savedChoices(form);
+    const others = elsewhere
       .map(({ value, label }) => ({ value: `${OTHER_VALUE}${value}`, label }));
-    return form.origin.kind === "needed" ? others : [...this.services.savedValues(form.site, form.role), ...others];
+    return form.origin.kind === "needed" ? others : [...here, ...others];
   }
 
   #chosenReference({ origin, role, site, field }: ValueForm, choice: string): string {

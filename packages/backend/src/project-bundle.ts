@@ -44,9 +44,7 @@ function sitesIn(graph: PackageGraph): readonly string[] {
     for (const step of stepsIn(definition)) {
       if (step.action === "goto" && URL.canParse(step.value ?? "")) sites.add(new URL(step.value!).origin);
     }
-    if (definition.kind === "case") {
-      for (const { site } of definition.credentials ?? []) if (site !== ENVIRONMENT_SITE) sites.add(site);
-    }
+    for (const { site } of definition.credentials ?? []) if (site !== ENVIRONMENT_SITE) sites.add(site);
   }
   return [...sites].sort();
 }

@@ -21,6 +21,7 @@ import {
   type StoredRun,
 } from "@atomy/backend";
 import { useEnvironment } from "../support/environments.js";
+import { freezePlan } from "@atomy/core";
 import type { BundleAnswers, BundleReview, BundleSide, CaseDefinition, Step } from "@atomy/core";
 
 const IMAGE = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -409,6 +410,32 @@ describe("importing into another project", () => {
     await theirs.receive(mine, { Orders: "incoming" });
     expect(theirs.store.getCase(orders)!.archived).toBe(false);
     expect(theirs.steps("Orders")).toEqual(["a3"]);
+  });
+
+  it("carries where a block's saved value belongs and what kind it is", async () => {
+    const id = `cred_${"a".repeat(32)}`;
+    const reference = { id, role: "username", site: "https://login.example.test", field: "someone@example.test" } as const;
+    useEnvironment(mine.store, mine.id, "https://app.example.test", { sites: [reference.site] });
+    const project = mine.store.project(mine.id);
+    project.saveValue({ handle: "local-handle", localName: "Tester", role: "username", field: reference.field });
+    project.bindCredential(reference, "local-handle");
+    const fill: Step = { id: "user", kind: "action", enabled: true, action: "fill", target: { label: reference.field }, value: `{credential: ${id}}` };
+    const login = mine.block("BLK-LOGIN", "Login", [fill]);
+    mine.case("C-1", "Sign in", [goes("open", "/"), uses(mine, login)]);
+    expect(mine.store.readActiveBlock(login)!.credentials).toEqual([reference]);
+
+    const exported = await mine.export();
+    expect(bundleContents(mine.source).sites).toContain(reference.site);
+    theirs.import(await theirs.open(exported.bytes));
+    const here = theirs.store.readActiveBlock(theirs.named("Login", "block").uuid)!;
+    expect(here.credentials).toEqual([reference]);
+    expect(JSON.stringify(here)).not.toMatch(/local-handle|Tester/);
+    expect(freezePlan(theirs.store.readActive(theirs.named("Sign in").uuid)!, {
+      baseUrl: "https://app.example.test", resolveBlock: theirs.store.blockResolver(),
+    }).credentialSites).toEqual({ [id]: reference.site });
+
+    mine.editBlock(login, [sees("welcome")]);
+    expect(mine.store.readActiveBlock(login)!.credentials).toBeUndefined();
   });
 
   it("leaves a deleted block out of the export, asks before bringing it back, and restores it when a case needs it", async () => {

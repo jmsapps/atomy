@@ -1,5 +1,6 @@
 import type { BlockBinding } from "./blocks.js";
 import type { Step } from "./case-draft.js";
+import type { CredentialReference } from "./credentials.js";
 import {
   ancestorsOf,
   canonicalJson,
@@ -86,6 +87,10 @@ export function contentStep(step: Step): unknown {
   return { ...step, blockRef: follow === "latest" ? { uuid, follow } : { uuid, follow, revisionId } };
 }
 
+function sortedById(references: readonly CredentialReference[] = []): readonly CredentialReference[] {
+  return [...references].sort((left, right) => left.id.localeCompare(right.id));
+}
+
 export function contentOf(definition: VersionedDefinition): string {
   const { revisionId: _revision, schemaVersion: _schema, ...rest } = definition;
   const content =
@@ -97,13 +102,13 @@ export function contentOf(definition: VersionedDefinition): string {
             ...(enabled === false ? { enabled } : {}),
             steps: steps.map(contentStep),
           })),
-          credentials: [...(rest.credentials ?? [])].sort((left, right) => left.id.localeCompare(right.id)),
+          credentials: sortedById(rest.credentials),
           ...(rest.dataset === undefined
             ? {}
             : { dataset: { uuid: rest.dataset.uuid, revisionId: rest.dataset.revisionId, rows: rest.dataset.rows } }),
         }
       : rest.kind === "block"
-        ? { ...rest, steps: rest.steps.map(contentStep) }
+        ? { ...rest, credentials: sortedById(rest.credentials), steps: rest.steps.map(contentStep) }
         : rest;
   return canonicalJson(
     Object.fromEntries(Object.entries(content).filter(([, value]) => !(Array.isArray(value) && value.length === 0))),

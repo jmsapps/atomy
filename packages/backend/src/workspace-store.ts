@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   newUuid,
   blockUses,
+  credentialsFilledBy,
   reachedBlocks,
   stepsIn,
   withNewBlocks,
@@ -1670,11 +1671,32 @@ export class WorkspaceStore {
     block: BlockDefinition,
     options: PublishOptions = {},
   ): RevisionRow {
-    const errors = validateBlock(block);
+    const published = this.#withCredentialSites(blockUuid, block);
+    const errors = validateBlock(published);
     if (errors.length > 0) {
       throw new Error(`the block is not valid: ${errors[0]?.reason ?? "unknown"}`);
     }
-    return this.#publish(blockUuid, block, options);
+    return this.#publish(blockUuid, published, options);
+  }
+
+  #withCredentialSites(blockUuid: string, block: BlockDefinition): BlockDefinition {
+    const { credentials: declared = [], ...rest } = block;
+    const credentials = credentialsFilledBy(block.steps).flatMap(
+      (id) => declared.find((reference) => reference.id === id) ?? this.#savedReference(blockUuid, id) ?? [],
+    );
+    return credentials.length === 0 ? rest : { ...rest, credentials };
+  }
+
+  #savedReference(blockUuid: string, id: string): CredentialReference | null {
+    const row = this.#prepare(
+      `SELECT b.site, b.role, b.field FROM credential_bindings b
+         JOIN environments e ON e.id = b.environment_id
+        WHERE b.reference_id = ? AND e.workspace_id = (SELECT workspace_id FROM cases WHERE uuid = ?)
+     ORDER BY b.rowid LIMIT 1`,
+    ).get(id, blockUuid) as SqlRow | undefined;
+    return row === undefined
+      ? null
+      : { id, role: text(row, "role") as CredentialRole, site: text(row, "site"), field: text(row, "field") };
   }
 
   publishNewBlocks(
@@ -1684,11 +1706,12 @@ export class WorkspaceStore {
   ): void {
     this.#transaction(() => {
       const steps = definition.sections.flatMap((section) => section.steps);
+      const credentials = [...(definition.credentials ?? []), ...(this.readActive(definition.uuid)?.credentials ?? [])];
       for (const block of usedNewBlocks(steps, blocks)) {
         if (this.getCase(block.uuid) !== null) continue;
         const id = this.#freeTcid(workspaceId, block.id);
         this.#create(workspaceId, id, block.name, "block", block.uuid);
-        this.saveBlock(block.uuid, { ...block, id }, { revisionId: block.revisionId });
+        this.saveBlock(block.uuid, { credentials, ...block, id }, { revisionId: block.revisionId });
       }
     });
   }
@@ -2121,11 +2144,11 @@ export class WorkspaceStore {
       // revision at preparation; a pinned one keeps the revision it chose.
       if (followsLatest(binding)) {
         const active = this.readActiveBlock(binding.uuid);
-        if (active !== null) return active;
+        if (active !== null) return this.#withCredentialSites(binding.uuid, active);
       }
       const pinned = this.readBlockRevision(binding.revisionId);
       if (pinned === null) return null;
-      return pinned.uuid === binding.uuid ? pinned : null;
+      return pinned.uuid === binding.uuid ? this.#withCredentialSites(binding.uuid, pinned) : null;
     };
   }
 

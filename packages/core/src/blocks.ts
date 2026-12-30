@@ -5,13 +5,21 @@ import {
   validateInstructionBoundaries,
   type Instruction,
 } from "./instructions.js";
-import type { CaseDefinition, SectionDefinition, ValidationError } from "./definition.js";
+import {
+  validateCredentialReferences,
+  type CaseDefinition,
+  type SectionDefinition,
+  type ValidationError,
+} from "./definition.js";
 import {
   canonicalCredentialId,
+  credentialIdsIn,
   credentialReferenceId,
   credentialValue,
   isCredentialId,
+  isLegacyAlias,
   lockedCredentialId,
+  type CredentialReference,
 } from "./credentials.js";
 import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 
@@ -40,6 +48,7 @@ export interface BlockDefinition {
   readonly revisionId: string;
   readonly description?: string;
   readonly tags?: readonly string[];
+  readonly credentials?: readonly CredentialReference[];
   readonly inputs: readonly BlockInput[];
   readonly steps: readonly Step[];
   readonly instructions?: readonly Instruction[];
@@ -83,19 +92,42 @@ export function usedNewBlocks(
   return used.reverse();
 }
 
-export function reachedBlocks(steps: readonly Step[], resolve: BlockResolver): ReadonlySet<string> {
-  const reached = new Set<string>();
+function visitBlocks(
+  steps: readonly Step[],
+  resolve: BlockResolver,
+  visit: (blockUuid: string, block: BlockDefinition | null) => void,
+): void {
   const opened = new Set<string>();
-  const visit = (step: Step): void => {
+  const open = (step: Step): void => {
     if (step.kind !== "block" || step.blockRef === undefined) return;
-    reached.add(step.blockRef.uuid);
     const block = resolve(step.blockRef);
+    visit(step.blockRef.uuid, block);
     if (block === null || opened.has(block.revisionId)) return;
     opened.add(block.revisionId);
-    block.steps.forEach(visit);
+    block.steps.forEach(open);
   };
-  steps.forEach(visit);
+  steps.forEach(open);
+}
+
+export function reachedBlocks(steps: readonly Step[], resolve: BlockResolver): ReadonlySet<string> {
+  const reached = new Set<string>();
+  visitBlocks(steps, resolve, (blockUuid) => reached.add(blockUuid));
   return reached;
+}
+
+export function credentialsInBlocks(steps: readonly Step[], resolve: BlockResolver): readonly CredentialReference[] {
+  const found = new Map<string, CredentialReference>();
+  visitBlocks(steps, resolve, (_blockUuid, block) => {
+    for (const reference of block?.credentials ?? []) {
+      if (!found.has(reference.id)) found.set(reference.id, reference);
+    }
+  });
+  return [...found.values()];
+}
+
+export function credentialsFilledBy(steps: readonly Step[]): readonly string[] {
+  const ids = steps.flatMap(({ value, bindings }) => [value, ...Object.values(bindings ?? {})].flatMap(credentialIdsIn));
+  return [...new Set(ids)].filter((id) => isCredentialId(id) && !isLegacyAlias(id));
 }
 
 export function withCurrentBlockName(step: Step, nameOf: (blockUuid: string) => string | undefined): Step {
@@ -130,6 +162,7 @@ export function validateBlock(block: BlockDefinition): readonly ValidationError[
   const errors: ValidationError[] = [];
   const entity = `block ${block.id}`;
   const names = new Set<string>();
+  errors.push(...validateCredentialReferences(entity, block.credentials ?? []));
 
   if (!SUPPORTED_SCHEMA_VERSIONS.includes(block.schemaVersion)) {
     errors.push({

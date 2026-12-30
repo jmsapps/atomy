@@ -117,8 +117,9 @@ function shapeOf(definition: VersionedDefinition): Shape {
     return shape;
   }
   if (definition.kind === "block") {
-    const { inputs, steps, instructions, ...rest } = head as Omit<BlockDefinition, "kind" | "uuid" | "id" | "revisionId" | "schemaVersion">;
+    const { inputs, steps, instructions, credentials, ...rest } = head as Omit<BlockDefinition, "kind" | "uuid" | "id" | "revisionId" | "schemaVersion">;
     add("head", HEAD, "", rest, false);
+    for (const reference of credentials ?? []) add("credential", reference.id, "", { ...reference }, false);
     for (const input of inputs) add("input", input.name, "inputs", { ...input });
     addSteps(steps, "steps", instructions);
     return shape;
@@ -430,9 +431,9 @@ export function combineRevisions(
     revisionId: mineDefinition.revisionId,
     ...merged.get(`head:${HEAD}`)!.fields,
   };
+  const credentials = [...merged].filter(([key]) => key.startsWith("credential:")).map(([, item]) => item.fields);
   let definition: VersionedDefinition;
   if (mineDefinition.kind === "case") {
-    const credentials = [...merged].filter(([key]) => key.startsWith("credential:")).map(([, item]) => item.fields);
     definition = {
       ...envelope,
       ...(credentials.length === 0 ? {} : { credentials }),
@@ -441,6 +442,7 @@ export function combineRevisions(
   } else if (mineDefinition.kind === "block") {
     definition = {
       ...envelope,
+      ...(credentials.length === 0 ? {} : { credentials }),
       inputs: ordered("inputs").map((item) => item.fields),
       ...stepsOf("steps"),
     } as unknown as BlockDefinition;
