@@ -13,7 +13,6 @@ import {
 } from "@atomy/core";
 import type { GraphPackage } from "./graph-package.js";
 import type { WorkspaceStore } from "./workspace-store.js";
-import { compareCaseFields } from "./case-package.js";
 import type { AssetVault } from "./asset-vault.js";
 
 export type EntityOutcome = "new" | "identical" | "changed" | "conflict";
@@ -423,4 +422,38 @@ function findUuid(definition: CaseDefinition, revisionId: string): string {
     }
   }
   return definition.dataset?.revisionId === revisionId ? definition.dataset.uuid : "";
+}
+
+export function compareCaseFields(local: CaseDefinition, incoming: CaseDefinition) {
+  function fields(definition: CaseDefinition): Map<string, unknown> {
+    const { sections, revisionId: _revision, ...metadata } = definition;
+    const values = new Map<string, unknown>();
+    function add(path: string, value: unknown): void {
+      if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        for (const [key, nested] of Object.entries(value)) add(path + "." + key, nested);
+      } else {
+        values.set(path, value);
+      }
+    }
+    for (const [name, value] of Object.entries(metadata)) add("Case." + name, value);
+    for (const section of sections) {
+      const prefix = "Section[" + section.id + "]";
+      add(prefix + ".name", section.name);
+      add(prefix + ".enabled", section.enabled ?? true);
+      for (const { id, ...step } of section.steps) add(prefix + ".Step[" + id + "]", step);
+      add(prefix + ".step order", section.steps.map(({ id }) => id));
+    }
+    return values;
+  }
+  const before = fields(local);
+  const after = fields(incoming);
+  return [...new Set([...before.keys(), ...after.keys()])].flatMap((field) => {
+    const previous = before.get(field);
+    const next = after.get(field);
+    return isDeepStrictEqual(previous, next) ? [] : [{
+      field,
+      before: JSON.stringify(previous) ?? null,
+      after: JSON.stringify(next) ?? null,
+    }];
+  });
 }

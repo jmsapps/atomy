@@ -14,7 +14,7 @@ import {
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { publishCase, reviewStep, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { openAt, publishCase, reviewStep, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import {
   clickStep,
   editCase,
@@ -32,6 +32,7 @@ import {
   stepRows,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { useEnvironment } from "../support/environments.js";
 
 let editor: RunningEditor;
 let root: string;
@@ -47,7 +48,7 @@ const selectedId = (page: Page) => page.locator("#selected-step-id").getAttribut
 
 async function recordLogin(page: Page): Promise<void> {
   editor.recorder.setCredentials(CREDENTIALS);
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await editor.panel.press("Record");
   await expect.poll(() => editor.recorder.mode).toBe("recording");
   const target = editor.controller.page!;
@@ -443,7 +444,7 @@ test.describe("inserting a block into a live recording (ST-9.1, MVP-26)", () => 
       detailsBlockDefinition(store.createBlock(editor.workspaceId, "BLK-DETAILS", "Fill customer details")),
     );
     editor.recorder.setCredentials(CREDENTIALS);
-    await editor.controller.openTarget(`${VITE_URL}/customers`);
+    await openAt(editor, `${VITE_URL}/customers`);
     await panel.press("Record");
     await expect.poll(() => editor.recorder.mode).toBe("recording");
     const target = editor.controller.page!;
@@ -502,7 +503,7 @@ test.describe("inserting a block into a live recording (ST-9.1, MVP-26)", () => 
     saveDefinition(
       detailsBlockDefinition(store.createBlock(editor.workspaceId, "BLK-DETAILS", "Fill customer details")),
     );
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await panel.press("Record");
     await expect.poll(() => editor.recorder.mode).toBe("recording");
     const before = editor.recorder.steps();
@@ -829,7 +830,7 @@ test.describe("publishing a shared fix from a case (ST-12.3, MVP-28)", () => {
 
   test("records over a click inside the block after replaying what precedes it", async ({ page }) => {
     const { blockUuid, revisionId } = seed(1, 0);
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await openChild(page);
 
     await stepAction(page, "Record over");
@@ -883,7 +884,7 @@ test.describe("fixing a shared block from its failing step (ST-12.3, MVP-11)", (
       }),
     );
 
-    store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+    useEnvironment(store, editor.workspaceId, `${VITE_URL}/login`);
     await openProject(page, editor);
     await runCase(page, "F-01");
     await expectOutcome(page, "Failed");

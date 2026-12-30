@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AssetVault, referencedAssets, WorkspaceStore } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
+import { useEnvironment } from "../support/environments.js";
 
 let root: string;
 let store: WorkspaceStore;
 let workspace: string;
+let environment: string;
 let vault: AssetVault;
 
 const IMAGE = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -57,6 +59,7 @@ function recordRunWith(caseUuid: string, revisionId: string, startedAt: string):
     revisionId,
     tcid: "VIS-001",
     caseName: "Overview looks right",
+    environmentId: environment,
     environmentLabel: "Practice",
     baseUrl: "http://127.0.0.1:5174",
     startedAt,
@@ -84,6 +87,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "atomy-retain-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
   workspace = store.createWorkspace("Retention").id;
+  environment = useEnvironment(store, workspace);
   vault = new AssetVault(join(root, "vault"));
   vault.stage("shot-1", IMAGE, IMAGE_SHA);
   vault.commitStaged();

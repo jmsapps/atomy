@@ -1,3 +1,4 @@
+import { authoredAddressProblem, holdsAddress } from "./addresses.js";
 import { optionLabels, validateAssertion, type AssertProperty } from "./assertions.js";
 import type { BlockDefinition } from "./blocks.js";
 import type { CheckScreenshot } from "./screenshots.js";
@@ -963,6 +964,9 @@ export function validateStep(step: Step): readonly FieldError[] {
   if (step.kind === "action" && step.action === "goto" && (step.value ?? "") === "") {
     errors.push({ field: "value", message: "Enter the path to open." });
   }
+  const address = holdsAddress(step) ? ((step.kind === "action" ? step.value : step.expected) ?? "") : "";
+  const problem = address.trim() === "" ? null : authoredAddressProblem(address);
+  if (problem !== null) errors.push({ field: step.kind === "action" ? "value" : "expected", message: problem });
   if (step.kind === "action" && step.action === "select" && (step.value ?? "") === "") {
     errors.push({ field: "value", message: "Enter the option to choose." });
   }

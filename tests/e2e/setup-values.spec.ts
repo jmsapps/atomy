@@ -6,9 +6,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedPracticeLibrary } from "../../fixtures/m7/seed-practice-library.mjs";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { editCase, expectOutcome, goBack, insertStep, neededValues, openProject, openTool, runCase, saveCase, seedCase, stepAction, stepRows } from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { connectValue, useEnvironment } from "../support/environments.js";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
@@ -74,12 +75,12 @@ async function connected(id: string, value: string, { site = VITE_URL as string,
   const { role, field } = REFERENCES.find((entry) => entry.id === id)!;
   const handle = `value-${randomUUID()}`;
   await secrets.write(handle, value);
-  store.project(editor.workspaceId).bindCredential({ id: reference, role, site, field }, { localName: localName || field, handle });
+  connectValue(store.project(editor.workspaceId), { id: reference, role, site, field }, localName || field, handle);
   return handle;
 }
 
 async function watchTarget(): Promise<void> {
-  await editor.controller.openTarget(`${VITE_URL}/fixtures`);
+  await openAt(editor, `${VITE_URL}/fixtures`);
   await target().exposeFunction("atomyTestSaw", (event: string) => void seen.push(event));
   await target().addInitScript(() => {
     const saw = (event: string): void => void (window as unknown as { atomyTestSaw(name: string): void }).atomyTestSaw(event);
@@ -352,7 +353,8 @@ test("a chosen value removed while the browser waits is asked for again", async 
   const { panel } = editor;
   await panel.waitForScreen("connect");
   await panel.choose("Saved value for Email", "Use Admin email");
-  store.project(editor.workspaceId).revokeCredential(`cred_${"7".repeat(32)}`, VITE_URL);
+  const project = store.project(editor.workspaceId);
+  project.deleteValue(project.listValues()[0]!.handle);
   editor.controller.desk!.valuesChanged();
   await connectBoth();
   await recording();
@@ -390,9 +392,10 @@ test("refuses a review the case has moved past, and a setup that leaves the appr
   const active = store.readActive(uuid)!;
   store.saveSnapshot(uuid, { ...active, revisionId: randomUUID(), name: "Changed elsewhere" }, { expectedActiveRevisionId: active.revisionId });
   await page.locator("#start-prepared-recording").click();
-  await expect(page.getByRole("alert")).toContainText("This case changed after you reviewed what runs first.");
+  await expect(page.getByRole("alert")).toContainText("The case or its environment changed after you reviewed what runs first.");
   expect(editor.recorder.mode).toBe("idle");
 
+  useEnvironment(store, editor.workspaceId, VITE_URL, { sites: [ALT_VITE_URL] });
   addCase("AWAY-001", [goto("open"), { ...goto("away"), value: `${ALT_VITE_URL}/login` }, fill("email", "Email", EMAIL), dashboard]);
   await openProject(page, editor, "Customer Portal");
   await editCase(page, "AWAY-001");

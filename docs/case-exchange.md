@@ -9,7 +9,8 @@ Everything a teammate needs to run your tests travels in one `.atomy` file.
 3. Choose **Download bundle** and send the file.
 
 The bundle holds your saved cases and blocks, the exact block versions they use, their
-tables, approved reference images and history. Saved values, personal suites, settings, run
+tables, approved reference images, history and the names and addresses of your active
+environments. Saved values, personal suites, settings, run
 results and unfinished work stay with you. If a case has unsaved edits, the page says so and
 the last saved version is included.
 
@@ -24,6 +25,10 @@ the last saved version is included.
 
 New cases start in the sender's groups. Cases you already have stay where you put them.
 Cases, groups and suites that are not in the file are left alone.
+
+Environments you don't have are added. One with a name you already use keeps your address, and
+the review shows the difference. Your selected environment does not change. Atomy asks you to
+check an added environment's addresses before its first use.
 
 When you run an imported case, Atomy confirms the destination, then lists any missing values
 with their site, field and the cases that use them. Each value is asked for once.
@@ -62,4 +67,4 @@ in the vault until you remove them in [Saved values](saved-values.md).
 | The project changed during the review | **Confirm import** stops. Choose **Refresh review**. |
 | Approved screenshots are missing | The review asks for the bundle that has them. |
 
-Files from earlier versions of Atomy still open and are converted first.
+A bundle from an earlier version of Atomy cannot be opened. Ask for a new export.

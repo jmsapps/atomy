@@ -1,3 +1,5 @@
+import { destinationOf, type EnvironmentSnapshot } from "./environments.js";
+
 export interface TargetProfile {
   /** Where a recording starts. Absolute http(s). */
   readonly startUrl: string;
@@ -63,14 +65,9 @@ export function parseTargetUrl(input: string): UrlResult {
   return { ok: true, url: parsed.toString(), origin: parsed.origin };
 }
 
-export function profileForTarget(url: string, environmentLabel = "Local"): TargetProfile {
-  const parsed = new URL(url);
-  return {
-    startUrl: parsed.toString(),
-    baseUrl: parsed.origin,
-    approvedOrigins: [parsed.origin],
-    environmentLabel,
-  };
+export function profileForEnvironment(environment: EnvironmentSnapshot): TargetProfile {
+  const { baseUrl, approvedOrigins, environmentLabel } = destinationOf(environment);
+  return { startUrl: `${baseUrl}/`, baseUrl, approvedOrigins, environmentLabel };
 }
 
 /** GUI-02: capture pauses outside the approved origins. */

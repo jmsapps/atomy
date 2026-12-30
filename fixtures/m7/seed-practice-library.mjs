@@ -13,11 +13,13 @@ const fill = (id, label, value) => ({ id, kind: "action", enabled: true, action:
 const click = (id, name) => ({ id, kind: "action", enabled: true, action: "click", target: { role: "button", name } });
 const visible = (id, target) => ({ id, kind: "assert", enabled: true, property: "visibility", operator: "visible", target });
 
-export async function seedPracticeLibrary(file, origin = "http://127.0.0.1:5174") {
+export async function seedPracticeLibrary(file, local = "http://127.0.0.1:5174", sit = "http://127.0.0.1:5175") {
   const WorkspaceStore = await workspaceStore();
   const store = new WorkspaceStore(file);
   try {
     const project = store.createWorkspace("Customer Portal").id;
+    store.selectEnvironment(project, store.createEnvironment(project, { name: "LOCAL", baseUrl: local, sites: [] }));
+    store.createEnvironment(project, { name: "SIT", baseUrl: sit, sites: [] });
 
     const blockUuid = store.createBlock(project, "BLK-LOGIN", "Login");
     const block = store.saveBlock(blockUuid, {
@@ -34,7 +36,7 @@ export async function seedPracticeLibrary(file, origin = "http://127.0.0.1:5174"
     });
 
     const login = () => [
-      goto("open", `${origin}/login`),
+      goto("open", "/login"),
       {
         id: "login", kind: "block", enabled: true, occurrenceId: "login",
         blockRef: { uuid: blockUuid, revisionId: block.revisionId, id: "BLK-LOGIN", name: "Login", follow: "latest" },
@@ -47,8 +49,8 @@ export async function seedPracticeLibrary(file, origin = "http://127.0.0.1:5174"
       store.saveSnapshot(uuid, {
         schemaVersion: 1, kind: "case", uuid, id: tcid, name, revisionId: randomUUID(),
         credentials: [
-          { id: "cred_00000000000000000000000000000001", role: "username", site: origin, field: "Email" },
-          { id: "cred_00000000000000000000000000000002", role: "password", site: origin, field: "Password" },
+          { id: "cred_00000000000000000000000000000001", role: "username", site: "/", field: "Email" },
+          { id: "cred_00000000000000000000000000000002", role: "password", site: "/", field: "Password" },
         ],
         ...extra,
         sections: [{ id: "main", name: "Main", steps: [...login(), ...steps] }],
@@ -57,7 +59,7 @@ export async function seedPracticeLibrary(file, origin = "http://127.0.0.1:5174"
     };
 
     addCase("ACC-001", "Sign in", "Accounts", [visible("dashboard", { role: "heading", name: "Dashboard" })]);
-    addCase("ACC-002", "Register a customer", "Accounts", [goto("register", `${origin}/register`), visible("form", { label: "Customer name" })]);
+    addCase("ACC-002", "Register a customer", "Accounts", [goto("register", "/register"), visible("form", { label: "Customer name" })]);
     addCase("CUS-001", "Search customers", "Customers", [
       click("customers", "Customers"),
       fill("search", "Search customers", "{dataset: name}"),
@@ -69,15 +71,15 @@ export async function seedPracticeLibrary(file, origin = "http://127.0.0.1:5174"
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const [file, origin] = process.argv.slice(2);
+  const [file, local, sit] = process.argv.slice(2);
   if (file === undefined) {
-    console.error("usage: node seed-practice-library.mjs <new-file.sqlite> [practice-origin]");
+    console.error("usage: node seed-practice-library.mjs <new-file.sqlite> [local-address] [sit-address]");
     process.exit(2);
   }
   if (existsSync(file)) {
     console.error(`${file} already exists. Delete it, or name another file.`);
     process.exit(2);
   }
-  await seedPracticeLibrary(file, origin);
+  await seedPracticeLibrary(file, local, sit);
   console.log(`Wrote the practice library to ${file}`);
 }

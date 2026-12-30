@@ -16,6 +16,7 @@ import {
   saveCase,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { useEnvironment } from "../support/environments.js";
 
 let editor: RunningEditor;
 let root: string;
@@ -127,7 +128,7 @@ test("collection scopes freeze row membership and reject a stale group preview (
   const sources = () => ({
     cases: store.collectionCases(project), readRevision: (id: string) => store.readRevision(id),
     readDataset: (definition: CaseDefinition) => store.datasetFor(definition), resolveBlock: store.blockResolver(),
-    destination: () => ({ baseUrl: VITE_URL, environmentLabel: "Practice", approvedOrigins: [VITE_URL] }), launchSettings: {},
+    destination: { environmentId: "local", environmentLabel: "LOCAL", baseUrl: VITE_URL, approvedOrigins: [VITE_URL] }, launchSettings: {},
   });
   const preview = (selection: Parameters<typeof previewCollection>[0]) => previewCollection(selection, sources());
   expect(preview({ kind: "case", caseUuid: three }).rowCount).toBe(1);
@@ -142,7 +143,7 @@ test("collection scopes freeze row membership and reject a stale group preview (
 });
 
 function prepareRun(): void {
-  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+  useEnvironment(store, editor.workspaceId, `${VITE_URL}/login`);
   editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
 }
 
@@ -196,7 +197,7 @@ test.describe("typed dataset rows (ST-14.3, BLK-04)", () => {
     await expect(results).not.toContainText("{dataset:");
 
     // DATA-04: the stored occurrence keys carry the row.
-    const run = store.readRun(store.latestRun(caseUuid)!.runId)!;
+    const run = store.readRun(store.latestRun(caseUuid, editor.environmentId)!.runId)!;
     expect(run.steps.every((step) => step.occurrence.endsWith("#bruno"))).toBe(true);
   });
 
@@ -241,7 +242,7 @@ test.describe("typed dataset rows (ST-14.3, BLK-04)", () => {
     await expect(results).toContainText("Ada Fairweather");
     await expect(results).not.toContainText("Someone Else");
 
-    const run = store.readRun(store.latestRun(caseUuid)!.runId)!;
+    const run = store.readRun(store.latestRun(caseUuid, editor.environmentId)!.runId)!;
     expect(run.steps.every((step) => step.occurrence.endsWith("#ada"))).toBe(true);
     expect(JSON.stringify(run.steps)).not.toContain("Someone Else");
 
@@ -315,7 +316,7 @@ function seedBothRows() {
   const dataset = store.saveDataset(table, { schemaVersion: 1, kind: "dataset", uuid: table, id: "BUTTONS", name: "Buttons", revisionId: randomUUID(), columns: [{ name: "button", type: "text", required: true }], rows: [{ id: "missing", values: { button: "Missing button" } }, { id: "present", values: { button: "Sign in" } }] });
   const uuid = store.createCase(project, "ROWS", "Both rows");
   store.saveSnapshot(uuid, { schemaVersion: 1, kind: "case", uuid, id: "ROWS", name: "Both rows", revisionId: randomUUID(), dataset: { uuid: table, revisionId: dataset.revisionId, rows: ["missing", "present"] }, sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` }, { id: "button", kind: "assert", pauseBefore: true, property: "visibility", operator: "visible", target: { role: "button", name: "{dataset: button}" } }] }] });
-  const outcomes = () => store.listBatches(project).filter((batch) => batch.status !== "running").map((batch) => batch.rows.map((row) => [row.run?.datasetRowId, row.run?.revisionId, row.run?.steps.at(-1)?.instruction, row.run?.outcome]));
+  const outcomes = () => store.listBatches(project, editor.environmentId).filter((batch) => batch.status !== "running").map((batch) => batch.rows.map((row) => [row.run?.datasetRowId, row.run?.revisionId, row.run?.steps.at(-1)?.instruction, row.run?.outcome]));
   const revisionId = store.readActive(uuid)!.revisionId;
   const expected = [
     ["missing", revisionId, expect.stringContaining("Missing button"), "failed"],
@@ -384,14 +385,16 @@ test("a relative start without a project URL is refused by the editor and CLI, t
   const { spawnSync } = await import("node:child_process");
   const cli = () => spawnSync(process.execPath, ["packages/backend/dist/cli.js", "run", "--workspace", join(root, "workspace.sqlite"), "--case", "RELATIVE", "--out", join(root, "cli")], { encoding: "utf8" });
 
+  store.deleteEnvironment(editor.environmentId);
   await openProject(page, editor);
   await runCase(page, "RELATIVE");
-  await expect(page.getByText(/Needs destination: give this case a start page/)).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Where does this project run?" })).toBeVisible();
   const refused = cli();
   expect(refused.status, refused.stdout + refused.stderr).toBe(2);
-  expect(store.listRuns(uuid).filter((run) => run.outcome !== "blocked")).toEqual([]);
+  expect(refused.stdout).toContain("Name an environment with --environment.");
+  expect(store.listRuns(uuid)).toEqual([]);
 
-  store.setWorkspaceStartUrl(editor.workspaceId, VITE_URL);
+  useEnvironment(store, editor.workspaceId, VITE_URL);
   const before = store.listRuns(uuid).length;
   await openProject(page, editor);
   await runCase(page, "RELATIVE");

@@ -102,6 +102,7 @@ export function localize(
       roots: translated(graph.roots, translation),
       entities: graph.entities.map(({ kind, definition }) => ({ kind, definition: translated(definition, translation) })),
       assets: graph.assets,
+      environments: graph.environments,
       ...(graph.history === undefined ? {} : { history: translated(graph.history, translation) }),
       ...(graph.groups === undefined
         ? {}

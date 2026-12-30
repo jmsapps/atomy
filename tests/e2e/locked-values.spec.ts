@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { openProject, openTool, runCase } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -31,7 +31,7 @@ const blockSteps = (name: string) =>
   store.readActiveBlock(store.listCases(editor.workspaceId, { kind: "block" }).find((row) => row.name === name)!.uuid)!;
 
 async function record(path = "/login"): Promise<void> {
-  if (editor.controller.page === null) await editor.controller.openTarget(`${VITE_URL}${path}`);
+  if (editor.controller.page === null) await openAt(editor, `${VITE_URL}${path}`);
   else await target().goto(`${VITE_URL}${path}`);
   await editor.panel.press("Record");
 }

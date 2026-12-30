@@ -98,10 +98,14 @@ async function openLaunchProject(page, url) {
   await page.locator("#new-project").click();
   await page.getByLabel("Project name").fill(LAUNCH_PROJECT);
   await page.getByRole("button", { name: "Create project" }).click();
-  await chooseTool(page, "Project details");
-  await page.getByLabel("Project URL").fill(`${VITE}/login`);
-  await page.getByRole("button", { name: "Save details" }).click();
-  await page.getByText("Saved.", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: /^Environment: / }).click();
+  await page.getByRole("menuitem", { name: "Manage environments" }).click();
+  await page.getByRole("button", { name: "Add environment" }).click();
+  const adding = page.getByRole("dialog");
+  await adding.getByLabel("Name").fill("LOCAL");
+  await adding.getByLabel("Base URL").fill(VITE);
+  await adding.getByRole("button", { name: "Add environment" }).click();
+  await adding.waitFor({ state: "detached", timeout: 10_000 });
   await page.getByRole("button", { name: /^Back to/ }).click();
 }
 
@@ -118,8 +122,8 @@ async function driveEditor(url) {
     await openLaunchProject(page, url);
     await page.getByRole("button", { name: "Open browser", exact: true }).click();
     const destination = await Promise.race([opened, delay(20_000, "no page")]);
-    if (destination !== `${VITE}/login`) throw new Error(`Open browser reached ${destination}`);
-    console.log(`  opened ${VITE}/login`);
+    if (destination !== `${VITE}/`) throw new Error(`Open browser reached ${destination}`);
+    console.log(`  opened ${VITE}/`);
   } finally {
     await browser.close();
   }
@@ -186,7 +190,7 @@ async function checkSavedValues(install, workdir, state) {
   const vault = join(state, "vault");
   const keychain = join(state, "disposable.keychain-db");
   const password = randomBytes(12).toString("hex");
-  const library = join(state, "seed-practice-library.mjs.sqlite");
+  const library = join(state, "practice-library.sqlite");
   const freshLibrary = join(state, "fresh-library.sqlite");
   const mac = (chosenKeychain) => ["--vault", vault, "--keychain", chosenKeychain];
   const logs = [];
@@ -319,14 +323,13 @@ try {
   await expectBrowserRemedy(without.url);
   stop(without.child);
 
-  for (const script of ["seed-practice-library.mjs", "make-poc-store.mjs"]) {
-    await new Promise((done, failed) => {
-      const child = run("node", [join(install, "practice", "m7", script), join(state, `${script}.sqlite`), VITE], { cwd: workdir });
-      child.once("exit", (code) => (code === 0 ? done() : failed(new Error(`${script} exited ${code}`))));
-    });
-  }
-  await Promise.all(["seed-practice-library", "make-poc-store"].map((name) => access(join(state, `${name}.mjs.sqlite`))));
-  console.log("  the kit wrote its practice library and POC store");
+  const practiceLibrary = join(state, "practice-library.sqlite");
+  await new Promise((done, failed) => {
+    const child = run("node", [join(install, "practice", "m7", "seed-practice-library.mjs"), practiceLibrary, VITE], { cwd: workdir });
+    child.once("exit", (code) => (code === 0 ? done() : failed(new Error(`seed-practice-library.mjs exited ${code}`))));
+  });
+  await access(practiceLibrary);
+  console.log("  the kit wrote its practice library");
 
   if (process.platform === "darwin") await checkSavedValues(install, workdir, state);
 

@@ -2,11 +2,13 @@ import {
   ASSERT_PROPERTIES,
   OPERATOR_LABELS,
   PROPERTY_LABELS,
+  addressNotice,
   credentialReferenceId,
   isLegacyAlias,
   isPageProperty,
   needsExpected,
   operatorsFor,
+  portableStep,
   screenshotCaption,
   screenshotNote,
   type AssertProperty,
@@ -14,7 +16,8 @@ import {
   type FieldError,
   type Step,
 } from "@atomy/core";
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { BaseUrl } from "../environments/selection.js";
 import { ACTION_LABELS, VALUE_LABELS } from "./labels.js";
 
 const TARGET_ROLES = [
@@ -73,6 +76,20 @@ function Field({ label, field, errors, children }: {
   );
 }
 
+function useAddressField({ step, onChange }: Pick<OperationFieldsProps, "step" | "onChange">) {
+  const baseUrl = useContext(BaseUrl);
+  const notice = addressNotice(step);
+  return {
+    notice: notice !== null && <p className="notice warn" role="status">{notice}</p>,
+    keepPath: () => {
+      if (baseUrl === null) return;
+      const { value, expected } = portableStep(step, baseUrl);
+      if (value !== step.value) onChange({ value: value! });
+      if (expected !== step.expected) onChange({ expected: expected! });
+    },
+  };
+}
+
 function ActionFields(props: OperationFieldsProps): ReactNode {
   const { step, errors, onChange } = props;
   const action = step.action ?? "click";
@@ -104,6 +121,7 @@ function CheckFields(props: OperationFieldsProps): ReactNode {
   const property = (step.property ?? "visibility") as AssertProperty;
   const operators = operatorsFor(step);
   const known = step.operator !== undefined && operators.includes(step.operator);
+  const address = useAddressField(props);
   return (
     <>
       {!isPageProperty(property) && <TargetFields {...props} />}
@@ -156,11 +174,13 @@ function CheckFields(props: OperationFieldsProps): ReactNode {
                 type="text"
                 value={step.expected ?? ""}
                 onChange={(event) => onChange({ expected: event.target.value })}
+                onBlur={address.keepPath}
               />
             )
           }
         </Field>
       )}
+      {address.notice}
       {property === "options" && (
         <label className="check">
           <input
@@ -210,6 +230,7 @@ function TargetFields({ step, errors, onChange }: OperationFieldsProps): ReactNo
 }
 
 function ValueField({ step, errors, values, label, onChange }: OperationFieldsProps & { label: string }): ReactNode {
+  const address = useAddressField({ step, onChange });
   const reference = credentialReferenceId(step.value);
   const saved = values.filter(
     (entry, at) => entry.stored && values.findIndex((other) => other.referenceId === entry.referenceId) === at,
@@ -241,9 +262,11 @@ function ValueField({ step, errors, values, label, onChange }: OperationFieldsPr
             type="text"
             value={step.value ?? ""}
             onChange={(event) => onChange({ value: event.target.value })}
+            onBlur={address.keepPath}
           />
         )}
       </Field>
+      {address.notice}
       {step.unresolved === true && (
         <div className="notice warn stack" role="status" id="unresolved-value">
           <strong>You typed this while recording. Should it be saved with the case?</strong>

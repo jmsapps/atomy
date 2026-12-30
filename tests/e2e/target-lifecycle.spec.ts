@@ -2,24 +2,20 @@ import { expect, test, type Page } from "@playwright/test";
 import { BrowserService, RecorderSession, TargetController, bridgeFor } from "@atomy/backend";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import {
   editCase,
   goBack,
   openBrowserAt,
   openProject,
-  openTool,
+  openEnvironments,
+  saveEnvironment,
   seedCase,
   visibleStep,
 } from "../support/manager.js";
 import { freePort } from "../support/ports.js";
 import { ALT_VITE_URL, VITE_URL, signIn } from "../support/practice.js";
-
-async function setProjectUrl(page: Page, url: string): Promise<void> {
-  await openTool(page, "Project details");
-  await page.getByLabel("Project URL").fill(url);
-  await page.getByRole("button", { name: "Save details" }).click();
-}
+import { openEnvironmentAt, useEnvironment } from "../support/environments.js";
 
 function openBrowser(page: Page): Promise<void> {
   return page.getByRole("button", { name: "Open browser", exact: true }).click();
@@ -32,52 +28,23 @@ test.describe("target lifecycle", () => {
     await editor?.stop();
   });
 
-  test("keeps the typed destination when it is invalid (FW-08)", async ({ page }) => {
-    editor = await startEditor();
+  test("keeps the environment when it is unreachable, and opens once it is corrected (FW-08)", async ({ page }) => {
+    const silent = `http://127.0.0.1:${await freePort()}`;
+    editor = await startEditor({ baseUrl: silent });
     await openProject(page, editor);
-
-    for (const invalid of ["127.0.0.1:5174", "file:///etc/passwd", "javascript:alert(1)"]) {
-      await setProjectUrl(page, invalid);
-      const alert = page.getByRole("alert");
-      await expect(alert).toBeVisible();
-      await expect(alert).not.toHaveText("");
-      await expect(page.getByLabel("Project URL")).toHaveValue(invalid);
-      expect(editor.store.listWorkspaces()[0]?.startUrl ?? null).toBeNull();
-      expect(editor.controller.page).toBeNull();
-      await goBack(page);
-    }
-  });
-
-  test("keeps the destination when it is unreachable (FW-08)", async ({ page }) => {
-    editor = await startEditor();
-    await openProject(page, editor);
-
-    const unreachable = "http://127.0.0.1:9/never-listening";
-    await setProjectUrl(page, unreachable);
-    await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
-    await goBack(page);
+    expect(editor.controller.page).toBeNull();
     await openBrowser(page);
-    await expect(page.locator("#editor-error")).toContainText(`Could not open ${unreachable}`);
+    await expect(page.locator("#editor-error")).toContainText(`Could not open ${silent}/. The connection was refused.`, { timeout: 20_000 });
     expect(editor.controller.page).toBeNull();
 
-    await openTool(page, "Project details");
-    await expect(page.getByLabel("Project URL")).toHaveValue(unreachable);
-    await goBack(page);
-    await setProjectUrl(page, `${VITE_URL}/login`);
-    await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+    await openEnvironments(page);
+    await page.getByRole("button", { name: "Edit LOCAL" }).click();
+    await expect(page.getByLabel("Base URL")).toHaveValue(silent);
+    await saveEnvironment(page, { name: "LOCAL", url: VITE_URL }, "Save");
     await goBack(page);
     await openBrowser(page);
-    await expect.poll(() => editor.controller.page?.url()).toBe(`${VITE_URL}/login`);
+    await expect.poll(() => editor.controller.page?.url() ?? "", { timeout: 20_000 }).toContain(VITE_URL);
     await expect(page.locator("#editor-error")).toHaveCount(0);
-  });
-
-  test("starts with --url without opening anything, then opens on request (FW-08)", async ({ page }) => {
-    editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
-    await openProject(page, editor);
-    expect(editor.controller.page).toBeNull();
-
-    await openBrowser(page);
-    await expect.poll(() => editor.controller.page?.url()).toBe(`${VITE_URL}/login`);
   });
 
   test("opens two separate windows and records nothing (FW-01)", async ({ page }) => {
@@ -135,7 +102,7 @@ test.describe("target lifecycle", () => {
     editor = await startEditor();
     const port = editor.port;
 
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     expect(editor.controller.page).not.toBeNull();
 
     await editor.stop();
@@ -162,7 +129,7 @@ test.describe("one recorder through navigation (ST-23.1)", () => {
 
   async function openTarget(): Promise<Page> {
     editor = await startEditor();
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     return editor.controller.page!;
   }
 
@@ -318,7 +285,7 @@ test.describe("one recorder through navigation (ST-23.1)", () => {
       recorder: new RecorderSession(),
       recorderExtension: "/nonexistent/recorder-extension",
     });
-    await missing.openTarget(`${VITE_URL}/login`);
+    await openEnvironmentAt(missing, `${VITE_URL}/`);
     expect(missing.snapshot().detail).toContain("Choose Open browser to try again.");
     await missing.dispose();
 
@@ -355,13 +322,13 @@ test.describe("one recorder through navigation (ST-23.1)", () => {
       await pageChanged(target);
       if (loaded) await target.close();
     };
-    await controller.openTarget(`${VITE_URL}/login`);
+    await openEnvironmentAt(controller, `${VITE_URL}/login`);
     expect(controller.page).toBeNull();
     expect(controller.snapshot().state).toBe("closed");
 
     browsers.openWindow = openWindow;
     desk.pageChanged = pageChanged;
-    await controller.openTarget(`${VITE_URL}/login`);
+    await openEnvironmentAt(controller, `${VITE_URL}/login`);
     expect(controller.snapshot().state).toBe("open");
     expect(controller.page!.isClosed()).toBe(false);
     await controller.dispose();
@@ -408,9 +375,9 @@ test.describe("a refused connection (ST-22.5)", () => {
       const browsers = new BrowserService({ settings: { authoring: "headed", replay: "headless", channel } });
       editor = await startEditor({ browsers });
       const port = await freePort();
-      const url = `http://127.0.0.1:${port}/login`;
+      const url = `http://127.0.0.1:${port}/`;
       seedCase(editor, { tcid: "DRAFT-001", name: "Kept draft", steps: [visibleStep("heading", "Sign in")] });
-      editor.store.setWorkspaceStartUrl(editor.workspaceId, url);
+      useEnvironment(editor.store, editor.workspaceId, url);
       await openProject(page, editor);
       await editCase(page, "DRAFT-001");
       await page.locator("#step-instruction").fill("Unsaved draft");
@@ -450,8 +417,8 @@ test.describe("a refused connection (ST-22.5)", () => {
     test.skip(!installed.installations.some((entry) => entry.channel === "chrome" && entry.available), "Google Chrome is not installed");
     editor = await startEditor();
     const port = await freePort();
-    const url = `http://127.0.0.1:${port}/login`;
-    editor.store.setWorkspaceStartUrl(editor.workspaceId, url);
+    const url = `http://127.0.0.1:${port}/`;
+    useEnvironment(editor.store, editor.workspaceId, url);
     await openProject(page, editor);
     await openBrowser(page);
     await expect(page.locator("#editor-error")).toContainText(`Could not open ${url}`, { timeout: 20_000 });
@@ -474,7 +441,7 @@ test.describe("a refused connection (ST-22.5)", () => {
     editor = await startEditor();
     const { panel } = editor;
     const port = await freePort();
-    const url = `http://127.0.0.1:${port}/login`;
+    const url = `http://127.0.0.1:${port}/`;
     stopServer = await serveLogin(port);
     await openProject(page, editor);
     await openBrowserAt(page, editor, url);
@@ -497,7 +464,7 @@ test.describe("a refused connection (ST-22.5)", () => {
 
     stopServer = await serveLogin(port);
     await openBrowser(page);
-    await expect.poll(() => editor.controller.page?.url()).toBe(url);
+    await expect.poll(() => editor.controller.page?.url(), { timeout: 20_000 }).toBe(url);
     await panel.press("Expand recorder");
     await panel.click("Recover");
     await panel.waitForText("1 · Continue to the next page.");

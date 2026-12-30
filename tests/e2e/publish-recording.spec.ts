@@ -4,7 +4,7 @@ import { followsLatest, resolveInstructions } from "@atomy/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveStep, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import {
   caseRow,
   editCase,
@@ -36,7 +36,7 @@ test.afterEach(async () => {
 
 async function record(kind: "Case" | "Block" = "Case"): Promise<Page> {
   editor = await startEditor({ store });
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await editor.panel.choose("Record as", kind, "strip");
   await editor.panel.press("Record");
   return editor.controller.page!;
@@ -159,7 +159,7 @@ test.describe("reviewing and publishing in the browser (ST-23.4, REC-03, MVP-02)
   test("View in Cases reuses the open manager, and protects its unsaved changes", async ({ page }) => {
     const opened: string[] = [];
     editor = await startEditor({ store, openManager: (url) => opened.push(url) });
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     const { panel } = editor;
     const recordCase = async (name: string, block?: { readonly name: string }): Promise<void> => {
       await panel.press("Record");

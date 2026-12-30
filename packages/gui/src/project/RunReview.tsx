@@ -12,7 +12,7 @@ export function RunReview({ review, busy, running, missingValues, onApprove, onL
   onLaunch(saveDrafts: boolean): void;
   onClose(): void;
 }): ReactNode {
-  const { members, problems, approvals, missing, caseCount: cases, rowCount } = review.preview;
+  const { environment, members, problems, approvals, missing, caseCount: cases, rowCount } = review.preview;
   const drafts = members.some((member) => member.hasDraft);
   const blocked = busy || running || problems.length > 0 || cases === 0;
 
@@ -28,6 +28,7 @@ export function RunReview({ review, busy, running, missingValues, onApprove, onL
         <p>
           <strong>{caseCount(cases)}</strong>
           {rowCount !== cases && ` · ${rowCount} data rows`}
+          {` · ${environment.name} · ${environment.baseUrl}`}
         </p>
         {problems.map((problem) => <p className="error" role="alert" key={problem}>{problem}</p>)}
         <ul className="members">

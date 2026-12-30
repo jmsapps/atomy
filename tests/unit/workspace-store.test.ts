@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
 import {
   AuthenticationRefused,
   DuplicateGroupError,
@@ -14,7 +13,9 @@ import {
   StaleWriteError,
   WorkspaceStore,
   newSecretHandle,
+  type ProjectView,
 } from "@atomy/backend";
+import { useEnvironment } from "../support/environments.js";
 import {
   ancestorsOf,
   newCredentialId,
@@ -22,16 +23,14 @@ import {
   planSuite,
   type BlockDefinition,
   type CaseDefinition,
+  InvalidEnvironment,
   type CredentialReference,
 } from "@atomy/core";
-
-const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; close(): void };
-};
 
 let root: string;
 let store: WorkspaceStore;
 let workspace: string;
+let environment: string;
 
 function definitionFor(uuid: string, tcid: string, name = "Successful login"): CaseDefinition {
   return {
@@ -61,10 +60,22 @@ function definitionFor(uuid: string, tcid: string, name = "Successful login"): C
   };
 }
 
+function runIn(environmentId: string, caseUuid: string, revisionId: string, runId: string, evidencePath?: string) {
+  return {
+    runId, caseUuid, revisionId, environmentId, tcid: "LOGIN-001", caseName: "Login", environmentLabel: "LOCAL",
+    baseUrl: "http://127.0.0.1:5174", startedAt: "2026-12-29T00:00:00Z", durationMs: 1, outcome: "passed" as const,
+    reason: null, datasetRowId: null, profile: null, browser: null, blockPins: [],
+    steps: evidencePath === undefined ? [] : [
+      { occurrence: "open", stepId: "open", instruction: "Open /login.", status: "passed" as const, durationMs: 1, evidencePath },
+    ],
+  };
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "atomy-store-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
   workspace = store.createWorkspace("Practice").id;
+  environment = useEnvironment(store, workspace);
 });
 
 afterEach(() => {
@@ -522,20 +533,6 @@ describe("shared blocks live beside cases (BLK-01, BLK-04)", () => {
     ]);
     expect(usage[1]?.occurrences[0]?.pinnedRevisionId).toBe(second.revisionId);
   });
-
-  it("reads a workspace written before blocks existed", () => {
-    const legacy = join(root, "legacy.sqlite");
-    const first = new WorkspaceStore(legacy);
-    const space = first.createWorkspace("Legacy").id;
-    const uuid = first.createCase(space, "OLD-001", "Older case");
-    first.saveSnapshot(uuid, definitionFor(uuid, "OLD-001"));
-    first.close();
-
-    const reopened = new WorkspaceStore(legacy);
-    expect(reopened.listCases(space).map((row) => row.tcid)).toEqual(["OLD-001"]);
-    expect(reopened.listCases(space, { kind: "block" })).toEqual([]);
-    reopened.close();
-  });
 });
 
 describe("taking a pinned block into a workspace (IMP-05)", () => {
@@ -904,39 +901,6 @@ describe("portable revision history from the first save (ST-1.2)", () => {
     expect(edited.baseRevisionId).toBe(incoming.revisionId);
     expect(store.history(incoming.uuid)[0]?.parents).toBeNull();
   });
-
-  it("reads a store written before parent links as unknown ancestry, not as a root", () => {
-    const legacy = join(root, "legacy.sqlite");
-    const db = new DatabaseSync(legacy);
-    db.exec(`
-      CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE TABLE cases (
-        uuid TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'case',
-        tcid TEXT NOT NULL, name TEXT NOT NULL, suite TEXT, tags TEXT NOT NULL DEFAULT '',
-        archived INTEGER NOT NULL DEFAULT 0, source_snapshot TEXT, active_revision_id TEXT,
-        created_at TEXT NOT NULL, UNIQUE (workspace_id, tcid));
-      CREATE TABLE revisions (
-        revision_id TEXT PRIMARY KEY, case_uuid TEXT NOT NULL, number INTEGER NOT NULL,
-        definition TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, UNIQUE (case_uuid, number));
-      INSERT INTO workspaces VALUES ('ws', 'Legacy', '2026-01-01');
-      INSERT INTO cases (uuid, workspace_id, tcid, name, active_revision_id, created_at)
-        VALUES ('case-1', 'ws', 'LOGIN-001', 'Successful login', 'rev-1', '2026-01-01');
-      INSERT INTO revisions (revision_id, case_uuid, number, definition, created_at)
-        VALUES ('rev-1', 'case-1', 1, '{"schemaVersion":1,"kind":"case","uuid":"6f1d9c1e-0000-4000-8000-000000000001","id":"LOGIN-001","name":"Successful login","revisionId":"6f1d9c1e-0000-4000-8000-000000000002","sections":[{"id":"main","name":"Main","steps":[{"id":"open","kind":"action","enabled":true,"action":"goto","value":"/login"}]}]}', '2026-01-01');
-    `);
-    db.close();
-
-    const upgraded = new WorkspaceStore(legacy);
-    try {
-      const history = upgraded.history("case-1");
-      expect(history).toHaveLength(1);
-      expect(history[0]?.parents).toBeNull();
-      expect(history[0]?.baseRevisionId).toBeNull();
-      expect(history[0]?.active).toBe(true);
-    } finally {
-      upgraded.close();
-    }
-  });
 });
 
 describe("one project's view of the library (ST-4.1)", () => {
@@ -1068,25 +1032,6 @@ describe("project summaries and case names (ST-25.1, ST-25.2)", () => {
     expect(store.summarizeWorkspaces()[0]).toMatchObject({ id: other, cases: 0, description: "" });
   });
 
-  it("reads a store written before projects had a description or an opened date", () => {
-    const legacy = join(root, "legacy.sqlite");
-    const db = new DatabaseSync(legacy);
-    db.exec(`
-      CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
-      INSERT INTO workspaces VALUES ('ws', 'Legacy', '2026-01-01');
-    `);
-    db.close();
-
-    const upgraded = new WorkspaceStore(legacy);
-    try {
-      expect(upgraded.summarizeWorkspaces()).toEqual([
-        { id: "ws", name: "Legacy", description: "", startUrl: null, openedAt: null, cases: 0, blocks: 0, suites: 0 },
-      ]);
-    } finally {
-      upgraded.close();
-    }
-  });
-
   it("renames a saved case as a new revision and keeps the earlier one", () => {
     const uuid = store.createCase(workspace, "ACC-001", "Old name");
     store.saveSnapshot(uuid, definitionFor(uuid, "ACC-001", "Old name"), { expectedActiveRevisionId: null });
@@ -1145,7 +1090,7 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
     store.saveSnapshot(kept, definitionFor(kept, "A"));
     store.saveSnapshot(gone, definitionFor(gone, "B"));
     store.saveDraft(gone, "{}", null);
-    store.checkpointRecording(workspace, "session", "{}", gone);
+    store.checkpointRecording(workspace, environment, "session", "{}", gone);
     const both = store.saveSelectionSuite(workspace, { name: "Both", caseUuids: [kept, gone] });
     const only = store.saveSelectionSuite(workspace, { name: "Only", caseUuids: [gone] });
 
@@ -1365,7 +1310,7 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
     expect(other.groupOf(theirs)).toBeNull();
   });
 
-  it("survives a restart and reads a pre-groups workspace as Ungrouped", () => {
+  it("keeps groups through a restart and leaves a new case Ungrouped", () => {
     const project = store.project(workspace);
     const accounts = project.createGroup("Accounts");
     const uuid = project.createCase("ACC-001", "One");
@@ -1384,14 +1329,194 @@ describe("flat ordered groups inside a project (ST-4.2)", () => {
   });
 });
 
+describe("environments in a project (ENV-01, ST-28.2)", () => {
+  const SIT = { name: "SIT", baseUrl: "https://sit.example.test", sites: ["https://login.example.test"] };
+
+  it("starts a project without one and selects nothing by itself", () => {
+    const fresh = store.createWorkspace("Fresh");
+    expect(fresh.selectedEnvironmentId).toBeNull();
+    expect(store.listEnvironments(fresh.id)).toEqual([]);
+    store.createEnvironment(fresh.id, SIT);
+    expect(store.selectedEnvironment(fresh.id)).toBeNull();
+  });
+
+  it("trims names, refuses the same name in another case and frees it after deletion", () => {
+    const first = store.createEnvironment(workspace, { ...SIT, name: "  SIT " });
+    expect(store.readEnvironment(first)?.name).toBe("SIT");
+    expect(() => store.createEnvironment(workspace, { ...SIT, name: "sit" })).toThrow("SIT is already an environment");
+    expect(() => store.updateEnvironment(environment, { ...SIT, name: "Sit" })).toThrow("SIT is already an environment");
+    store.archiveEnvironment(first, true);
+    expect(() => store.createEnvironment(workspace, SIT)).toThrow("archived environment");
+    store.deleteEnvironment(first);
+    expect(store.createEnvironment(workspace, SIT)).not.toBe(first);
+  });
+
+  it.each([
+    ["an empty name", { name: "  " }],
+    ["a path", { baseUrl: "https://sit.example.test/app" }],
+    ["another scheme", { baseUrl: "ftp://sit.example.test" }],
+    ["a password", { baseUrl: "https://qa:secret@sit.example.test" }],
+    ["no scheme", { baseUrl: "sit.example.test" }],
+    ["an unsafe extra site", { sites: ["javascript:alert(1)"] }],
+  ])("refuses %s and writes nothing", (_label, wrong) => {
+    expect(() => store.createEnvironment(workspace, { ...SIT, ...wrong })).toThrow(InvalidEnvironment);
+    expect(store.listEnvironments(workspace)).toHaveLength(1);
+  });
+
+  it("changes the name and address together, keeping the identity, results, draft and revision", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Login");
+    const { revisionId } = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    store.saveDraft(uuid, "{\"unsaved\":true}", revisionId);
+    store.recordRun(runIn(environment, uuid, revisionId, "before"));
+
+    store.updateEnvironment(environment, { name: "APIC", baseUrl: "https://apic.example.test/", sites: [] });
+
+    expect(store.selectedEnvironment(workspace)).toMatchObject({ id: environment, name: "APIC", baseUrl: "https://apic.example.test", runs: 1 });
+    expect(store.latestRun(uuid, environment)).toMatchObject({ runId: "before", environmentLabel: "LOCAL", baseUrl: "http://127.0.0.1:5174" });
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(revisionId);
+    expect(store.readDraft(uuid)?.payload).toBe("{\"unsaved\":true}");
+  });
+
+  describe("sites shared between environments", () => {
+    const LOGIN = "https://login.example.test";
+    const PAY = "https://pay.example.test";
+    let sit: string;
+    const sitesOf = (id: string) => store.readEnvironment(id)!.sites;
+
+    beforeEach(() => {
+      sit = store.createEnvironment(workspace, { ...SIT, sites: [] }, { reviewed: false });
+    });
+
+    it("adds one site to every chosen environment without approving an imported one", () => {
+      store.saveSite(workspace, { site: `${LOGIN}/`, replaces: null, environmentIds: [environment, sit] });
+      expect([sitesOf(environment), sitesOf(sit)]).toEqual([[LOGIN], [LOGIN]]);
+      expect(store.readEnvironment(sit)?.reviewed).toBe(false);
+    });
+
+    it("changes the address and where it is used in one save, leaving other sites alone", () => {
+      store.saveSite(workspace, { site: LOGIN, replaces: null, environmentIds: [environment, sit] });
+      store.saveSite(workspace, { site: "https://help.example.test", replaces: null, environmentIds: [environment] });
+      store.saveSite(workspace, { site: PAY, replaces: LOGIN, environmentIds: [sit] });
+      expect([sitesOf(environment), sitesOf(sit)]).toEqual([["https://help.example.test"], [PAY]]);
+      store.removeSite(workspace, PAY);
+      expect([sitesOf(environment), sitesOf(sit)]).toEqual([["https://help.example.test"], []]);
+    });
+
+    it("skips an environment whose base URL is that site", () => {
+      store.saveSite(workspace, { site: SIT.baseUrl, replaces: null, environmentIds: [environment, sit] });
+      expect([sitesOf(environment), sitesOf(sit)]).toEqual([[SIT.baseUrl], []]);
+    });
+
+    it("refuses a page path, a repeat, no environment, another project's environment and a base URL, writing nothing", () => {
+      store.saveSite(workspace, { site: LOGIN, replaces: null, environmentIds: [sit] });
+      const other = store.createEnvironment(store.createWorkspace("Second").id, { ...SIT, sites: [] });
+      for (const [change, reason] of [
+        [{ site: `${PAY}/checkout`, environmentIds: [sit] }, "Enter only the site"],
+        [{ site: LOGIN, environmentIds: [environment] }, "already in the list"],
+        [{ site: PAY, environmentIds: [] }, "Choose at least one environment"],
+        [{ site: PAY, environmentIds: [sit, other] }, "no longer in this project"],
+        [{ site: SIT.baseUrl, environmentIds: [sit] }, "already the base URL"],
+      ] as const) {
+        expect(() => store.saveSite(workspace, { replaces: null, ...change })).toThrow(reason);
+      }
+      expect([sitesOf(environment), sitesOf(sit), sitesOf(other)]).toEqual([[], [LOGIN], []]);
+    });
+  });
+
+  it("remembers one selection per project through two restarts, with the same case ID in both", () => {
+    const other = store.createWorkspace("Second").id;
+    const sit = useEnvironment(store, other, SIT.baseUrl, { name: "SIT" });
+    for (const project of [workspace, other]) {
+      const uuid = store.createCase(project, "LOGIN-001", "Login");
+      store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    }
+    const uat = store.createEnvironment(workspace, { name: "UAT", baseUrl: "https://uat.example.test", sites: [] });
+    store.selectEnvironment(workspace, uat);
+
+    for (let restart = 0; restart < 2; restart += 1) {
+      store.close();
+      store = new WorkspaceStore(join(root, "workspace.sqlite"));
+      expect(store.selectedEnvironment(workspace)?.id).toBe(uat);
+      expect(store.selectedEnvironment(other)?.id).toBe(sit);
+      expect(store.listCases(workspace)).toHaveLength(1);
+    }
+    expect(() => store.selectEnvironment(workspace, sit)).toThrow("no longer in this project");
+  });
+
+  it("changes no case when the selection changes", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Login");
+    store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    const before = store.history(uuid);
+    store.selectEnvironment(workspace, store.createEnvironment(workspace, SIT));
+    expect(store.history(uuid)).toEqual(before);
+  });
+
+  it("archives with its history, leaves nothing selected and restores the same environment", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "Login");
+    const { revisionId } = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    store.recordRun(runIn(environment, uuid, revisionId, "kept"));
+
+    store.archiveEnvironment(environment, true);
+    expect(store.selectedEnvironment(workspace)).toBeNull();
+    expect(() => store.selectEnvironment(workspace, environment)).toThrow("is archived");
+    expect(store.findRuns(workspace, { environmentId: environment }).map((run) => run.runId)).toEqual(["kept"]);
+
+    store.archiveEnvironment(environment, false);
+    expect(store.selectedEnvironment(workspace)).toBeNull();
+    store.selectEnvironment(workspace, environment);
+    expect(store.latestRun(uuid, environment)?.runId).toBe("kept");
+  });
+
+  it("deletes only its own results and connections, and a new one with that name starts empty", () => {
+    const sit = store.createEnvironment(workspace, SIT);
+    const uuid = store.createCase(workspace, "LOGIN-001", "Login");
+    const { revisionId } = store.saveSnapshot(uuid, definitionFor(uuid, "LOGIN-001"));
+    store.recordRun(runIn(environment, uuid, revisionId, "local", "/evidence/local.png"));
+    store.recordRun(runIn(sit, uuid, revisionId, "sit", "/evidence/sit.png"));
+    const [local, other] = [store.project(workspace), store.project(workspace, sit)];
+    local.saveValue({ handle: "vault_shared", localName: "Email", role: "username", field: "Email" });
+    for (const project of [local, other]) project.bindCredential({ id: "cred_1", role: "username", site: "/", field: "Email" }, "vault_shared");
+
+    expect(store.deleteEnvironment(sit)).toEqual(["/evidence/sit.png"]);
+
+    expect(store.readRun("sit")).toBeNull();
+    expect(store.latestRun(uuid, environment)?.runId).toBe("local");
+    expect(local.listValues()).toHaveLength(1);
+    expect(local.credentialFor("cred_1", "/")?.handle).toBe("vault_shared");
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(revisionId);
+
+    const again = store.createEnvironment(workspace, SIT);
+    expect(store.latestRun(uuid, again)).toBeNull();
+    expect(store.project(workspace, again).listCredentials()).toEqual([]);
+  });
+
+  it("refuses to delete one with a run in progress or a recording waiting", () => {
+    store.createBatch({
+      batchId: "going", workspaceId: workspace, environmentId: environment, startedAt: "2026-12-29T00:00:00Z",
+      ownerPid: process.pid, frozen: "{}", rows: [],
+    });
+    expect(() => store.deleteEnvironment(environment)).toThrow("still going");
+    store.finishBatch("going", "finished", "2026-12-29T00:01:00Z");
+    store.checkpointRecording(workspace, environment, "waiting", "{}", null);
+    expect(() => store.deleteEnvironment(environment)).toThrow("unfinished recording");
+    store.discardRecording("waiting");
+    store.deleteEnvironment(environment);
+    expect(store.listEnvironments(workspace)).toEqual([]);
+  });
+});
+
 describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
   const root = mkdtempSync(join(tmpdir(), "atomy-credentials-"));
   let store: WorkspaceStore;
   let workspace: string;
+  let environment: string;
+
+  const PORTAL = "https://portal.example.test";
 
   beforeEach(() => {
     store = new WorkspaceStore(join(root, "workspace.sqlite"));
-    workspace = store.listWorkspaces()[0]?.id ?? store.createWorkspace("Practice").id;
+    workspace = store.createWorkspace("Practice").id;
+    environment = useEnvironment(store, workspace, PORTAL);
   });
 
   afterEach(() => {
@@ -1402,10 +1527,16 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
   const reference = (id: string, overrides: Partial<CredentialReference> = {}): CredentialReference => ({
     id,
     role: "username",
-    site: "https://portal.example.test",
+    site: PORTAL,
     field: "Email",
     ...overrides,
   });
+
+  function connect(project: ProjectView, needed: CredentialReference, localName: string, handle = newSecretHandle()): string {
+    project.saveValue({ handle, localName, role: needed.role, field: needed.field });
+    project.bindCredential(needed, handle);
+    return handle;
+  }
 
   const identity = (seed: string): string => newCredentialId(() => seed.repeat(32).slice(0, 32));
 
@@ -1416,7 +1547,7 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     const handle = newSecretHandle();
 
     await secrets.write(handle, "admin@example.test");
-    project.bindCredential(reference(id), { localName: "Admin email", handle });
+    connect(project, reference(id), "Admin email", handle);
 
     expect(project.listCredentials()).toEqual([
       {
@@ -1436,25 +1567,23 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     const first = identity("a");
     const second = identity("b");
 
-    project.bindCredential(reference(first), { localName: "Admin email", handle: newSecretHandle() });
-    project.bindCredential(reference(second), { localName: "Admin email", handle: newSecretHandle() });
+    connect(project, reference(first), "Admin email");
+    connect(project, reference(second), "Admin email");
 
     const entries = project.listCredentials();
     expect(entries).toHaveLength(2);
     expect(entries[0]?.handle).not.toBe(entries[1]?.handle);
-    expect(project.credentialFor(first)?.handle).not.toBe(project.credentialFor(second)?.handle);
+    expect(project.credentialFor(first, PORTAL)?.handle).not.toBe(project.credentialFor(second, PORTAL)?.handle);
   });
 
   it("keeps each project's mappings to itself", () => {
     const other = store.createWorkspace("Second project").id;
     const id = identity("a");
 
-    store.project(workspace).bindCredential(reference(id), {
-      localName: "Admin email",
-      handle: newSecretHandle(),
-    });
+    useEnvironment(store, other, PORTAL);
+    connect(store.project(workspace), reference(id), "Admin email");
 
-    expect(store.project(other).credentialFor(id)).toBeNull();
+    expect(store.project(other).credentialFor(id, PORTAL)).toBeNull();
     expect(store.project(other).listCredentials()).toEqual([]);
   });
 
@@ -1462,19 +1591,12 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     const project = store.project(workspace);
     const id = identity("a");
     const handle = newSecretHandle();
-    project.bindCredential(reference(id), { localName: "Admin email", handle });
+    connect(project, reference(id), "Admin email", handle);
 
-    project.renameCredential(id, "Portal administrator");
+    project.renameValue(handle, "Portal administrator");
 
-    expect(project.credentialFor(id)).toMatchObject({
-      localName: "Portal administrator",
-      handle,
-      referenceId: id,
-    });
-    expect(() => project.renameCredential(identity("z"), "Nothing")).toThrow(
-      "not bound in this project",
-    );
-    expect(() => project.renameCredential(id, "  ")).toThrow("needs a local name");
+    expect(project.credentialFor(id, PORTAL)).toMatchObject({ localName: "Portal administrator", handle, referenceId: id });
+    expect(() => project.renameValue(handle, "  ")).toThrow("needs a local name");
   });
 
   it("applies an update on the next use without changing the mapping", async () => {
@@ -1484,28 +1606,58 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     const handle = newSecretHandle();
 
     await secrets.write(handle, "first-value");
-    project.bindCredential(reference(id), { localName: "Admin email", handle });
+    connect(project, reference(id), "Admin email", handle);
     await secrets.write(handle, "second-value");
 
-    expect(project.credentialFor(id)?.handle).toBe(handle);
+    expect(project.credentialFor(id, PORTAL)?.handle).toBe(handle);
     expect(await secrets.use(handle)).toBe("second-value");
   });
 
-  it("revokes the mapping and hands back the entry to erase", async () => {
-    const secrets = new FakeProtectedStore();
+  it("deletes a value from every environment that used it", () => {
+    const project = store.project(workspace);
+    const sit = store.project(workspace, store.createEnvironment(workspace, { name: "SIT", baseUrl: "https://sit.example.test", sites: [] }));
+    const id = identity("a");
+    const handle = connect(project, reference(id), "Admin email");
+    sit.bindCredential(reference(id, { site: "/" }), handle);
+
+    project.deleteValue(handle);
+
+    expect(project.listValues()).toEqual([]);
+    expect(project.listCredentials()).toEqual([]);
+    expect(sit.listCredentials()).toEqual([]);
+  });
+
+  it("keeps each environment's connections apart and disconnects only one", () => {
+    const local = store.project(workspace);
+    const sit = store.project(workspace, store.createEnvironment(workspace, { name: "SIT", baseUrl: "https://sit.example.test", sites: [] }));
+    const id = identity("a");
+    const handle = connect(local, reference(id), "Admin email");
+
+    expect(sit.credentialFor(id, "/")).toBeNull();
+    expect(sit.sharedReference(handle, "/")).toBe(id);
+    sit.bindCredential(reference(id, { site: "/" }), handle);
+    expect(sit.credentialFor(id, "https://sit.example.test/login")?.handle).toBe(handle);
+    expect(local.environmentsUsing(handle).map(({ name }) => name)).toEqual(["LOCAL", "SIT"]);
+
+    sit.unlinkValue(handle);
+    expect(sit.credentialFor(id, "/")).toBeNull();
+    expect(local.credentialFor(id, PORTAL)?.handle).toBe(handle);
+    expect(sit.listValues()).toHaveLength(1);
+  });
+
+  it("follows the environment's own address when its base URL changes", () => {
     const project = store.project(workspace);
     const id = identity("a");
-    const handle = newSecretHandle();
+    const partner = "https://sign-in.example.test";
+    connect(project, reference(id), "Admin email");
+    connect(project, reference(id, { site: partner }), "Partner email");
 
-    await secrets.write(handle, "admin@example.test");
-    project.bindCredential(reference(id), { localName: "Admin email", handle });
+    store.updateEnvironment(environment, { name: "APIC", baseUrl: "https://apic.example.test", sites: [partner] });
 
-    expect(project.revokeCredential(id)).toBe(handle);
-    await secrets.erase(handle);
-
-    expect(project.credentialFor(id)).toBeNull();
-    expect(project.revokeCredential(id)).toBeNull();
-    await expect(secrets.use(handle)).rejects.toThrow("no longer stored");
+    expect(project.listCredentials().map(({ site, localName }) => [site, localName])).toEqual([
+      ["https://apic.example.test", "Admin email"],
+      [partner, "Partner email"],
+    ]);
   });
 
   it("survives a restart with the mapping intact", async () => {
@@ -1515,14 +1667,14 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     const handle = newSecretHandle();
 
     await secrets.write(handle, "admin@example.test");
-    project.bindCredential(reference(id), { localName: "Admin email", handle });
+    connect(project, reference(id), "Admin email", handle);
 
     const file = join(root, "workspace.sqlite");
     store.close();
     store = new WorkspaceStore(file);
 
     const reopened = store.project(store.listWorkspaces()[0]!.id);
-    expect(reopened.credentialFor(id)).toMatchObject({ localName: "Admin email", handle });
+    expect(reopened.credentialFor(id, PORTAL)).toMatchObject({ localName: "Admin email", handle });
     // CRED-01: an approved binding is used across restarts without a prompt.
     expect(await secrets.use(handle)).toBe("admin@example.test");
     expect(secrets.prompts).toBe(0);
@@ -1532,13 +1684,13 @@ describe("saved values bound to a project (CRED-01, ST-6.1)", () => {
     const project = store.project(workspace);
     const id = identity("a");
     const staging = "https://staging.example.test";
-    project.bindCredential(reference(id), { localName: "Admin email", handle: "vault_live" });
-    project.bindCredential(reference(id, { site: staging }), { localName: "Staging email", handle: "vault_staging" });
+    connect(project, reference(id), "Admin email", "vault_live");
+    connect(project, reference(id, { site: staging }), "Staging email", "vault_staging");
 
     expect(project.credentialFor(id, `${staging}/login`)?.handle).toBe("vault_staging");
     expect(project.credentialFor(id, "https://portal.example.test")?.handle).toBe("vault_live");
     expect(project.credentialFor(id, "https://elsewhere.example.test")).toBeNull();
-    expect(project.revokeCredential(id, staging)).toBe("vault_staging");
+    project.unlinkValue("vault_staging");
     expect(project.listCredentials().map((entry) => entry.localName)).toEqual(["Admin email"]);
   });
 
@@ -1568,10 +1720,12 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
   const root = mkdtempSync(join(tmpdir(), "atomy-recordings-"));
   let store: WorkspaceStore;
   let workspace: string;
+  let environment: string;
 
   beforeEach(() => {
     store = new WorkspaceStore(join(root, "workspace.sqlite"));
-    workspace = store.listWorkspaces()[0]?.id ?? store.createWorkspace("Practice").id;
+    workspace = store.createWorkspace("Practice").id;
+    environment = useEnvironment(store, workspace);
   });
 
   afterEach(() => {
@@ -1593,8 +1747,8 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
     });
 
   it("keeps the latest checkpoint for a session, not a pile of them", () => {
-    store.checkpointRecording(workspace, "session-1", payload(1), null);
-    store.checkpointRecording(workspace, "session-1", payload(2), null);
+    store.checkpointRecording(workspace, environment, "session-1", payload(1), null);
+    store.checkpointRecording(workspace, environment, "session-1", payload(2), null);
 
     const stored = store.listRecordings(workspace);
     expect(stored).toHaveLength(1);
@@ -1603,14 +1757,14 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
 
   it("keeps one project's recordings out of another's", () => {
     const other = store.createWorkspace("Second project").id;
-    store.checkpointRecording(workspace, "session-1", payload(1), null);
+    store.checkpointRecording(workspace, environment, "session-1", payload(1), null);
 
     expect(store.listRecordings(other)).toEqual([]);
     expect(store.listRecordings(workspace)).toHaveLength(1);
   });
 
   it("survives a restart and reads back exactly what was written", () => {
-    store.checkpointRecording(workspace, "session-1", payload(2), null);
+    store.checkpointRecording(workspace, environment, "session-1", payload(2), null);
     const file = join(root, "workspace.sqlite");
     store.close();
     store = new WorkspaceStore(file);
@@ -1637,7 +1791,7 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
         replacing: ["open-customer"],
       },
     });
-    store.checkpointRecording(workspace, "session-2", edit, "case-7");
+    store.checkpointRecording(workspace, environment, "session-2", edit, "case-7");
 
     const recovered = store.readRecording("session-2")!;
     expect(recovered.caseUuid).toBe("case-7");
@@ -1691,7 +1845,7 @@ describe("checkpointing a recording (REC-05, ST-8.2)", () => {
   });
 
   it("clears the temporary state on discard", () => {
-    store.checkpointRecording(workspace, "session-1", payload(1), null);
+    store.checkpointRecording(workspace, environment, "session-1", payload(1), null);
     store.discardRecording("session-1");
 
     expect(store.readRecording("session-1")).toBeNull();
@@ -1735,7 +1889,7 @@ describe("publishing a reviewed shared block (ST-12.3, MVP-28)", () => {
     for (const [run, item] of [["follower", follower], ["pinned", pinned]] as const) {
       store.recordRun({
         runId: run, caseUuid: item.uuid, revisionId: item.revisionId, tcid: run, caseName: run,
-        environmentLabel: "Local", baseUrl: "http://127.0.0.1", startedAt: "2026-12-22T00:00:00Z",
+        environmentId: environment, environmentLabel: "LOCAL", baseUrl: "http://127.0.0.1", startedAt: "2026-12-22T00:00:00Z",
         durationMs: 1, outcome: "failed", reason: null, datasetRowId: null, profile: null, browser: null,
         blockPins: ["use"],
         steps: [{ occurrence: `${item.uuid}/main/use/press`, stepId: "use/press", instruction: "Click Sign in.", status: "failed", durationMs: 1, blockRevisionIds: [revisionId] }],
@@ -1749,12 +1903,12 @@ describe("publishing a reviewed shared block (ST-12.3, MVP-28)", () => {
     const { follower, pinned, candidate } = seed();
     const review = store.reviewBlock(workspace, candidate);
     expect([review.following.map((row) => row.tcid), review.pinned.map((row) => row.tcid)]).toEqual([["F-1"], ["P-1"]]);
-    expect(store.latestRun(follower.uuid)?.stale).toBe(false);
+    expect(store.latestRun(follower.uuid, environment)?.stale).toBe(false);
 
     store.publishBlock(workspace, candidate, review.token);
 
-    expect(store.latestRun(follower.uuid)?.stale).toBe(true);
-    expect(store.latestRun(pinned.uuid)?.stale).toBe(false);
+    expect(store.latestRun(follower.uuid, environment)?.stale).toBe(true);
+    expect(store.latestRun(pinned.uuid, environment)?.stale).toBe(false);
     expect(store.findRuns(workspace).map((run) => [run.runId, run.stale]).sort()).toEqual([["follower", true], ["pinned", false]]);
     expect(store.readRun("follower")?.steps[0]?.instruction).toBe("Click Sign in.");
     expect(store.getCase(follower.uuid)?.activeRevisionId).toBe(follower.revisionId);
@@ -1914,5 +2068,25 @@ describe("portable revision graphs (ST-15.1, MVP-23)", () => {
       }),
     ).toThrow("is missing");
     expect(store.lineage(dependent.revisionId)).toBeNull();
+  });
+});
+
+describe("importing one case (IMP-01)", () => {
+  it("retains history and rejects a stale review or mismatched identity atomically", () => {
+    const definition: CaseDefinition = { schemaVersion: 1, kind: "case", uuid: newUuid(), revisionId: newUuid(), id: "LOGIN-001", name: "Login",
+      sections: [{ id: "login", name: "Login", steps: [] }] };
+    expect(store.importCase(workspace, definition, null)).toBe("added");
+    const reviewed = { uuid: definition.uuid, revisionId: definition.revisionId };
+    const incoming = { ...definition, revisionId: newUuid(), name: "Bob's edit" };
+    expect(store.importCase(workspace, incoming, reviewed)).toBe("replaced");
+    expect(store.readRevision(definition.revisionId)).toEqual(definition);
+    expect(() => store.importCase(workspace, { ...incoming, revisionId: newUuid() }, reviewed)).toThrow(/changed/);
+    const latest = { uuid: definition.uuid, revisionId: incoming.revisionId };
+    const unrelated = { ...definition, uuid: newUuid(), revisionId: newUuid() };
+    expect(() => store.importCase(workspace, unrelated, latest)).toThrow(/another case/);
+    expect(store.importCase(workspace, unrelated, latest, "LOGIN-002")).toBe("copied");
+    expect(store.findByTcid(workspace, "LOGIN-002")?.activeNumber).toBe(1);
+    expect(store.readActive(definition.uuid)).toEqual(incoming);
+    expect(store.history(definition.uuid)).toHaveLength(2);
   });
 });

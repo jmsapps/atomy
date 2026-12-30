@@ -3,7 +3,7 @@ import { WorkspaceStore } from "@atomy/backend";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
+import { openAt, startEditor, type RunningEditor, stopRecording } from "../support/editor.js";
 import {
   downloadRun,
   editCase,
@@ -49,7 +49,7 @@ const uuidOf = (tcid: string): string => store.findByTcid(editor.workspaceId, tc
 async function automateLoginCase(page: Page, targetUrl: string): Promise<void> {
   await seedPracticeCases(store, editor.workspaceId, await writeWorkbook(join(root, "book.xlsx"), PRACTICE_SHEETS));
   editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-  await editor.controller.openTarget(`${targetUrl}/login`);
+  await openAt(editor, `${targetUrl}/login`);
 
   await openProject(page, editor);
   await editCase(page, "LOGIN-001");
@@ -107,7 +107,7 @@ for (const target of TARGETS) {
       const moved = join(root, "elsewhere", downloaded.name);
       mkdirSync(join(root, "elsewhere"));
       copyFileSync(downloaded.path, moved);
-      const { evidencePath } = store.latestRun(uuidOf("LOGIN-001"))!.steps.find((step) => step.evidencePath !== undefined)!;
+      const { evidencePath } = store.latestRun(uuidOf("LOGIN-001"), editor.environmentId)!.steps.find((step) => step.evidencePath !== undefined)!;
       await editor.stop();
       rmSync(evidencePath!);
 
@@ -202,7 +202,7 @@ test("the run page stays put while it downloads, and explains a download that fa
   expect((await readRunWorkbook(custom)).summary[0]).toBe("OPEN-1");
   await page.unroute("**/run-workbook?*");
 
-  store.deleteRun(store.latestRun(uuidOf("OPEN-1"))!.runId);
+  store.deleteRun(store.latestRun(uuidOf("OPEN-1"), editor.environmentId)!.runId);
   await button.click();
   await expect(refused).toHaveText("That run is no longer in this project.");
 });

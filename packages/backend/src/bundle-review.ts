@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   blockReferences,
   blockUses,
@@ -23,6 +24,7 @@ import {
   type DatasetDefinition,
   type HistoryRecord,
   type IncomingComparison,
+  type IncomingEnvironment,
   type IncomingItem,
   type Side,
   type VersionedDefinition,
@@ -105,16 +107,28 @@ function comparedItems(store: WorkspaceStore, workspaceId: string, graph: GraphP
   return comparison.items;
 }
 
+function incomingEnvironments(
+  store: WorkspaceStore,
+  workspaceId: string,
+  { environments }: GraphPackage,
+): readonly IncomingEnvironment[] {
+  return environments.map((incoming) => {
+    const found = store.environmentNamed(workspaceId, incoming.name);
+    if (found === null) return { incoming, outcome: "added", current: null };
+    const current = { name: found.name, baseUrl: found.baseUrl, sites: found.sites };
+    if (found.archived) return { incoming, outcome: "archived", current };
+    const same = current.baseUrl === incoming.baseUrl && isDeepStrictEqual([...current.sites].sort(), [...incoming.sites].sort());
+    return { incoming, outcome: same ? "same" : "kept", current };
+  });
+}
+
 export function openBundle(
   store: WorkspaceStore,
   workspaceId: string,
-  received: { readonly fileName: string; readonly graph: GraphPackage; readonly notes?: readonly string[] },
+  received: { readonly fileName: string; readonly graph: GraphPackage },
 ): BundleSession {
   const graph = withoutSuites(received.graph);
-  const notes = [
-    ...(received.notes ?? []),
-    ...(graph === received.graph ? [] : ["Suites are personal, so the suites in this file were left out."]),
-  ];
+  const notes = graph === received.graph ? [] : ["Suites are personal, so the suites in this file were left out."];
   const session = { id: randomUUID(), fileName: received.fileName, graph, supplied: [], notes };
   comparedItems(store, workspaceId, localize(store, workspaceId, graph).graph, [], new Set());
   return session;
@@ -752,6 +766,7 @@ export function evaluateBundle(
     review: {
       id: session.id,
       fileName: session.fileName,
+      environments: incomingEnvironments(store, workspaceId, session.graph),
       basis: projectBasis(store, workspaceId),
       unchanged: evaluator.unchanged,
       newerHere: evaluator.newerHere,

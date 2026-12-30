@@ -16,7 +16,7 @@ instead of `node server/cli.js`.
 
 ## 1. Run a mixed selection
 
-Open **Customer Portal**. In **Cases**, select all three cases and choose **Run selected**.
+Open **Customer Portal**, which starts in `LOCAL`. In **Cases**, select all three cases and choose **Run selected**.
 Save the two values it asks for, using `qa@example.test` and `practice-password`. The first
 row of `CUS-001` fails on purpose.
 
@@ -38,7 +38,7 @@ tab at the end. Only failed steps show their screenshots in it.
 ## 4. Take it offline
 
 Stop the practice app and Atomy, move the files somewhere else and open them. The screenshots are
-inside. Search for the practice password and the account email. Neither appears.
+inside, and the details name the environment and site. Search for the practice password and the account email. Neither appears.
 
 These files are for reading. To share the tests themselves, send a
 [project bundle](case-exchange.md).

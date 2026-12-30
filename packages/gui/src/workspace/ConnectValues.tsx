@@ -2,6 +2,7 @@ import {
   isConnected,
   valueRequest,
   type CredentialEntry,
+  type SavedValueEntry,
   type MissingBinding,
   type ValueConnection,
   type ValueRequest,
@@ -15,7 +16,9 @@ type Connect = (values: readonly ValueConnection[]) => Promise<string | null>;
 
 interface Shared {
   readonly needs: readonly MissingBinding[];
+  readonly environmentName: string;
   readonly entries: readonly CredentialEntry[];
+  readonly values: readonly SavedValueEntry[];
   readonly vault: VaultView;
   readonly vaultNotice: ReactNode;
   readonly busy: boolean;
@@ -26,7 +29,7 @@ function keyOf({ referenceId, site }: MissingBinding): string {
   return `${referenceId} ${site}`;
 }
 
-function ValuesForm({ needs, entries, vault, vaultNotice, busy, required, action, cancel, onConnect, onDone, onCancel }: Shared & {
+function ValuesForm({ needs, entries, values, vault, vaultNotice, busy, required, action, cancel, onConnect, onDone, onCancel }: Shared & {
   required: boolean;
   action: string;
   cancel: string;
@@ -34,11 +37,11 @@ function ValuesForm({ needs, entries, vault, vaultNotice, busy, required, action
   onCancel(): void;
 }): ReactNode {
   const form = useRef<HTMLFormElement>(null);
-  const [, noteInput] = useReducer((count: number) => count + 1, 0);
+  const [, noteChange] = useReducer((count: number) => count + 1, 0);
   const [complete, setComplete] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const waiting = needs.filter((need) => !isConnected(need, entries));
-  const requests: readonly ValueRequest[] = waiting.map((need) => valueRequest(keyOf(need), need, entries));
+  const requests: readonly ValueRequest[] = waiting.map((need) => valueRequest(keyOf(need), need, entries, values));
 
   useLayoutEffect(() => {
     if (form.current === null) return;
@@ -61,7 +64,7 @@ function ValuesForm({ needs, entries, vault, vaultNotice, busy, required, action
   };
 
   return (
-    <form ref={form} className="stack connect-values" onInput={noteInput} onSubmit={(event) => void submit(event)}>
+    <form ref={form} className="stack connect-values" onChange={noteChange} onSubmit={(event) => void submit(event)}>
       {vaultNotice}
       {refusal !== null && <p className="error" role="alert">{refusal}</p>}
       {requests.length === 0 ? (
@@ -77,16 +80,19 @@ function ValuesForm({ needs, entries, vault, vaultNotice, busy, required, action
   );
 }
 
-export function ConnectValuesDialog({ onClose, ...shared }: Shared & { onClose(): void }): ReactNode {
+export function ConnectValuesDialog({ onDone, onClose, ...shared }: Shared & {
+  onDone(): void;
+  onClose(): void;
+}): ReactNode {
   const sites = new Set(shared.needs.map(({ site }) => site));
   return (
-    <Dialog title="Connect saved values" onClose={onClose}>
+    <Dialog title={`Connect saved values in ${shared.environmentName}`} onClose={onClose}>
       <ValuesForm
         {...shared}
         required={false}
         action={sites.size > 1 ? "Confirm for these sites" : "Confirm for this site"}
         cancel="Cancel"
-        onDone={onClose}
+        onDone={onDone}
         onCancel={onClose}
       />
     </Dialog>
@@ -100,7 +106,7 @@ export function RunValuesPanel({ onRun, onCancel, ...shared }: Shared & {
   return (
     <section className="panel" aria-labelledby="missing-values-title">
       <h2 id="missing-values-title">Saved values this run needs</h2>
-      <p>These aren’t in your vault for this site. Connecting them here fixes every test that uses them.</p>
+      <p>These aren’t connected in {shared.environmentName}. Connecting them here fixes every test that uses them there.</p>
       <ValuesForm {...shared} required action="Continue run" cancel="Cancel run" onDone={onRun} onCancel={onCancel} />
     </section>
   );

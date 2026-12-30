@@ -9,6 +9,7 @@ import { startEditor, type RunningEditor } from "../support/editor.js";
 import { downloadRun, expectOutcome, openProject, runCase } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { readRunWorkbook } from "../support/run-workbook.js";
+import { useEnvironment } from "../support/environments.js";
 
 let editor: RunningEditor;
 let root: string;
@@ -119,7 +120,7 @@ test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-agree-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
   editor = await startEditor({ store });
-  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+  useEnvironment(store, editor.workspaceId, `${VITE_URL}/login`);
   editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
 });
 
@@ -178,7 +179,7 @@ test("UI, run events and the downloaded workbook agree on a nested case (ST-17.1
     );
 
   // --- 2. the run events ----------------------------------------------------
-  const stored = store.readRun(store.latestRun(caseUuid)!.runId)!;
+  const stored = store.readRun(store.latestRun(caseUuid, editor.environmentId)!.runId)!;
   const eventInstructions = stored.steps.map((step) => step.instruction);
 
   expect(uiRows).toEqual(eventInstructions);

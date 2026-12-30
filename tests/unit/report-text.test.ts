@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { actualResultFor, actualResultForRows } from "@atomy/backend";
 import type { StoredRun, StoredRunStep } from "@atomy/backend";
+import { useEnvironment } from "../support/environments.js";
 
 function step(over: Partial<StoredRunStep>): StoredRunStep {
   return {
@@ -127,6 +128,7 @@ describe("a report describes the run that happened (ST-11.1)", () => {
     const store = new WorkspaceStore(join(root, "workspace.sqlite"));
     try {
       const workspace = store.createWorkspace("Practice").id;
+      const environment = useEnvironment(store, workspace);
       const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
       const definition = {
         schemaVersion: 1,
@@ -161,6 +163,7 @@ describe("a report describes the run that happened (ST-11.1)", () => {
         tcid: "LOGIN-001",
         caseName: "Successful login",
         revisionId: saved.revisionId,
+        environmentId: environment,
         environmentLabel: "Practice",
         baseUrl: "http://127.0.0.1:5174",
         startedAt: "2026-12-17T10:00:00.000Z",

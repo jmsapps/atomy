@@ -7,15 +7,18 @@ import { freezePlan, manualRows, type BlockDefinition, type CaseDefinition, type
 import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readRunWorkbook } from "../support/run-workbook.js";
+import { useEnvironment } from "../support/environments.js";
 
 let root: string;
 let store: WorkspaceStore;
 let workspace: string;
+let environment: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "atomy-selection-"));
   store = new WorkspaceStore(":memory:");
   workspace = store.createWorkspace("Practice").id;
+  environment = useEnvironment(store, workspace, "http://127.0.0.1:4173");
 });
 
 afterEach(() => {
@@ -42,7 +45,7 @@ function addCase(tcid: string, group: string, data?: Omit<DatasetDefinition, "re
 }
 
 function batchRuns(batchId: string): RunSource[] {
-  return store.listBatches(workspace).find((batch) => batch.batchId === batchId)!.rows.map((row) => selectRun(store, workspace, row.run!.runId));
+  return store.listBatches(workspace, environment).find((batch) => batch.batchId === batchId)!.rows.map((row) => selectRun(store, workspace, row.run!.runId));
 }
 
 const exported = async (source: RunSource) => readRunWorkbook(await writeRunWorkbook(source));
@@ -58,11 +61,12 @@ describe("one run of a saved batch (RUN-03, ST-19.2, ST-27.2)", () => {
     const batch = await runBatch({
       store,
       workspaceId: workspace,
+      environmentId: environment,
       frozen: "{}",
       signal: stop.signal,
       artifactsRoot: join(root, "runs"),
       members: [second, first, third].map((definition) => ({
-        plan: freezePlan(definition, { baseUrl: "http://127.0.0.1:4173", resolveBlock: store.blockResolver() }),
+        plan: freezePlan(definition, { baseUrl: "http://127.0.0.1:4173", environmentId: environment, environmentLabel: "LOCAL", resolveBlock: store.blockResolver() }),
         groupName: "Before",
         ...(definition === second ? { blockedReason: "No approval." } : {}),
       })),
@@ -107,7 +111,7 @@ describe("one run of a saved batch (RUN-03, ST-19.2, ST-27.2)", () => {
     const definition = addCase("A-001", store.createGroup(workspace, "Here"));
     const batch = await runPlans([plan(definition)]);
     const other = store.createWorkspace("Other").id;
-    const runId = store.listBatches(workspace)[0]!.rows[0]!.run!.runId;
+    const runId = store.listBatches(workspace, environment)[0]!.rows[0]!.run!.runId;
     expect(() => selectRun(store, other, runId)).toThrow("That run is no longer in this project.");
   });
 });
@@ -146,7 +150,7 @@ function saveSteps(definition: CaseDefinition, steps: readonly Step[]): CaseDefi
 }
 
 function plan(definition: CaseDefinition): RunPlan {
-  return freezePlan(definition, { baseUrl: "http://127.0.0.1:4173", resolveBlock: store.blockResolver() });
+  return freezePlan(definition, { baseUrl: "http://127.0.0.1:4173", environmentId: environment, environmentLabel: "LOCAL", resolveBlock: store.blockResolver() });
 }
 
 function runPlans(
@@ -158,6 +162,7 @@ function runPlans(
   return runBatch({
     store,
     workspaceId: workspace,
+    environmentId: environment,
     frozen: JSON.stringify({ plans }),
     artifactsRoot: join(root, "runs"),
     ...(signal === undefined ? {} : { signal }),
@@ -271,7 +276,7 @@ describe("a cancelled batch (ST-22.4)", () => {
       return unstartedRecord(planned, "the run was cancelled", "cancelled");
     }, stop.signal);
 
-    const batch = store.listBatches(workspace)[0]!;
+    const batch = store.listBatches(workspace, environment)[0]!;
     expect(result.outcome).toBe("cancelled");
     expect([batch.status, batch.cancelledDispatch]).toEqual(["cancelled", true]);
     expect(batch.rows.map((row) => row.run?.outcome)).toEqual(
@@ -287,6 +292,6 @@ describe("a cancelled batch (ST-22.4)", () => {
       return unstartedRecord(planned, "", "passed");
     }, stop.signal);
     expect(result.outcome).toBe("passed");
-    expect(store.listBatches(workspace)[0]!.status).toBe("finished");
+    expect(store.listBatches(workspace, environment)[0]!.status).toBe("finished");
   });
 });

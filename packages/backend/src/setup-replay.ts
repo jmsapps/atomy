@@ -47,6 +47,7 @@ export interface SetupValues {
 export interface SetupReplay {
   readonly page: Page;
   readonly baseUrl: string;
+  readonly credentialSites: Readonly<Record<string, string>>;
   readonly steps: readonly PlannedStep[];
   readonly signal: AbortSignal;
   approves(url: string): boolean;
@@ -87,6 +88,7 @@ async function runCredentialStep(setup: SetupReplay, planned: PlannedStep, refer
       page,
       baseUrl,
       credentials: values,
+      credentialSites: setup.credentialSites,
       timeoutMs: STEP_TIMEOUT_MS,
       beforeFill: async () => {
         if (waitedOn !== null && (await documentOf(page)) !== waitedOn) {

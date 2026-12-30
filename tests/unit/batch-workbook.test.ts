@@ -20,6 +20,7 @@ import { freezePlan, type CaseDefinition, type RunPlan, type Step } from "@atomy
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readBatchWorkbook } from "../support/batch-workbook.js";
 import { readRunWorkbook } from "../support/run-workbook.js";
+import { useEnvironment } from "../support/environments.js";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof Database };
 const HEADERS = ["TCID", "Req ID", "Test case name", "Description", "Pre-condition", "Test steps", "Expected", "Actual Result"];
@@ -31,11 +32,13 @@ const PIXEL = Buffer.from(
 let root: string;
 let store: WorkspaceStore;
 let project: string;
+let environment: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "atomy-batch-"));
   store = new WorkspaceStore(":memory:");
   project = store.createWorkspace("Customer: Portal").id;
+  environment = useEnvironment(store, project);
 });
 
 afterEach(() => {
@@ -84,7 +87,7 @@ function withRows(tcid: string, group: string): Member {
 }
 
 function plansOf({ definition, group }: Member): { plan: RunPlan; groupName: string }[] {
-  const destination = { baseUrl: "http://127.0.0.1:5174", resolveBlock: store.blockResolver() };
+  const destination = { baseUrl: "http://127.0.0.1:5174", environmentId: environment, environmentLabel: "LOCAL", resolveBlock: store.blockResolver() };
   const wanted = new Set(definition.dataset?.rows);
   const rows = (store.datasetFor(definition)?.rows ?? []).filter((row) => wanted.has(row.id));
   const plans = rows.length === 0 ? [freezePlan(definition, destination)] : rows.map((row) => freezePlan(definition, { ...destination, row }));
@@ -111,7 +114,7 @@ function fail(plan: RunPlan, evidencePath?: string): RunRecord {
 
 async function run(members: readonly Member[], result: (plan: RunPlan) => RunRecord = pass, signal?: AbortSignal): Promise<string> {
   const { batchId } = await runBatch({
-    store, workspaceId: project, frozen: "{}", artifactsRoot: join(root, "runs"),
+    store, workspaceId: project, environmentId: environment, frozen: "{}", artifactsRoot: join(root, "runs"),
     ...(signal === undefined ? {} : { signal }),
     members: members.flatMap(plansOf),
     run: async (plan) => result(plan),
@@ -217,22 +220,6 @@ describe("one workbook for a run of several cases (XLSX-01, ST-27.6)", () => {
     for (const path of [root, homedir(), process.cwd()]) expect(workbook.everything.includes(path)).toBe(false);
   });
 
-  it("exports a run saved before group order was recorded, in the order its groups ran", async () => {
-    const file = join(root, "older.sqlite");
-    store.close();
-    store = new WorkspaceStore(file);
-    project = store.createWorkspace("Older").id;
-    const [first, second] = ["First", "Second"].map((name) => store.createGroup(project, name)) as [string, string];
-    const batchId = await run([addCase("LOOSE", null), addCase("B-2", second), addCase("A-1", first)]);
-    store.close();
-    const older = new DatabaseSync(file);
-    older.exec("ALTER TABLE batches DROP COLUMN group_order");
-    older.close();
-    store = new WorkspaceStore(file);
-
-    expect((await exported(batchId)).sheets).toEqual(["Second", "First", "Ungrouped", "Run details"]);
-  });
-
   it("says when a result is no longer kept instead of calling it not executed", async () => {
     const group = store.createGroup(project, "Accounts");
     const batchId = await run([addCase("A-1", group), withRows("B-2", group)]);
@@ -258,7 +245,7 @@ describe("one workbook for a run of several cases (XLSX-01, ST-27.6)", () => {
     let during: unknown;
     await run([rows, addCase("C-3", group)], (plan) => {
       try {
-        selectBatch(store, project, store.listBatches(project)[0]!.batchId);
+        selectBatch(store, project, store.listBatches(project, environment)[0]!.batchId);
       } catch (cause) {
         during = cause;
       }

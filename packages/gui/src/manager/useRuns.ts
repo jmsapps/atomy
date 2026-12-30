@@ -32,6 +32,7 @@ export interface CaseRun {
 export interface BatchRun {
   readonly kind: "batch";
   readonly batchId: string | null;
+  readonly environment: RunEnvironment | null;
 }
 
 export type RunView = CaseRun | BatchRun;
@@ -48,8 +49,15 @@ export interface CollectionReview {
   readonly preview: CollectionPreviewEvent;
 }
 
+export interface RunEnvironment {
+  readonly id: string;
+  readonly name: string;
+  readonly baseUrl: string;
+}
+
 export interface LiveRun {
   readonly projectId: string | null;
+  readonly environment: RunEnvironment | null;
   readonly target: RunTarget | null;
   readonly throughStepId: string | null;
 }
@@ -113,6 +121,7 @@ function isClear(preview: CollectionPreviewEvent): boolean {
 
 export function useRuns(server: Server, options: {
   projectId: string | null;
+  environment: RunEnvironment | null;
   showing: string;
   cases: readonly LibraryCaseRow[];
   onShow(place: "run" | "batch", instead?: "run" | "batch"): void;
@@ -130,11 +139,12 @@ export function useRuns(server: Server, options: {
   latest.current = options;
   const { send, sendQuietly, setError } = server;
 
+  useEffect(() => setView(null), [options.projectId]);
+
   useEffect(() => {
-    setView(null);
     setReview(null);
     setImported(null);
-  }, [options.projectId]);
+  }, [options.projectId, options.environment?.id]);
 
   const targetOf = (summary: RunSummaryMessage): RunTarget => {
     const row = latest.current.cases.find((entry) => entry.uuid === summary.caseUuid);
@@ -182,7 +192,7 @@ export function useRuns(server: Server, options: {
         if (launchedBatch.current === event.batchId) return;
         launchedBatch.current = event.batchId;
         latest.current.onShow("batch", "run");
-        return setView({ kind: "batch", batchId: event.batchId });
+        return setView({ kind: "batch", batchId: event.batchId, environment: live?.environment ?? null });
       case "batches": {
         const batch = event.batches.find((entry) => entry.batchId === launchedBatch.current);
         if (batch === undefined || batch.finishedAt === null) return;
@@ -214,8 +224,8 @@ export function useRuns(server: Server, options: {
       if (reply.ok) latest.current.onShow("run", replacingBatch ? "batch" : undefined);
     });
 
-  const track = async (body: CommandBody, started: Omit<LiveRun, "projectId">): Promise<void> => {
-    setLive({ projectId: latest.current.projectId, ...started });
+  const track = async (body: CommandBody, started: Pick<LiveRun, "target" | "throughStepId">): Promise<void> => {
+    setLive({ projectId: latest.current.projectId, environment: latest.current.environment, ...started });
     launched.current = true;
     setError("");
     const reply: Reply = await sendQuietly(body);
@@ -271,7 +281,7 @@ export function useRuns(server: Server, options: {
   const launch = (token: string): void => {
     if (launched.current) return;
     setReview(null);
-    setView({ kind: "batch", batchId: null });
+    setView({ kind: "batch", batchId: null, environment: latest.current.environment });
     latest.current.onShow("batch");
     void track({ type: "launch-collection", token, runSavedDrafts: true }, { target: null, throughStepId: null });
   };
@@ -345,12 +355,12 @@ export function useRuns(server: Server, options: {
     },
     cancel: () => void sendQuietly({ type: "cancel-run" }),
     openRun: (runId) => openRun(runId),
-    returnToBatch: (batchId) => setView({ kind: "batch", batchId }),
+    returnToBatch: (batchId) => setView({ kind: "batch", batchId, environment: null }),
     showLive: () => {
       if (live === null) return;
       const { target, throughStepId } = live;
       if (target === null || launchedBatch.current !== null) {
-        setView({ kind: "batch", batchId: launchedBatch.current });
+        setView({ kind: "batch", batchId: launchedBatch.current, environment: live.environment });
         return latest.current.onShow("batch");
       }
       setView((held) =>
@@ -361,7 +371,7 @@ export function useRuns(server: Server, options: {
       latest.current.onShow("run");
     },
     openBatch: (batchId) => {
-      setView({ kind: "batch", batchId });
+      setView({ kind: "batch", batchId, environment: null });
       latest.current.onShow("batch");
     },
   };

@@ -99,31 +99,42 @@ export function CaseRuns({ row, runs, busy, onFind, onOpen }: {
       {listed.length === 0 ? (
         <section className="sheet pad" id="runs-empty"><h3>No runs to show</h3></section>
       ) : (
-        <ul className="sheet rows" aria-label="Past runs">
-          {listed.map((run) => {
-            const started = new Date(run.startedAt).toLocaleString();
-            return (
-              <li className="row" key={run.runId}>
-                <strong className="grow">
-                  {started}
-                  {run.datasetRowId != null && <small>Row {run.datasetRowId}</small>}
-                </strong>
-                <small>{run.environmentLabel}</small>
-                <VerdictBadge outcome={run.outcome} stale={run.stale} explanation={run.explanation} />
-                <button
-                  type="button"
-                  className="ghost compact"
-                  aria-label={`Open run from ${started}`}
-                  disabled={busy}
-                  onClick={() => onOpen(run.runId)}
-                >
-                  Open <Icon name="right" />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <RunRows runs={listed} busy={busy} onOpen={onOpen} />
       )}
     </div>
+  );
+}
+
+export function RunRows({ runs, busy, named = false, onOpen }: {
+  runs: readonly RunSummaryMessage[];
+  busy: boolean;
+  named?: boolean;
+  onOpen(runId: string): void;
+}): ReactNode {
+  return (
+    <ul className="sheet rows" aria-label="Past runs">
+      {runs.map((run) => {
+        const started = new Date(run.startedAt).toLocaleString();
+        return (
+          <li className="row" key={run.runId}>
+            <strong className="grow">
+              {named ? `${run.tcid} · ${started}` : started}
+              {run.datasetRowId != null && <small>Row {run.datasetRowId}</small>}
+            </strong>
+            <small>{run.environmentLabel}</small>
+            <VerdictBadge outcome={run.outcome} stale={run.stale} explanation={run.explanation} />
+            <button
+              type="button"
+              className="ghost compact"
+              aria-label={`Open run from ${started}`}
+              disabled={busy}
+              onClick={() => onOpen(run.runId)}
+            >
+              Open <Icon name="right" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

@@ -17,6 +17,7 @@ import {
   stepRows,
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { useEnvironment } from "../support/environments.js";
 
 let editor: RunningEditor;
 let root: string;
@@ -149,7 +150,7 @@ test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-nested-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
   editor = await startEditor({ store });
-  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+  useEnvironment(store, editor.workspaceId, `${VITE_URL}/login`);
 });
 
 test.afterEach(async () => {

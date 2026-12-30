@@ -1,5 +1,10 @@
 import type { CommandBody, LibraryCaseRow, MissingBinding, ValueConnection } from "@atomy/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { EnvironmentBar } from "./environments/EnvironmentBar.js";
+import { EnvironmentSetup } from "./environments/EnvironmentSetup.js";
+import { EnvironmentsPage } from "./environments/EnvironmentsPage.js";
+import { BaseUrl, selectedEnvironment } from "./environments/selection.js";
+import { useEnvironmentGate } from "./environments/useEnvironmentGate.js";
 import { CaseEditor, type EditorFocus } from "./editor/CaseEditor.js";
 import type { Address } from "./manager/addresses.js";
 import { useAddress } from "./manager/useAddress.js";
@@ -38,6 +43,7 @@ const BACK_TO: Record<Place, string> = {
   cases: "Back to cases",
   blocks: "Back to blocks",
   suites: "Back to suites",
+  environments: "Back to environments",
   details: "Back to project details",
   values: "Back to saved values",
   data: "Back to datasets",
@@ -90,13 +96,17 @@ export function EditorApp(): ReactNode {
     back();
   };
 
+  const environment = selectedEnvironment(project.current);
   const runs = useRuns(server, {
     projectId,
+    environment,
     showing: place,
     cases: project.cases,
     onShow: (next, instead) => void navigate(next, instead === undefined ? undefined : { without: instead }),
     onRefused: () => void server.sendQuietly({ type: "list-credentials" }),
   });
+  const gate = useEnvironmentGate(project.current, attempt);
+  const { whenReady } = gate;
   const { view: run } = runs;
   const batchId = run?.kind === "batch" ? run.batchId : null;
 
@@ -159,7 +169,9 @@ export function EditorApp(): ReactNode {
   );
 
   const connection = {
-    entries: project.values,
+    environmentName: environment?.name ?? "",
+    entries: project.entries,
+    values: project.values,
     vault: project.vault,
     vaultNotice,
     busy,
@@ -183,10 +195,11 @@ export function EditorApp(): ReactNode {
     />
   );
 
-  const closeConnecting = (caseUuid: string): void => {
+  const closeConnecting = (caseUuid: string, connected: boolean): void => {
     setConnecting(null);
     window.requestAnimationFrame(() => {
-      if (document.activeElement !== document.body && document.activeElement !== null) return;
+      const holdsFocus = document.activeElement !== document.body && document.activeElement !== null;
+      if (!connected && holdsFocus) return;
       const next =
         document.getElementById(`details-${caseUuid}`) ??
         document.querySelector<HTMLElement>("#case-editor [role='option'][aria-selected='true']") ??
@@ -305,6 +318,9 @@ export function EditorApp(): ReactNode {
     void navigate(next);
   };
   const recorderMode = editing.recorder?.mode;
+  const environmentLocked = recorderMode !== undefined && recorderMode !== "idle";
+  const environmentNamed = (id: string): string =>
+    project.current?.environments.find((entry) => entry.id === id)?.name ?? "another environment";
   const interruptedEdits = project.recordings.flatMap((recording) => {
     const row = project.cases.find((entry) => entry.uuid === recording.caseUuid);
     return row === undefined ? [] : [{ ...recording, row }];
@@ -312,9 +328,12 @@ export function EditorApp(): ReactNode {
 
   const casesPage = (): ReactNode => (
     <>
-      {interruptedEdits.map(({ sessionId, row }) => (
+      {interruptedEdits.map(({ sessionId, environmentId, row }) => (
         <div className="notice warn split interrupted" role="status" key={sessionId}>
-          <span>A recording for {row.tcid} was interrupted.</span>
+          <span>
+            A recording for {row.tcid} was interrupted.
+            {environmentId !== environment?.id && ` Switch to ${environmentNamed(environmentId)} to review it.`}
+          </span>
           <span className="flex">
             <button
               type="button"
@@ -327,7 +346,7 @@ export function EditorApp(): ReactNode {
             <button
               type="button"
               className="compact"
-              disabled={busy}
+              disabled={busy || environmentId !== environment?.id}
               onClick={() => void openEditor(row.uuid).then(() => editing.recoverEdit(sessionId))}
             >
               Review
@@ -351,9 +370,9 @@ export function EditorApp(): ReactNode {
         running={runs.running}
         onView={cases.change}
         onSelect={setSelected}
-        onRun={runs.runCase}
-        onRunMany={runs.runMany}
-        onReview={runs.reviewMany}
+        onRun={(row) => whenReady(() => runs.runCase(row))}
+        onRunMany={(selection) => whenReady(() => runs.runMany(selection))}
+        onReview={(selection) => whenReady(() => runs.reviewMany(selection))}
         onSaveSuite={(name, caseUuids) => attempt({ type: "save-selection-suite", name, caseUuids })}
         onEdit={(caseUuid, stepId) => void openEditor(caseUuid, stepId === undefined ? undefined : { stepId })}
         onRename={(caseUuid, name) => attempt({ type: "rename-case", caseUuid, name })}
@@ -397,13 +416,15 @@ export function EditorApp(): ReactNode {
           busy={busy}
           running={runs.running}
           onRun={(suite) =>
-            runs.runMany({
-              kind: "suite",
-              suiteUuid: suite.uuid,
-              entries: suite.entries.map(({ caseUuid, revisionId, follow }) =>
-                follow === true ? { caseUuid } : { caseUuid, revisionId },
-              ),
-            })
+            whenReady(() =>
+              runs.runMany({
+                kind: "suite",
+                suiteUuid: suite.uuid,
+                entries: suite.entries.map(({ caseUuid, revisionId, follow }) =>
+                  follow === true ? { caseUuid } : { caseUuid, revisionId },
+                ),
+              }),
+            )
           }
           onSave={(suite, name, caseUuids) =>
             attempt({
@@ -484,9 +505,18 @@ export function EditorApp(): ReactNode {
           project={current}
           current={place}
           recording={recorderMode === "recording" ? "Recording" : recorderMode === "paused" ? "Paused" : null}
-          canOpenBrowser={connected && !busy && !runs.running}
+          environment={
+            <EnvironmentBar
+              project={current}
+              locked={environmentLocked}
+              connected={connected}
+              canOpenBrowser={connected && !busy && !runs.running}
+              onSelect={(environmentId) => void send({ type: "select-environment", environmentId })}
+              onManage={() => void navigate("environments")}
+              onOpenBrowser={() => whenReady(() => void send({ type: "open-browser" }))}
+            />
+          }
           onBack={() => void goBack()}
-          onOpenBrowser={() => void send({ type: "open-browser" })}
           onTool={(next) => void navigate(next)}
           onTab={(tab) => go(tab, { from: ["projects"] })}
         >
@@ -495,7 +525,7 @@ export function EditorApp(): ReactNode {
               <span>
                 {runs.live.projectId !== projectId
                   ? "A run in another project is still going."
-                  : `${runs.live.target?.tcid ?? "A run"} is ${runs.paused === null ? "still running" : "paused"}.`}
+                  : `${runs.live.target?.tcid ?? "A run"} is ${runs.paused === null ? "still running" : "paused"} in ${runs.live.environment?.name ?? "this project"}.`}
               </span>
               <span className="flex">
                 {runs.live.projectId === projectId && (
@@ -510,6 +540,12 @@ export function EditorApp(): ReactNode {
       );
     }
     switch (place) {
+      case "environments":
+        return tool({
+          title: "Environments",
+          subtitle: current.name,
+          children: <EnvironmentsPage key={current.id} project={current} server={server} attempt={attempt} onOpenRun={runs.openRun} />,
+        });
       case "details":
         return tool({
           title: "Project details",
@@ -517,12 +553,11 @@ export function EditorApp(): ReactNode {
             <ProjectDetails
               key={current.id}
               project={current}
-              onSave={async ({ name, description, url }) =>
+              onSave={async ({ name, description }) =>
                 (name === current.name ? null : await attempt({ type: "rename-project", projectId: current.id, name })) ??
                 (description === current.description
                   ? null
-                  : await attempt({ type: "describe-project", projectId: current.id, description })) ??
-                (url === (current.startUrl ?? "") ? null : await attempt({ type: "set-project-url", url }))
+                  : await attempt({ type: "describe-project", projectId: current.id, description }))
               }
             />
           ),
@@ -532,7 +567,9 @@ export function EditorApp(): ReactNode {
           children: (
             <SavedValuesPage
               projectName={current.name}
-              entries={project.values}
+              environmentName={environment?.name ?? null}
+              entries={project.entries}
+              values={project.values}
               ready={project.vault.state === "ready"}
               authenticates={project.authenticates}
               notice={vaultNotice}
@@ -566,6 +603,7 @@ export function EditorApp(): ReactNode {
       case "runs":
         return tool({
           title: "Run history",
+          subtitle: environment?.name,
           children: (
             <BatchList
               batches={project.batches.filter((batch) => new Set(batch.rows.map((row) => row.caseUuid)).size > 1)}
@@ -585,9 +623,10 @@ export function EditorApp(): ReactNode {
           ? null
           : tool({
               title: "Run history",
-              subtitle: `${subjectRow.tcid} · ${subjectRow.name}`,
+              subtitle: [subjectRow.tcid, subjectRow.name, ...(environment === null ? [] : [environment.name])].join(" · "),
               children: (
                 <CaseRuns
+                  key={environment?.id}
                   row={subjectRow}
                   runs={project.runs}
                   busy={busy}
@@ -631,6 +670,8 @@ export function EditorApp(): ReactNode {
           <BatchPage
             key={openBatchId}
             batch={batch}
+            environment={run.kind === "batch" ? run.environment : null}
+            running={runs.running}
             progress={live ? project.progress : null}
             shown={shownOutcome}
             back={BACK_TO[previous]}
@@ -645,6 +686,7 @@ export function EditorApp(): ReactNode {
         return run?.kind !== "case" ? null : (
           <RunPage
             run={run}
+            environment={runs.live?.environment ?? null}
             running={runs.running}
             paused={runs.paused}
             busy={busy}
@@ -664,9 +706,9 @@ export function EditorApp(): ReactNode {
           <CaseEditor
             key={editing.shared?.block.uuid ?? editing.openCase?.uuid ?? "case"}
             server={server}
-            editing={editing}
+            editing={{ ...editing, recordAt: (at) => whenReady(() => editing.recordAt(at)) }}
             blocks={project.blocks}
-            values={project.values}
+            values={project.entries}
             groupName={project.groups.find((group) => group.id === row?.groupId)?.name ?? "Ungrouped"}
             back={BACK_TO[previous]}
             running={runs.running}
@@ -678,7 +720,8 @@ export function EditorApp(): ReactNode {
             onRunThrough={(stepId) => {
               const { openCase } = editing;
               if (openCase === null) return;
-              runs.runThrough({ caseUuid: openCase.uuid, tcid: openCase.tcid, name: workspace.draft.title }, stepId);
+              const target = { caseUuid: openCase.uuid, tcid: openCase.tcid, name: workspace.draft.title };
+              whenReady(() => runs.runThrough(target, stepId));
             }}
           />
         );
@@ -733,12 +776,16 @@ export function EditorApp(): ReactNode {
           )}
         </div>
       )}
-      <main ref={main} tabIndex={-1}>{screen()}</main>
+      <BaseUrl.Provider value={environment?.baseUrl ?? null}>
+        <main ref={main} tabIndex={-1}>{screen()}</main>
+      </BaseUrl.Provider>
+      {gate.asking && current !== null && <EnvironmentSetup project={current} onAsk={gate.ask} onClose={gate.close} />}
       {connecting !== null && (
         <ConnectValuesDialog
           {...connection}
           needs={needsOf(connecting)}
-          onClose={() => closeConnecting(connecting)}
+          onDone={() => closeConnecting(connecting, true)}
+          onClose={() => closeConnecting(connecting, false)}
         />
       )}
       {runs.review !== null && (

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -14,12 +14,14 @@ import {
   type CliIo,
 } from "@atomy/backend";
 import type { CaseDefinition, SuiteDefinition } from "@atomy/core";
+import { useEnvironment } from "../support/environments.js";
 import { readRunWorkbook } from "../support/run-workbook.js";
 
 let root: string;
 let file: string;
 let store: WorkspaceStore;
 let workspace: string;
+let environment: string;
 let out: string[];
 let err: string[];
 
@@ -42,6 +44,7 @@ function deps(over: Partial<CliDeps> = {}): CliDeps {
       tcid: plan.tcid,
       caseName: plan.caseName,
       revisionId: plan.revisionId,
+      environmentId: plan.environmentId,
       environmentLabel: plan.environmentLabel,
       baseUrl: plan.baseUrl,
       startedAt: new Date(0).toISOString(),
@@ -105,6 +108,7 @@ beforeEach(() => {
   file = join(root, "workspace.sqlite");
   store = new WorkspaceStore(file);
   workspace = store.createWorkspace("CLI").id;
+  environment = useEnvironment(store, workspace);
   out = [];
   err = [];
 });
@@ -176,21 +180,48 @@ describe("validate and plan (ST-18.1)", () => {
     expect(JSON.parse(out[0]!).problems[0]).toContain("No case NOPE");
   });
 
-  it("rejects a profile that is not a loopback URL", async () => {
+  it("uses the selected environment, or another one by name, and never remembers it", async () => {
+    store.createEnvironment(workspace, { name: "SIT", baseUrl: "http://127.0.0.1:5175", sites: [] });
     seed();
-    const code = await runCli(
-      ["plan", "--workspace", file, "--case", "LOGIN-001", "--profile", "notaurl"],
-      io(),
-      deps(),
-    );
-    expect(code).toBe(EXIT_BLOCKED);
-    expect(JSON.parse(out[0]!).problems[0]).toContain("--profile");
+    const planned = async (...more: string[]) => {
+      out = [];
+      expect(await runCli(["plan", "--workspace", file, "--case", "LOGIN-001", ...more], io(), deps())).toBe(EXIT_PASS);
+      return JSON.parse(out[0]!).environment;
+    };
+
+    expect(await planned()).toEqual({ name: "LOCAL", baseUrl: "http://127.0.0.1:5174" });
+    expect(await planned("--environment", "sit")).toEqual({ name: "SIT", baseUrl: "http://127.0.0.1:5175" });
+    expect(await planned()).toEqual({ name: "LOCAL", baseUrl: "http://127.0.0.1:5174" });
+  });
+
+  it.each([
+    ["an unknown name", "UAT", /No environment UAT in this project\. This project has: LOCAL, NEW\./],
+    ["an archived environment", "OLD", /OLD is archived\. Restore it/],
+    ["an unreviewed import", "NEW", /NEW came from a project bundle\. Review its addresses/],
+  ])("refuses %s before anything starts", async (_label, name, reason) => {
+    const old = store.createEnvironment(workspace, { name: "OLD", baseUrl: "http://127.0.0.1:5175", sites: [] });
+    store.archiveEnvironment(old, true);
+    store.createEnvironment(workspace, { name: "NEW", baseUrl: "http://127.0.0.1:5175", sites: [] }, { reviewed: false });
+    seed();
+    const command = deps();
+
+    expect(await runCli(["run", "--workspace", file, "--case", "LOGIN-001", "--environment", name], io(), command)).toBe(EXIT_BLOCKED);
+    expect(JSON.parse(out[0]!).problems[0]).toMatch(reason);
+    expect(command.runCase).not.toHaveBeenCalled();
+  });
+
+  it("asks for an environment when none is selected", async () => {
+    store.archiveEnvironment(environment, true);
+    seed();
+
+    expect(await runCli(["plan", "--workspace", file, "--case", "LOGIN-001"], io(), deps())).toBe(EXIT_BLOCKED);
+    expect(JSON.parse(out[0]!).problems[0]).toContain("Name an environment with --environment.");
   });
 
   it("prints the frozen plan with the credentials it needs", async () => {
     seed();
     const code = await runCli(
-      ["plan", "--workspace", file, "--case", "LOGIN-001", "--profile", "http://127.0.0.1:5174"],
+      ["plan", "--workspace", file, "--case", "LOGIN-001", "--environment", "LOCAL"],
       io(),
       deps(),
     );
@@ -226,7 +257,7 @@ describe("running from the command line (RUN-04)", () => {
     store.close();
 
     const code = await runCli(
-      ["run", "--workspace", file, "--case", "LOGIN-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--case", "LOGIN-001", "--environment", "LOCAL"],
       io({ interactive: false }),
       deps(),
     );
@@ -245,7 +276,7 @@ describe("running from the command line (RUN-04)", () => {
 
     const asked: string[] = [];
     const code = await runCli(
-      ["run", "--workspace", file, "--case", "LOGIN-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--case", "LOGIN-001", "--environment", "LOCAL"],
       io({
         interactive: true,
         askSecret: async (label) => {
@@ -263,7 +294,7 @@ describe("running from the command line (RUN-04)", () => {
   it("returns 0 for a complete pass", async () => {
     seedPlain();
     const code = await runCli(
-      ["run", "--workspace", file, "--case", "MANUAL-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--case", "MANUAL-001", "--environment", "LOCAL"],
       io(),
       deps(),
     );
@@ -279,7 +310,8 @@ describe("running from the command line (RUN-04)", () => {
         tcid: plan.tcid,
         caseName: plan.caseName,
         revisionId: plan.revisionId,
-        environmentLabel: plan.environmentLabel,
+        environmentId: plan.environmentId,
+      environmentLabel: plan.environmentLabel,
         baseUrl: plan.baseUrl,
         startedAt: new Date(0).toISOString(),
         durationMs: 1,
@@ -293,7 +325,7 @@ describe("running from the command line (RUN-04)", () => {
     });
 
     const code = await runCli(
-      ["run", "--workspace", file, "--case", "MANUAL-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--case", "MANUAL-001", "--environment", "LOCAL"],
       io(),
       failing,
     );
@@ -310,7 +342,8 @@ describe("running from the command line (RUN-04)", () => {
         tcid: plan.tcid,
         caseName: plan.caseName,
         revisionId: plan.revisionId,
-        environmentLabel: plan.environmentLabel,
+        environmentId: plan.environmentId,
+      environmentLabel: plan.environmentLabel,
         baseUrl: plan.baseUrl,
         startedAt: new Date(0).toISOString(),
         durationMs: 1,
@@ -324,7 +357,7 @@ describe("running from the command line (RUN-04)", () => {
     });
 
     const code = await runCli(
-      ["run", "--workspace", file, "--case", "MANUAL-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--case", "MANUAL-001", "--environment", "LOCAL"],
       io(),
       incomplete,
     );
@@ -354,7 +387,7 @@ describe("running from the command line (RUN-04)", () => {
     store.close();
 
     const code = await runCli(
-      ["run", "--workspace", file, "--suite", "SUITE-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--suite", "SUITE-001", "--environment", "LOCAL"],
       io(),
       deps(),
     );
@@ -370,9 +403,14 @@ describe("rendering and refusals (ST-18.1)", () => {
     expect(err[0]).toContain("never accepted as arguments");
   });
 
-  it("needs a workspace", async () => {
-    expect(await runCli(["validate"], io(), deps())).toBe(EXIT_BLOCKED);
-    expect(err[0]).toContain("--workspace is required");
+  it("opens the usual library when no workspace is named", async () => {
+    const opened: string[] = [];
+    const openStore = (path: string) => {
+      opened.push(path);
+      return new WorkspaceStore(file);
+    };
+    await runCli(["validate", "--case", "LOGIN-001"], io(), { ...deps(), openStore });
+    expect(opened).toEqual([join(homedir(), ".atomy", "workspace.sqlite")]);
   });
 
   it("prints usage for an unknown verb and for help", async () => {
@@ -394,6 +432,7 @@ describe("rendering and refusals (ST-18.1)", () => {
       revisionId: saved.revisionId,
       tcid: "MANUAL-001",
       caseName: "By hand",
+      environmentId: environment,
       environmentLabel: "Practice",
       baseUrl: "http://127.0.0.1:5174",
       startedAt: new Date(0).toISOString(),
@@ -433,6 +472,7 @@ describe("rendering and refusals (ST-18.1)", () => {
 describe("naming a project when the workspace holds several (ST-4.1)", () => {
   function seed(projectName: string, tcid: string, name: string): { id: string; uuid: string } {
     const id = store.createWorkspace(projectName).id;
+    useEnvironment(store, id);
     const uuid = store.createCase(id, tcid, name);
     const definition = { ...plainCase(uuid, tcid), name };
     store.saveSnapshot(uuid, definition, { expectedActiveRevisionId: null });
@@ -444,7 +484,7 @@ describe("naming a project when the workspace holds several (ST-4.1)", () => {
     store.saveSnapshot(uuid, plainCase(uuid, "0007"), { expectedActiveRevisionId: null });
 
     const code = await runCli(
-      ["plan", "--workspace", file, "--case", "0007", "--profile", "http://127.0.0.1:5174"],
+      ["plan", "--workspace", file, "--case", "0007", "--environment", "LOCAL"],
       io(),
       deps(),
     );
@@ -458,7 +498,7 @@ describe("naming a project when the workspace holds several (ST-4.1)", () => {
     seed("Bob", "0007", "Bob's seven");
 
     const code = await runCli(
-      ["plan", "--workspace", file, "--case", "0007", "--profile", "http://127.0.0.1:5174"],
+      ["plan", "--workspace", file, "--case", "0007", "--environment", "LOCAL"],
       io(),
       deps(),
     );
@@ -481,8 +521,8 @@ describe("naming a project when the workspace holds several (ST-4.1)", () => {
         "Bob",
         "--case",
         "0007",
-        "--profile",
-        "http://127.0.0.1:5174",
+        "--environment",
+        "LOCAL",
         "--json",
       ],
       io(),
@@ -548,7 +588,7 @@ describe("a CLI batch (ST-14.1, MVP-15)", () => {
     });
 
     const code = await runCli(
-      ["run", "--workspace", file, "--suite", "SUITE-001", "--profile", "http://127.0.0.1:5174"],
+      ["run", "--workspace", file, "--suite", "SUITE-001", "--environment", "LOCAL"],
       io(),
       failingFirst,
     );
@@ -557,7 +597,7 @@ describe("a CLI batch (ST-14.1, MVP-15)", () => {
     expect(code).toBe(EXIT_BLOCKED);
     expect(output.outcome).toBe("blocked");
     expect(output.counts).toMatchObject({ blocked: 1, passed: 1 });
-    const [batch] = store.listBatches(workspace);
+    const [batch] = store.listBatches(workspace, environment);
     expect(batch!.status).toBe("finished");
     expect(batch!.rows.map((row) => [row.state, row.run?.outcome])).toEqual([
       ["completed", "blocked"],

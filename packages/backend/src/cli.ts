@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { AssetVault } from "./asset-vault.js";
-import { parseTargetUrl } from "@atomy/core";
 import { EditorServer } from "./editor-server.js";
 import { resolveGuiRoot } from "./gui-root.js";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { RecorderSession } from "./recorder-session.js";
+import { DEFAULT_WORKSPACE } from "./store-format.js";
 import { WorkspaceStore } from "./workspace-store.js";
 import { TargetController } from "./target-controller.js";
 import { BrowserService } from "./browser-service.js";
@@ -33,7 +31,6 @@ async function promptSecret(label: string): Promise<string> {
 }
 
 interface Options {
-  readonly url: string | undefined;
   readonly port: number;
   readonly headless: boolean;
   /** OPS-01: which library to open. The default one lives in the home directory. */
@@ -44,22 +41,16 @@ interface Options {
 }
 
 function parseArgs(argv: readonly string[]): Options {
-  let url: string | undefined;
   let port = 0;
   let headless = false;
-  let workspace = join(homedir(), ".atomy", "workspace.sqlite");
+  let workspace = DEFAULT_WORKSPACE;
   let vault: string | undefined;
   let keychain: string | undefined;
   let keyFile: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--url") {
-      url = argv[index + 1];
-      index += 1;
-    } else if (arg?.startsWith("--url=")) {
-      url = arg.slice("--url=".length);
-    } else if (arg === "--port") {
+    if (arg === "--port") {
       port = Number(argv[index + 1] ?? 0);
       index += 1;
     } else if (arg?.startsWith("--port=")) {
@@ -91,20 +82,19 @@ function parseArgs(argv: readonly string[]): Options {
         [
           "Usage: atomy [serve|validate|plan|run|render] [options]  (atomy help)",
           "",
-          "  --url <address>      where Open browser starts when a project has no URL",
           "  --workspace <file>   open this library instead of ~/.atomy/workspace.sqlite",
           "  --vault <folder>     keep encrypted saved values here instead of ~/.atomy/vault",
           "  --keychain <file>    keep the vault key in this macOS keychain instead of login",
           "  --key-file <file>    keep the vault key in this file, as Windows and Linux do",
           "  --port <number>      serve on this port instead of a free one",
-          "  --headless           open the target without a visible window",
+          "  --headless           open the browser without a visible window",
         ].join("\n"),
       );
       process.exit(0);
     }
   }
 
-  return { url, port: Number.isFinite(port) ? port : 0, headless, workspace, vault, keychain, keyFile };
+  return { port: Number.isFinite(port) ? port : 0, headless, workspace, vault, keychain, keyFile };
 }
 
 function openWithSystem(target: string): Promise<void> {
@@ -147,14 +137,6 @@ async function main(): Promise<void> {
 
   const options = parseArgs(argv);
 
-  if (options.url !== undefined) {
-    const parsed = parseTargetUrl(options.url);
-    if (!parsed.ok) {
-      console.error(`atomy: --url was not accepted. ${parsed.message}`);
-      process.exit(2);
-    }
-  }
-
   let store: WorkspaceStore;
   try {
     store = new WorkspaceStore(options.workspace);
@@ -181,15 +163,10 @@ async function main(): Promise<void> {
       ...(options.keychain === undefined ? {} : { keychain: options.keychain }),
       ...(options.keyFile === undefined ? {} : { keyFile: options.keyFile }),
     }),
-    ...(options.url === undefined ? {} : { prefillUrl: options.url }),
   });
 
   const address = await server.start();
   console.log(`Atomy is running. Open the editor at:\n\n  ${address.url}\n`);
-  if (options.url !== undefined) {
-    console.log(`Open browser starts at ${options.url} in a project without its own URL.\n`);
-  }
-
   let stopping = false;
   const shutdown = (signal: string): void => {
     if (stopping) return;

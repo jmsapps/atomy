@@ -94,7 +94,7 @@ for (const target of TARGETS) {
             value: "{credential: qa.username}",
           },
         ]),
-        { baseUrl: target.url },
+        { baseUrl: target.url, approvedOrigins: [target.other] },
       );
 
       const record = await runCase(plan, { credentials: CREDENTIALS, headless: true });

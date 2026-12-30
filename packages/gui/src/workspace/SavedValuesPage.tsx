@@ -1,4 +1,4 @@
-import type { CommandBody, CredentialEntry } from "@atomy/core";
+import type { CommandBody, CredentialEntry, SavedValueEntry } from "@atomy/core";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { isHidden, ROLE_LABELS } from "../credential-roles.js";
 
@@ -10,13 +10,15 @@ type Screen =
   | { readonly id: "manage"; readonly valueId: string; readonly authenticated: boolean }
   | { readonly id: "remove"; readonly valueId: string };
 
-interface SavedValue extends CredentialEntry {
+interface SavedValue extends SavedValueEntry {
   readonly sites: readonly string[];
 }
 
 export interface SavedValuesPageProps {
   readonly projectName: string;
+  readonly environmentName: string | null;
   readonly entries: readonly CredentialEntry[];
+  readonly values: readonly SavedValueEntry[];
   readonly ready: boolean;
   readonly authenticates: boolean;
   readonly notice: ReactNode;
@@ -29,15 +31,15 @@ function hostOf(site: string): string {
   return site.replace(/^https?:\/\//, "");
 }
 
-function groupByValue(entries: readonly CredentialEntry[]): readonly SavedValue[] {
-  return entries
-    .filter((entry, at, all) => all.findIndex((other) => other.valueId === entry.valueId) === at)
-    .map((entry) => ({
-      ...entry,
-      sites: [
-        ...new Set(entries.filter((other) => other.valueId === entry.valueId).map((other) => hostOf(other.site))),
-      ],
-    }));
+function withSites(values: readonly SavedValueEntry[], entries: readonly CredentialEntry[]): readonly SavedValue[] {
+  return values.map((value) => ({
+    ...value,
+    sites: [...new Set(entries.filter(({ valueId }) => valueId === value.valueId).map(({ site }) => hostOf(site)))],
+  }));
+}
+
+function whereUsed({ usedIn, sites }: SavedValue): string {
+  return [...sites, usedIn.length === 0 ? "Not connected" : `Used in ${usedIn.join(", ")}`].join(" · ");
 }
 
 export function SavedValuesPage(props: SavedValuesPageProps): ReactNode {
@@ -46,7 +48,7 @@ export function SavedValuesPage(props: SavedValuesPageProps): ReactNode {
   const [waiting, setWaiting] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const opened = useRef(false);
-  const values = groupByValue(entries);
+  const values = withSites(props.values, entries);
   const value = screen.id === "list" ? undefined : values.find((entry) => entry.valueId === screen.valueId);
   const shown = value === undefined ? "list" : screen.id;
 
@@ -117,7 +119,7 @@ export function SavedValuesPage(props: SavedValuesPageProps): ReactNode {
               <li key={entry.valueId}>
                 <strong>{entry.localName}</strong>
                 <span className="muted">
-                  {entry.sites.join(", ")} · {ROLE_LABELS[entry.role]}
+                  {whereUsed(entry)} · {ROLE_LABELS[entry.role]}
                 </span>
                 {!entry.stored && <span className="saved-values-flag">Needs a value</span>}
                 <button
@@ -204,6 +206,7 @@ export function SavedValuesPage(props: SavedValuesPageProps): ReactNode {
       heading={heading}
       waiting={waiting}
       ready={props.ready}
+      environmentName={props.environmentName}
       authenticates={props.authenticates}
       notice={props.notice}
       authenticated={screen.authenticated}
@@ -237,6 +240,7 @@ function RemoveValue({ value, heading, waiting, onCancel, onRemove }: {
         Remove {value.localName}?
       </h2>
       <p>
+        {value.usedIn.length > 1 && `${value.usedIn.join(", ")} all use it. `}
         Anything filling it now stops, and a browser it was filled into closes. Your steps stay, and
         ask for a value the next time they run.
       </p>
@@ -263,6 +267,7 @@ function ManageValue(props: {
   heading: Heading;
   waiting: boolean;
   ready: boolean;
+  environmentName: string | null;
   authenticates: boolean;
   notice: ReactNode;
   authenticated: boolean;
@@ -294,6 +299,12 @@ function ManageValue(props: {
     setDone(refused === null ? "Renamed. Every step that uses it still works." : "");
   }
 
+  async function disconnect(): Promise<void> {
+    const refused = await ask({ type: "unlink-credential", valueId: value.valueId });
+    setProblem(refused ?? "");
+    setDone(refused === null ? `Disconnected from ${props.environmentName}. Other environments still use it as before.` : "");
+  }
+
   async function reveal(): Promise<void> {
     const refused = await ask({ type: "reveal-credential", valueId: value.valueId });
     if (refused !== null) props.onExpired(refused);
@@ -321,7 +332,7 @@ function ManageValue(props: {
         {value.localName}
       </h2>
       <p className="muted">
-        {value.sites.join(", ")} · {ROLE_LABELS[value.role]}
+        {whereUsed(value)} · {ROLE_LABELS[value.role]}
       </p>
       {props.notice}
       {done !== "" && <p className="saved-values-done" role="status">{done}</p>}
@@ -419,6 +430,11 @@ function ManageValue(props: {
         <button type="button" className="text-button danger" disabled={waiting} onClick={props.onRemove}>
           Remove value…
         </button>
+        {value.connected && (
+          <button type="button" className="text-button" disabled={waiting} onClick={() => void disconnect()}>
+            Disconnect from {props.environmentName}
+          </button>
+        )}
         <button type="button" disabled={waiting} onClick={props.onDone}>
           Done
         </button>

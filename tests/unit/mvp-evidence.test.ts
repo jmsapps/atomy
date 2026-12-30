@@ -39,8 +39,8 @@ describe("the MVP evidence index (ST-21.1)", () => {
     const committed = JSON.parse(readFileSync("scripts/mvp-scenarios.json", "utf8")) as typeof manifest;
 
     expect(committed.scenarios.map((entry) => entry.id))
-      .toEqual(Array.from({ length: 32 }, (_, at) => `MVP-${String(at + 1).padStart(2, "0")}`));
-    expect(committed.usability).toHaveLength(8);
+      .toEqual(Array.from({ length: 33 }, (_, at) => `MVP-${String(at + 1).padStart(2, "0")}`));
+    expect(committed.usability).toHaveLength(9);
     for (const check of committed.scenarios.flatMap<{ file: string; title: string; source?: string }>((entry) => entry.checks)) {
       const file = check.file.startsWith("tests/") || check.file.startsWith("packages/") ? check.file : `tests/e2e/${check.file}`;
       const source = readFileSync(file, "utf8");

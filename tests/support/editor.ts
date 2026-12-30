@@ -10,6 +10,8 @@ import {
 } from "@atomy/backend";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
+import { useEnvironment } from "./environments.js";
+import { VITE_URL } from "./practice.js";
 import { RecorderPanel } from "./recorder-panel.js";
 
 export interface RunningEditor {
@@ -22,6 +24,7 @@ export interface RunningEditor {
   readonly panel: RecorderPanel;
   readonly store: WorkspaceStore;
   readonly workspaceId: string;
+  readonly environmentId: string;
   readonly server: EditorServer;
   readonly browsers: BrowserService;
   readonly secrets: FakeProtectedStore;
@@ -29,7 +32,9 @@ export interface RunningEditor {
 }
 
 export interface StartEditorOptions {
-  readonly prefillUrl?: string;
+  readonly baseUrl?: string;
+  readonly sites?: readonly string[];
+  readonly noEnvironment?: boolean;
   readonly openManager?: (url: string) => void;
   readonly port?: number;
   /** Supply a persistent store to survive an editor restart in a test. */
@@ -52,6 +57,9 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
   const recorder = new RecorderSession();
   const store = options.store ?? new WorkspaceStore(":memory:");
   const workspace = options.noProject === true ? undefined : store.listWorkspaces()[0] ?? store.createWorkspace("Practice");
+  if (workspace !== undefined && options.noEnvironment !== true && store.listEnvironments(workspace.id).length === 0) {
+    useEnvironment(store, workspace.id, options.baseUrl ?? VITE_URL, { sites: options.sites ?? [] });
+  }
   const browsers =
     options.browsers ??
     new BrowserService({ settings: { authoring: "headless", replay: "headless" } });
@@ -74,7 +82,6 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     ...(options.openManager === undefined ? {} : { openManager: options.openManager }),
     ...(options.assets === undefined ? {} : { assets: options.assets }),
     ...(options.port === undefined ? {} : { port: options.port }),
-    ...(options.prefillUrl === undefined ? {} : { prefillUrl: options.prefillUrl }),
   });
   const address = await server.start();
   return {
@@ -87,6 +94,9 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
     panel: new RecorderPanel(controller),
     store,
     workspaceId: workspace?.id ?? "",
+    get environmentId() {
+      return store.selectedEnvironment(workspace?.id ?? "")?.id ?? "";
+    },
     server,
     browsers,
     secrets,
@@ -94,6 +104,14 @@ export async function startEditor(options: StartEditorOptions = {}): Promise<Run
       await server.stop();
     },
   };
+}
+
+export async function openAt(editor: RunningEditor, url: string): Promise<void> {
+  const { store, workspaceId, controller } = editor;
+  const baseUrl = new URL(url).origin;
+  if (store.selectedEnvironment(workspaceId)?.baseUrl !== baseUrl) useEnvironment(store, workspaceId, url);
+  await controller.openEnvironment(store.selectedEnvironment(workspaceId)!);
+  if (controller.page !== null && controller.page.url() !== url) await controller.page.goto(url);
 }
 
 export function sessionCookie(port: number, token: string): string {

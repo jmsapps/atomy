@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceStore } from "@atomy/backend";
 import type { BlockDefinition } from "@atomy/core";
-import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 
 const TARGETS = [
@@ -19,7 +19,7 @@ const LOGIN_FIELDS = [
 
 async function recordAt(editor: RunningEditor, url: string): Promise<Page> {
   editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-  await editor.controller.openTarget(url);
+  await openAt(editor, url);
   await editor.panel.press("Record");
   expect(editor.recorder.mode).toBe("recording");
   return editor.controller.page!;
@@ -247,7 +247,7 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     });
 
     editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-    await editor.controller.openTarget(`${VITE_URL}/fixtures`);
+    await openAt(editor, `${VITE_URL}/fixtures`);
     const target = editor.controller.page!;
     await target.getByLabel("Send signed-in visitors off the sign-in page").check();
 
@@ -370,7 +370,7 @@ test.describe("recovering from a failed insertion (ST-9.2, MVP-26)", () => {
     expect(steps.filter((step) => step.kind === "block")).toHaveLength(0);
     const opens = steps.filter((step) => step.action === "goto");
     expect(opens).toHaveLength(1);
-    expect(new URL(opens[0]!.value!).pathname).toBe("/dashboard");
+    expect(opens[0]!.value).toBe("/dashboard");
     expect(steps.some((step) => step.kind === "manual")).toBe(false);
     expect(steps.filter((step) => step.action === "click")).toHaveLength(1);
   });

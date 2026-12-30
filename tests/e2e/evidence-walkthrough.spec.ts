@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
-import { editCase, expandStep, goBack, openProject, openTool, runCase, saveCase, stepRows } from "../support/manager.js";
+import { editCase, expandStep, goBack, openBrowserAt, openEnvironments, openProject, runCase, saveCase, saveEnvironment, stepRows } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL, resetPractice } from "../support/practice.js";
 
 const TARGETS = [
@@ -27,7 +27,7 @@ async function fillFromVault(targetPage: Page, label: string, value: string): Pr
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-walkthrough-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store });
+  editor = await startEditor({ store, noEnvironment: true });
   editor.recorder.setArtifactsRoot(join(root, "previews"));
 });
 
@@ -42,13 +42,11 @@ for (const target of TARGETS) {
     test("follows the documented walkthrough from an empty project", async ({ page }) => {
       await resetPractice(page, target.url);
       await openProject(page, editor);
-      await openTool(page, "Project details");
-      await page.locator("#project-url").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Save details" }).click();
-      await expect(page.getByRole("status")).toHaveText("Saved.");
+      await openEnvironments(page);
+      await page.getByRole("button", { name: "Add environment" }).click();
+      await saveEnvironment(page, { name: "LOCAL", url: target.url }, "Add environment");
       await goBack(page);
-      await page.getByRole("button", { name: "Open browser", exact: true }).click();
-      await expect.poll(() => editor.controller.page?.url() ?? "").toBe(`${target.url}/login`);
+      await openBrowserAt(page, editor, `${target.url}/login`);
 
       const { panel } = editor;
       const targetPage = editor.controller.page!;

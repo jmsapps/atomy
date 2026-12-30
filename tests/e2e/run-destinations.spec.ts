@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { freezePlan, newUuid, type CaseDefinition } from "@atomy/core";
+import { freezePlan, newUuid, preflight, type CaseDefinition } from "@atomy/core";
 import { runCase } from "@atomy/backend";
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { appendStep, loginCase } from "../support/cases.js";
@@ -9,6 +9,9 @@ import {
   goBack,
   openProject,
   runCase as runFromRow,
+  seedCase,
+  selectEnvironment,
+  visibleStep,
 } from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -41,23 +44,55 @@ function caseStartingAt(origin: string, tcid: string): CaseDefinition {
   };
 }
 
-test.describe("running saved cases at the configured origins (ST-5.2, NAV-01, RUN-01)", () => {
-  test("runs at both origins with no recorder and no open window", async () => {
+test.describe("running saved cases in each environment (ENV-01, NAV-01, RUN-01)", () => {
+  test("one saved revision runs at both origins, by path, query and fragment, with no window open", async ({ page }) => {
     editor = await startEditor();
+    const { store, workspaceId } = editor;
+    const local = editor.environmentId;
+    const sit = store.createEnvironment(workspaceId, { name: "SIT", baseUrl: ALT_VITE_URL, sites: [] });
+    const uuid = seedCase(editor, {
+      tcid: "NAV-001",
+      name: "Same page everywhere",
+      steps: [
+        { id: "open", kind: "action", action: "goto", value: "/login?view=compact#form" },
+        { id: "address", kind: "assert", property: "url", operator: "equals", expected: "/login?view=compact#form" },
+        visibleStep("heading", "Sign in"),
+      ],
+    });
+    const { revisionId } = store.readActive(uuid)!;
+    await openProject(page, editor);
 
-    for (const origin of [VITE_URL, ALT_VITE_URL]) {
-      const definition = caseStartingAt(origin, "NAV-001");
-      const plan = freezePlan(definition, { baseUrl: origin, environmentLabel: "Practice" });
-
-      // The case carries its own destination, so nothing has to be open for it.
-      expect(editor.controller.page).toBeNull();
-      expect(editor.recorder.mode).toBe("idle");
-
-      const record = await runCase(plan, { credentials: CREDENTIALS, browsers: editor.browsers });
-      expect(record.outcome, record.reason ?? "").toBe("passed");
-      expect(record.baseUrl).toBe(origin);
-      expect(plan.approvedOrigins).toEqual([origin]);
+    for (const [name, id, origin] of [["LOCAL", local, VITE_URL], ["SIT", sit, ALT_VITE_URL]] as const) {
+      await selectEnvironment(page, name);
+      await runFromRow(page, "NAV-001");
+      await expectOutcome(page, "Passed");
+      expect(store.latestRun(uuid, id)).toMatchObject({ baseUrl: origin, environmentLabel: name, revisionId });
+      await goBack(page);
     }
+    expect(store.history(uuid)).toHaveLength(1);
+    expect(editor.controller.page).toBeNull();
+    expect(editor.recorder.mode).toBe("idle");
+  });
+
+  test("a full address stays fixed: it runs where it is approved and is refused where it is not", async ({ page }) => {
+    editor = await startEditor();
+    const { store, workspaceId } = editor;
+    store.createEnvironment(workspaceId, { name: "SIT", baseUrl: ALT_VITE_URL, sites: [] });
+    const uuid = seedCase(editor, {
+      tcid: "NAV-006",
+      name: "Fixed address",
+      steps: [{ id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` }, visibleStep("heading", "Sign in")],
+    });
+    await openProject(page, editor);
+    await runFromRow(page, "NAV-006");
+    await expectOutcome(page, "Passed");
+    await goBack(page);
+
+    await selectEnvironment(page, "SIT");
+    await runFromRow(page, "NAV-006");
+    await expectOutcome(page, "Blocked");
+    await expect(page.getByText(`${VITE_URL} is not one of the sites SIT allows`).first()).toBeVisible();
+    expect(store.listRuns(uuid)).toHaveLength(2);
   });
 
   test("launches from the library with the browser closed", async ({ page }) => {
@@ -86,7 +121,7 @@ test.describe("running saved cases at the configured origins (ST-5.2, NAV-01, RU
     expect(editor.controller.page).toBeNull();
   });
 
-  test("a case that names no destination stays editable and reports Needs destination", async ({
+  test("a case that opens no page stays editable and asks for a start page", async ({
     page,
   }) => {
     editor = await startEditor();
@@ -118,7 +153,8 @@ test.describe("running saved cases at the configured origins (ST-5.2, NAV-01, RU
 
     await openProject(page, editor);
     await runFromRow(page, "NAV-003");
-    await expect(page.getByRole("alert").first()).toContainText("Needs destination");
+    await expectOutcome(page, "Blocked");
+    await expect(page.getByRole("region", { name: "Run result" })).toContainText("Needs a start page");
     expect(editor.controller.page).toBeNull();
 
     await goBack(page);
@@ -126,7 +162,7 @@ test.describe("running saved cases at the configured origins (ST-5.2, NAV-01, RU
     await expect(page.locator("#case-title")).toHaveValue("No start");
     await expect(page.locator("#case-title")).toBeEditable();
     await goBack(page);
-    await expect(page.getByRole("button", { name: /^Needs destination: NAV-003/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Needs a start page: NAV-003/ })).toBeVisible();
   });
 });
 
@@ -140,7 +176,7 @@ test.describe("leaving the approved origins (ST-5.2, NAV-01, MVP-06)", () => {
       action: "click",
       target: { role: "link", name: "Continue to the partner portal" },
     });
-    const plan = freezePlan(definition, { baseUrl: VITE_URL, environmentLabel: "Practice" });
+    const plan = freezePlan(definition, { baseUrl: VITE_URL });
     expect(plan.approvedOrigins).toEqual([VITE_URL]);
 
     const record = await runCase(plan, { credentials: CREDENTIALS, browsers: editor.browsers });
@@ -157,7 +193,7 @@ test.describe("leaving the approved origins (ST-5.2, NAV-01, MVP-06)", () => {
     expect(later.every((step) => step.reason?.includes(ALT_VITE_URL) === true)).toBe(true);
   });
 
-  test("an origin the case deliberately navigates to is approved", async () => {
+  test("another site opens only when the environment lists it", async () => {
     editor = await startEditor();
     const definition = appendStep(caseStartingAt(VITE_URL, "NAV-005"), "credentials", {
       id: "partner",
@@ -166,11 +202,11 @@ test.describe("leaving the approved origins (ST-5.2, NAV-01, MVP-06)", () => {
       action: "goto",
       value: `${ALT_VITE_URL}/login`,
     });
-    const plan = freezePlan(definition, { baseUrl: VITE_URL, environmentLabel: "Practice" });
+    const refused = freezePlan(definition, { baseUrl: VITE_URL });
+    expect(preflight(refused, { credentials: ["qa.username", "qa.password"] }).map(({ kind }) => kind)).toEqual(["unapproved-site"]);
 
-    expect([...plan.approvedOrigins].sort()).toEqual([ALT_VITE_URL, VITE_URL].sort());
-
-    const record = await runCase(plan, { credentials: CREDENTIALS, browsers: editor.browsers });
+    const listed = freezePlan(definition, { baseUrl: VITE_URL, approvedOrigins: [ALT_VITE_URL] });
+    const record = await runCase(listed, { credentials: CREDENTIALS, browsers: editor.browsers });
     expect(record.outcome).not.toBe("blocked");
   });
 });

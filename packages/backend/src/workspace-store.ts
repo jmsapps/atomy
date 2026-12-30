@@ -28,15 +28,22 @@ import {
   remapPins,
   type CredentialBinding,
   type CredentialReference,
-  sameSite,
-  startingOrigin,
-  parseTargetUrl,
+  type CredentialRole,
+  environmentKey,
+  InvalidEnvironment,
+  portableSite,
+  readEnvironmentFields,
+  readSite,
+  resolveSite,
+  type Environment,
+  type EnvironmentFields,
+  type SiteAssignment,
   usedNewBlocks,
 } from "@atomy/core";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
-import { groupByWorksheet, predatesProjects, preserveOriginal, refuseNewerStore, STORE_VERSION, withPortableReferences } from "./store-upgrade.js";
+import { refuseUnusableStore, STORE_VERSION } from "./store-format.js";
 
 // node:sqlite is loaded through createRequire because bundlers do not yet recognise
 // it as a Node builtin and try to resolve a package called "sqlite".
@@ -69,7 +76,18 @@ export interface WorkspaceSummary extends WorkspaceRow {
 export interface WorkspaceRow {
   readonly id: string;
   readonly name: string;
-  readonly startUrl: string | null;
+  readonly selectedEnvironmentId: string | null;
+}
+
+export interface EnvironmentRow extends Environment {
+  readonly runs: number;
+}
+
+export interface SavedValueRow {
+  readonly handle: string;
+  readonly localName: string;
+  readonly role: CredentialRole;
+  readonly field: string;
 }
 
 export interface CaseRow {
@@ -165,6 +183,7 @@ export interface RevisionRow {
 /** REC-05: a recording checkpointed at a confirmed boundary, awaiting review. */
 export interface RecordingRow {
   readonly sessionId: string;
+  readonly environmentId: string;
   readonly caseUuid: string | null;
   readonly payload: string;
   readonly updatedAt: string;
@@ -199,6 +218,7 @@ export interface StoredRunSummary {
   readonly revisionId: string;
   readonly tcid: string;
   readonly caseName: string;
+  readonly environmentId: string;
   readonly environmentLabel: string;
   readonly baseUrl: string;
   readonly startedAt: string;
@@ -229,6 +249,7 @@ export interface StoredBatchRow {
 
 export interface StoredBatch {
   readonly batchId: string;
+  readonly environmentId: string;
   readonly startedAt: string;
   readonly finishedAt: string | null;
   readonly status: "running" | "finished" | "cancelled" | "interrupted";
@@ -290,9 +311,22 @@ CREATE TABLE IF NOT EXISTS workspaces (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  start_url  TEXT,
   description TEXT NOT NULL DEFAULT '',
-  opened_at  TEXT
+  opened_at  TEXT,
+  selected_environment_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS environments (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  name         TEXT NOT NULL,
+  name_key     TEXT NOT NULL,
+  base_url     TEXT NOT NULL,
+  sites        TEXT NOT NULL,
+  archived     INTEGER NOT NULL DEFAULT 0,
+  reviewed     INTEGER NOT NULL DEFAULT 1,
+  created_at   TEXT NOT NULL,
+  UNIQUE (workspace_id, name_key)
 );
 
 CREATE TABLE IF NOT EXISTS cases (
@@ -307,6 +341,8 @@ CREATE TABLE IF NOT EXISTS cases (
   source_snapshot TEXT,
   active_revision_id TEXT,
   created_at   TEXT NOT NULL,
+  group_id     TEXT,
+  position     INTEGER,
   UNIQUE (workspace_id, tcid)
 );
 
@@ -333,12 +369,15 @@ CREATE TABLE IF NOT EXISTS revisions (
   UNIQUE (case_uuid, number)
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS revisions_by_request ON revisions (case_uuid, request_id);
+
 CREATE TABLE IF NOT EXISTS runs (
   run_id      TEXT PRIMARY KEY,
   case_uuid   TEXT NOT NULL REFERENCES cases(uuid),
   revision_id TEXT NOT NULL,
   tcid        TEXT NOT NULL,
   case_name   TEXT NOT NULL,
+  environment_id TEXT NOT NULL,
   environment TEXT NOT NULL,
   base_url    TEXT NOT NULL,
   started_at  TEXT NOT NULL,
@@ -349,21 +388,23 @@ CREATE TABLE IF NOT EXISTS runs (
   dataset_row TEXT,
   profile     TEXT,
   browser     TEXT,
-  block_pins  TEXT
+  block_pins  TEXT,
+  group_name  TEXT
 );
 
-CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_uuid, started_at);
+CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_uuid, environment_id, started_at);
 
 CREATE TABLE IF NOT EXISTS batches (
   batch_id     TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
+  environment_id TEXT NOT NULL,
   started_at   TEXT NOT NULL,
   finished_at  TEXT,
   status       TEXT NOT NULL,
   cancelled    INTEGER NOT NULL DEFAULT 0,
   owner_pid    INTEGER NOT NULL,
   frozen       TEXT NOT NULL,
-  group_order  TEXT
+  group_order  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS batch_rows (
@@ -376,16 +417,23 @@ CREATE TABLE IF NOT EXISTS batch_rows (
   PRIMARY KEY (batch_id, position)
 );
 
-CREATE TABLE IF NOT EXISTS credential_bindings (
+CREATE TABLE IF NOT EXISTS saved_values (
+  handle       TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-  reference_id TEXT NOT NULL,
-  role         TEXT NOT NULL,
-  site         TEXT NOT NULL,
-  field        TEXT NOT NULL,
   local_name   TEXT NOT NULL,
-  handle       TEXT NOT NULL,
-  created_at   TEXT NOT NULL,
-  PRIMARY KEY (workspace_id, reference_id, site)
+  role         TEXT NOT NULL,
+  field        TEXT NOT NULL,
+  created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS credential_bindings (
+  environment_id TEXT NOT NULL REFERENCES environments(id),
+  reference_id   TEXT NOT NULL,
+  site           TEXT NOT NULL,
+  role           TEXT NOT NULL,
+  field          TEXT NOT NULL,
+  handle         TEXT NOT NULL REFERENCES saved_values(handle),
+  PRIMARY KEY (environment_id, reference_id, site)
 );
 
 CREATE TABLE IF NOT EXISTS ancestry (
@@ -407,10 +455,6 @@ CREATE TABLE IF NOT EXISTS portable_ids (
   PRIMARY KEY (workspace_id, portable_id)
 );
 
-CREATE TABLE IF NOT EXISTS legacy_revisions (
-  revision_id TEXT PRIMARY KEY
-);
-
 CREATE TABLE IF NOT EXISTS imported_revisions (
   revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id)
 );
@@ -418,6 +462,7 @@ CREATE TABLE IF NOT EXISTS imported_revisions (
 CREATE TABLE IF NOT EXISTS recordings (
   session_id   TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  environment_id TEXT NOT NULL,
   case_uuid    TEXT,
   payload      TEXT NOT NULL,
   updated_at   TEXT NOT NULL
@@ -437,6 +482,10 @@ interface SqlRow {
 
 function text(row: SqlRow, column: string): string {
   return String(row[column] ?? "");
+}
+
+function evidenceIn(steps: readonly StoredRunStep[]): readonly string[] {
+  return steps.map((step) => step.evidencePath).filter((path): path is string => path !== undefined && path !== "");
 }
 
 function optional(row: SqlRow, column: string): string | null {
@@ -465,116 +514,22 @@ export class WorkspaceStore {
 
   constructor(file: string) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
+    if (file !== ":memory:") refuseUnusableStore(file);
     this.#db = new DatabaseSync(file);
     try {
-      this.#upgrade(file);
+      this.#prepareSchema();
     } catch (cause) {
       this.#db.close();
       throw cause;
     }
   }
 
-  #upgrade(file: string): void {
-    refuseNewerStore(this.#db, file);
-    const legacy = predatesProjects(this.#db);
-    if (legacy) preserveOriginal(this.#db, file);
+  #prepareSchema(): void {
     this.#db.exec(PRAGMAS);
     this.#transaction(() => {
       this.#db.exec(SCHEMA);
-      this.#migrate();
-      if (legacy) {
-        groupByWorksheet(this.#db, (workspaceId, name) => this.createGroup(workspaceId, name));
-        this.#db.exec("INSERT OR IGNORE INTO legacy_revisions SELECT revision_id FROM revisions");
-      }
       this.#db.exec(`PRAGMA user_version = ${STORE_VERSION}`);
     });
-  }
-
-  /** A workspace written before shared blocks existed has no kind column. */
-  #migrate(): void {
-    const columns = this.#db
-      .prepare("PRAGMA table_info(cases)")
-      .all()
-      .map((row) => String((row as SqlRow)["name"]));
-    if (!columns.includes("kind")) {
-      this.#db.exec("ALTER TABLE cases ADD COLUMN kind TEXT NOT NULL DEFAULT 'case'");
-    }
-    // PROJ-03: a case written before groups existed is Ungrouped, which is what a
-    // null group reads as.
-    if (!columns.includes("group_id")) {
-      this.#db.exec("ALTER TABLE cases ADD COLUMN group_id TEXT");
-    }
-    if (!columns.includes("position")) {
-      this.#db.exec("ALTER TABLE cases ADD COLUMN position INTEGER");
-    }
-
-    // PROJ-04 fields a workspace written before portable history has no room for.
-    // They stay null on existing rows, which is what unknown ancestry means.
-    const revisionColumns = this.#db
-      .prepare("PRAGMA table_info(revisions)")
-      .all()
-      .map((row) => String((row as SqlRow)["name"]));
-    for (const name of ["parents", "base_revision_id", "restored_from", "request_id"]) {
-      if (!revisionColumns.includes(name)) {
-        this.#db.exec(`ALTER TABLE revisions ADD COLUMN ${name} TEXT`);
-      }
-    }
-    this.#db.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS revisions_by_request ON revisions (case_uuid, request_id)",
-    );
-
-    const workspaceColumns = this.#db
-      .prepare("PRAGMA table_info(workspaces)")
-      .all()
-      .map((row) => String((row as SqlRow)["name"]));
-    if (!workspaceColumns.includes("start_url")) {
-      this.#db.exec("ALTER TABLE workspaces ADD COLUMN start_url TEXT");
-    }
-    if (!workspaceColumns.includes("description")) {
-      this.#db.exec("ALTER TABLE workspaces ADD COLUMN description TEXT NOT NULL DEFAULT ''");
-    }
-    if (!workspaceColumns.includes("opened_at")) {
-      this.#db.exec("ALTER TABLE workspaces ADD COLUMN opened_at TEXT");
-    }
-
-    if (!this.#bindsPerSite()) {
-      this.#db.exec("ALTER TABLE credential_bindings RENAME TO credential_bindings_v1");
-      this.#db.exec(SCHEMA);
-      this.#db.exec("INSERT INTO credential_bindings SELECT * FROM credential_bindings_v1");
-      this.#db.exec("DROP TABLE credential_bindings_v1");
-    }
-
-    // REPORT-01 fields a workspace written before suites and tables has no room for.
-    const runColumns = this.#db
-      .prepare("PRAGMA table_info(runs)")
-      .all()
-      .map((row) => String((row as SqlRow)["name"]));
-    for (const [name, definition] of [
-      ["dataset_row", "TEXT"],
-      ["profile", "TEXT"],
-      ["browser", "TEXT"],
-      ["block_pins", "TEXT"],
-      ["group_name", "TEXT"],
-    ]) {
-      if (!runColumns.includes(name!)) {
-        this.#db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
-      }
-    }
-
-    const batchColumns = this.#db
-      .prepare("PRAGMA table_info(batches)")
-      .all()
-      .map((row) => String((row as SqlRow)["name"]));
-    if (!batchColumns.includes("group_order")) {
-      this.#db.exec("ALTER TABLE batches ADD COLUMN group_order TEXT");
-    }
-  }
-
-  #bindsPerSite(): boolean {
-    return this.#db
-      .prepare("PRAGMA table_info(credential_bindings)")
-      .all()
-      .some((row) => (row as SqlRow)["name"] === "site" && Number((row as SqlRow)["pk"]) > 0);
   }
 
   #prepare(sql: string): StatementSync {
@@ -621,47 +576,63 @@ export class WorkspaceStore {
 
   // ------------------------------------------------------------ credentials
 
-  /**
-   * CRED-01: a portable identity resolves to a vault entry only inside the
-   * project that bound it. The identity travels; the mapping never does.
-   */
-  bindCredential(
-    workspaceId: string,
-    reference: CredentialReference,
-    binding: { localName: string; handle: string },
-  ): void {
-    const name = binding.localName.trim();
+  saveValue(workspaceId: string, value: SavedValueRow): void {
+    const name = value.localName.trim();
     if (name === "") throw new Error("A saved value needs a local name.");
     this.#prepare(
-      `INSERT INTO credential_bindings
-         (workspace_id, reference_id, role, site, field, local_name, handle, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT (workspace_id, reference_id, site) DO UPDATE SET
-         role = excluded.role, field = excluded.field,
-         local_name = excluded.local_name, handle = excluded.handle`,
-    ).run(
-      workspaceId,
-      reference.id,
-      reference.role,
-      reference.site,
-      reference.field,
-      name,
-      binding.handle,
-    );
+      `INSERT INTO saved_values (handle, workspace_id, local_name, role, field, created_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT (handle) DO UPDATE SET local_name = excluded.local_name`,
+    ).run(value.handle, workspaceId, name, value.role, value.field);
   }
 
-  listCredentials(workspaceId: string): readonly CredentialBinding[] {
+  listValues(workspaceId: string): readonly SavedValueRow[] {
     return this.#prepare(
-      `SELECT reference_id, role, site, field, local_name, handle
-         FROM credential_bindings WHERE workspace_id = ? ORDER BY local_name`,
+      "SELECT handle, local_name, role, field FROM saved_values WHERE workspace_id = ? ORDER BY local_name, rowid",
     )
       .all(workspaceId)
       .map((raw) => {
         const row = raw as SqlRow;
         return {
+          handle: text(row, "handle"),
+          localName: text(row, "local_name"),
+          role: text(row, "role") as CredentialRole,
+          field: text(row, "field"),
+        };
+      });
+  }
+
+  bindCredential(environmentId: string, reference: CredentialReference, handle: string): void {
+    this.#prepare(
+      `INSERT INTO credential_bindings (environment_id, reference_id, site, role, field, handle)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (environment_id, reference_id, site) DO UPDATE SET
+         role = excluded.role, field = excluded.field, handle = excluded.handle`,
+    ).run(
+      environmentId,
+      reference.id,
+      portableSite(reference.site, this.#requireEnvironment(environmentId).baseUrl),
+      reference.role,
+      reference.field,
+      handle,
+    );
+  }
+
+  listCredentials(environmentId: string): readonly CredentialBinding[] {
+    const environment = this.readEnvironment(environmentId);
+    if (environment === null) return [];
+    return this.#prepare(
+      `SELECT b.reference_id, b.site, b.role, b.field, b.handle, v.local_name
+         FROM credential_bindings b JOIN saved_values v ON v.handle = b.handle
+        WHERE b.environment_id = ? ORDER BY v.local_name, b.site, b.rowid`,
+    )
+      .all(environmentId)
+      .map((raw) => {
+        const row = raw as SqlRow;
+        return {
           referenceId: text(row, "reference_id"),
-          role: text(row, "role") as CredentialBinding["role"],
-          site: text(row, "site"),
+          role: text(row, "role") as CredentialRole,
+          site: resolveSite(text(row, "site"), environment.baseUrl),
           field: text(row, "field"),
           localName: text(row, "local_name"),
           handle: text(row, "handle"),
@@ -669,36 +640,227 @@ export class WorkspaceStore {
       });
   }
 
-  credentialFor(workspaceId: string, referenceId: string, site?: string): CredentialBinding | null {
+  credentialFor(environmentId: string, referenceId: string, site: string): CredentialBinding | null {
+    const environment = this.readEnvironment(environmentId);
+    if (environment === null) return null;
+    const wanted = resolveSite(site, environment.baseUrl);
     return (
-      this.listCredentials(workspaceId).find(
-        (entry) => entry.referenceId === referenceId && (site === undefined || sameSite(entry.site, site)),
-      ) ?? null
+      this.listCredentials(environmentId).find((entry) => entry.referenceId === referenceId && entry.site === wanted) ?? null
     );
   }
 
-  /** CRED-01: a rename changes the name the owner reads, and nothing it maps to. */
-  renameCredential(workspaceId: string, referenceId: string, localName: string, site?: string): void {
+  environmentsUsing(handle: string): readonly string[] {
+    return this.#prepare(
+      `SELECT DISTINCT e.id FROM credential_bindings b JOIN environments e ON e.id = b.environment_id
+        WHERE b.handle = ? ORDER BY e.rowid`,
+    ).all(handle).map((row) => text(row as SqlRow, "id"));
+  }
+
+  sharedReference(environmentId: string, handle: string, site: string): string | null {
+    const row = this.#prepare(
+      `SELECT reference_id FROM credential_bindings
+        WHERE handle = ? AND site = ? AND environment_id <> ?
+          AND reference_id NOT IN (SELECT reference_id FROM credential_bindings WHERE environment_id = ?)
+     ORDER BY rowid LIMIT 1`,
+    ).get(handle, portableSite(site, this.#requireEnvironment(environmentId).baseUrl), environmentId, environmentId) as
+      | SqlRow
+      | undefined;
+    return row === undefined ? null : text(row, "reference_id");
+  }
+
+  unlinkValue(environmentId: string, handle: string): void {
+    this.#prepare("DELETE FROM credential_bindings WHERE environment_id = ? AND handle = ?").run(environmentId, handle);
+  }
+
+  renameValue(workspaceId: string, handle: string, localName: string): void {
     const name = localName.trim();
     if (name === "") throw new Error("A saved value needs a local name.");
-    const existing = this.credentialFor(workspaceId, referenceId, site);
-    if (existing === null) throw new Error("That saved value is not bound in this project.");
-    this.#prepare("UPDATE credential_bindings SET local_name = ? WHERE workspace_id = ? AND handle = ?").run(
+    this.#prepare("UPDATE saved_values SET local_name = ? WHERE workspace_id = ? AND handle = ?").run(
       name,
       workspaceId,
-      existing.handle,
+      handle,
     );
   }
 
-  /** CRED-01: revocation removes the mapping. The stored value is erased separately. */
-  revokeCredential(workspaceId: string, referenceId: string, site?: string): string | null {
-    const existing = this.credentialFor(workspaceId, referenceId, site);
-    if (existing === null) return null;
-    this.#prepare("DELETE FROM credential_bindings WHERE workspace_id = ? AND handle = ?").run(
-      workspaceId,
-      existing.handle,
+  deleteValue(workspaceId: string, handle: string): void {
+    this.#transaction(() => {
+      this.#prepare(
+        `DELETE FROM credential_bindings WHERE handle IN
+           (SELECT handle FROM saved_values WHERE workspace_id = ? AND handle = ?)`,
+      ).run(workspaceId, handle);
+      this.#prepare("DELETE FROM saved_values WHERE workspace_id = ? AND handle = ?").run(workspaceId, handle);
+    });
+  }
+
+  listEnvironments(workspaceId: string): readonly EnvironmentRow[] {
+    return this.#prepare(
+      `SELECT e.*, (SELECT COUNT(*) FROM runs r WHERE r.environment_id = e.id) AS runs
+         FROM environments e WHERE e.workspace_id = ? ORDER BY e.rowid`,
+    ).all(workspaceId).map((row) => this.#toEnvironment(row as SqlRow));
+  }
+
+  readEnvironment(environmentId: string): EnvironmentRow | null {
+    const row = this.#prepare(
+      "SELECT e.*, (SELECT COUNT(*) FROM runs r WHERE r.environment_id = e.id) AS runs FROM environments e WHERE e.id = ?",
+    ).get(environmentId) as SqlRow | undefined;
+    return row === undefined ? null : this.#toEnvironment(row);
+  }
+
+  #toEnvironment(row: SqlRow): EnvironmentRow {
+    return {
+      id: text(row, "id"),
+      name: text(row, "name"),
+      baseUrl: text(row, "base_url"),
+      sites: JSON.parse(text(row, "sites")) as readonly string[],
+      archived: Number(row["archived"]) === 1,
+      reviewed: Number(row["reviewed"]) === 1,
+      runs: Number(row["runs"]),
+    };
+  }
+
+  #requireEnvironment(environmentId: string): EnvironmentRow {
+    const environment = this.readEnvironment(environmentId);
+    if (environment === null) throw new Error("That environment is no longer in this project.");
+    return environment;
+  }
+
+  environmentNamed(workspaceId: string, name: string): EnvironmentRow | null {
+    const key = environmentKey(name);
+    return this.listEnvironments(workspaceId).find((entry) => environmentKey(entry.name) === key) ?? null;
+  }
+
+  createEnvironment(
+    workspaceId: string,
+    input: EnvironmentFields,
+    { reviewed = true }: { readonly reviewed?: boolean } = {},
+  ): string {
+    const fields = readEnvironmentFields(input);
+    return this.#transaction(() => {
+      this.#requireFreeName(workspaceId, fields.name);
+      const id = newUuid();
+      this.#prepare(
+        `INSERT INTO environments (id, workspace_id, name, name_key, base_url, sites, reviewed, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      ).run(
+        id,
+        workspaceId,
+        fields.name,
+        environmentKey(fields.name),
+        fields.baseUrl,
+        JSON.stringify(fields.sites),
+        reviewed ? 1 : 0,
+      );
+      return id;
+    });
+  }
+
+  updateEnvironment(environmentId: string, input: EnvironmentFields): void {
+    const fields = readEnvironmentFields(input);
+    this.#transaction(() => {
+      const row = this.#prepare("SELECT workspace_id FROM environments WHERE id = ?").get(environmentId) as SqlRow | undefined;
+      if (row === undefined) throw new Error("That environment is no longer in this project.");
+      this.#requireFreeName(text(row, "workspace_id"), fields.name, environmentId);
+      this.#prepare(
+        "UPDATE environments SET name = ?, name_key = ?, base_url = ?, sites = ?, reviewed = 1 WHERE id = ?",
+      ).run(fields.name, environmentKey(fields.name), fields.baseUrl, JSON.stringify(fields.sites), environmentId);
+    });
+  }
+
+  #requireFreeName(workspaceId: string, name: string, except?: string): void {
+    const taken = this.environmentNamed(workspaceId, name);
+    if (taken === null || taken.id === except) return;
+    throw new InvalidEnvironment(
+      "name",
+      taken.archived
+        ? `${taken.name} is an archived environment in this project. Restore it or choose another name.`
+        : `${taken.name} is already an environment in this project.`,
     );
-    return existing.handle;
+  }
+
+  saveSite(workspaceId: string, { site, replaces, environmentIds }: SiteAssignment): void {
+    const saved = readSite(site);
+    this.#transaction(() => {
+      const environments = this.listEnvironments(workspaceId);
+      if (saved !== replaces && environments.some(({ sites }) => sites.includes(saved))) {
+        throw new InvalidEnvironment("sites", `${saved} is already in the list. Edit it there.`);
+      }
+      const chosen = environments.filter(({ id }) => environmentIds.includes(id));
+      if (chosen.length === 0) throw new Error("Choose at least one environment for this site.");
+      if (chosen.length !== new Set(environmentIds).size) throw new Error("That environment is no longer in this project.");
+      if (chosen.every(({ baseUrl }) => baseUrl === saved)) {
+        throw new InvalidEnvironment("sites", `${saved} is already the base URL there, so it needs no entry.`);
+      }
+      this.#dropSite(environments, replaces);
+      for (const { id, baseUrl } of chosen) {
+        if (baseUrl !== saved) this.#writeSites(id, [...this.#requireEnvironment(id).sites, saved]);
+      }
+    });
+  }
+
+  removeSite(workspaceId: string, site: string): void {
+    this.#transaction(() => this.#dropSite(this.listEnvironments(workspaceId), site));
+  }
+
+  #dropSite(environments: readonly EnvironmentRow[], dropped: string | null): void {
+    for (const { id, sites } of environments) {
+      if (dropped !== null && sites.includes(dropped)) this.#writeSites(id, sites.filter((site) => site !== dropped));
+    }
+  }
+
+  #writeSites(environmentId: string, sites: readonly string[]): void {
+    this.#prepare("UPDATE environments SET sites = ? WHERE id = ?").run(JSON.stringify(sites), environmentId);
+  }
+
+  reviewEnvironment(environmentId: string): void {
+    this.#prepare("UPDATE environments SET reviewed = 1 WHERE id = ?").run(environmentId);
+  }
+
+  archiveEnvironment(environmentId: string, archived: boolean): void {
+    this.#transaction(() => {
+      this.#requireEnvironment(environmentId);
+      this.#prepare("UPDATE environments SET archived = ? WHERE id = ?").run(archived ? 1 : 0, environmentId);
+      if (archived) this.#clearSelection(environmentId);
+    });
+  }
+
+  #clearSelection(environmentId: string): void {
+    this.#prepare("UPDATE workspaces SET selected_environment_id = NULL WHERE selected_environment_id = ?").run(environmentId);
+  }
+
+  deleteEnvironment(environmentId: string): readonly string[] {
+    return this.#transaction(() => {
+      const { name } = this.#requireEnvironment(environmentId);
+      const holds = (sql: string): boolean => this.#prepare(sql).get(environmentId) !== undefined;
+      if (holds("SELECT 1 FROM batches WHERE environment_id = ? AND status = 'running'")) {
+        throw new Error(`A run in ${name} is still going. Finish or cancel it before deleting ${name}.`);
+      }
+      if (holds("SELECT 1 FROM recordings WHERE environment_id = ?")) {
+        throw new Error(`An unfinished recording is waiting in ${name}. Save or discard it before deleting ${name}.`);
+      }
+      const evidence = this.#prepare("SELECT steps FROM runs WHERE environment_id = ?")
+        .all(environmentId)
+        .flatMap((row) => evidenceIn(JSON.parse(text(row as SqlRow, "steps")) as readonly StoredRunStep[]));
+      this.#prepare("DELETE FROM batch_rows WHERE batch_id IN (SELECT batch_id FROM batches WHERE environment_id = ?)").run(environmentId);
+      for (const table of ["batches", "runs", "credential_bindings"]) {
+        this.#prepare(`DELETE FROM ${table} WHERE environment_id = ?`).run(environmentId);
+      }
+      this.#clearSelection(environmentId);
+      this.#prepare("DELETE FROM environments WHERE id = ?").run(environmentId);
+      return evidence;
+    });
+  }
+
+  selectEnvironment(workspaceId: string, environmentId: string): void {
+    const chosen = this.listEnvironments(workspaceId).find((entry) => entry.id === environmentId);
+    if (chosen === undefined) throw new Error("That environment is no longer in this project.");
+    if (chosen.archived) throw new Error(`${chosen.name} is archived. Restore it before selecting it.`);
+    this.#prepare("UPDATE workspaces SET selected_environment_id = ? WHERE id = ?").run(environmentId, workspaceId);
+  }
+
+  selectedEnvironment(workspaceId: string): EnvironmentRow | null {
+    const row = this.#prepare("SELECT selected_environment_id FROM workspaces WHERE id = ?").get(workspaceId) as SqlRow | undefined;
+    const id = row === undefined ? null : optional(row, "selected_environment_id");
+    return id === null ? null : this.readEnvironment(id);
   }
 
   // ------------------------------------------------------------- workspaces
@@ -709,19 +871,18 @@ export class WorkspaceStore {
       id,
       name,
     );
-    return { id, name, startUrl: null };
+    return { id, name, selectedEnvironmentId: null };
   }
 
   listWorkspaces(): readonly WorkspaceRow[] {
-    return this.#prepare("SELECT id, name, start_url FROM workspaces ORDER BY created_at")
+    return this.#prepare("SELECT id, name, selected_environment_id FROM workspaces ORDER BY created_at, rowid")
       .all()
       .map((raw) => {
         const row = raw as SqlRow;
-        const startUrl = row["start_url"];
         return {
           id: text(row, "id"),
           name: text(row, "name"),
-          startUrl: typeof startUrl === "string" && startUrl !== "" ? startUrl : null,
+          selectedEnvironmentId: optional(row, "selected_environment_id"),
         };
       });
   }
@@ -742,7 +903,7 @@ export class WorkspaceStore {
     const count = (kind: string): string =>
       `(SELECT COUNT(*) FROM cases c WHERE c.workspace_id = w.id AND c.kind = '${kind}' AND c.archived = 0)`;
     return this.#prepare(
-      `SELECT w.id, w.name, w.description, w.start_url, w.opened_at,
+      `SELECT w.id, w.name, w.description, w.selected_environment_id, w.opened_at,
               ${count("case")} AS cases, ${count("block")} AS blocks, ${count("suite")} AS suites
          FROM workspaces w
      ORDER BY w.opened_at IS NULL, w.opened_at DESC, w.created_at DESC, w.rowid DESC`,
@@ -754,17 +915,13 @@ export class WorkspaceStore {
           id: text(row, "id"),
           name: text(row, "name"),
           description: text(row, "description"),
-          startUrl: optional(row, "start_url"),
+          selectedEnvironmentId: optional(row, "selected_environment_id"),
           openedAt: optional(row, "opened_at"),
           cases: Number(row["cases"]),
           blocks: Number(row["blocks"]),
           suites: Number(row["suites"]),
         };
       });
-  }
-
-  setWorkspaceStartUrl(id: string, startUrl: string | null): void {
-    this.#prepare("UPDATE workspaces SET start_url = ? WHERE id = ?").run(startUrl, id);
   }
 
   /** PROJ-01: which project owns this identity, or null when nothing does. */
@@ -780,8 +937,11 @@ export class WorkspaceStore {
    * belongs to another. A store holding several projects is addressed through one
    * of these rather than by raw UUID.
    */
-  project(workspaceId: string): ProjectView {
-    return new ProjectView(this, workspaceId);
+  project(
+    workspaceId: string,
+    environmentId: string | null = this.selectedEnvironment(workspaceId)?.id ?? null,
+  ): ProjectView {
+    return new ProjectView(this, workspaceId, environmentId);
   }
 
   // ----------------------------------------------------------------- groups
@@ -1163,11 +1323,12 @@ export class WorkspaceStore {
   }
 
   importBasis(workspaceId: string): readonly unknown[] {
-    return this.#prepare(
+    const environments = this.listEnvironments(workspaceId).map(({ id, name, baseUrl, sites, archived }) => ({ id, name, baseUrl, sites, archived }));
+    return [...environments, ...this.#prepare(
       `SELECT c.uuid, c.tcid, c.name, c.active_revision_id, c.group_id, c.archived, d.base_revision_id, d.payload
          FROM cases c LEFT JOIN drafts d ON d.case_uuid = c.uuid
         WHERE c.workspace_id = ? ORDER BY c.uuid`,
-    ).all(workspaceId);
+    ).all(workspaceId)];
   }
 
   portableIds(workspaceId: string): readonly PortableId[] {
@@ -1642,19 +1803,6 @@ export class WorkspaceStore {
     return pinned !== null && pinned.uuid === binding.uuid ? pinned : null;
   }
 
-  #isLegacyRevision(revisionId: string): boolean {
-    return this.#prepare("SELECT 1 FROM legacy_revisions WHERE revision_id = ?").get(revisionId) !== undefined;
-  }
-
-  #withPortableReferences(caseUuid: string, definition: CaseDefinition): CaseDefinition {
-    const workspaceId = this.workspaceOf(caseUuid)!;
-    const lastRun = this.latestRun(caseUuid);
-    const lastUrl = lastRun === null ? null : this.readRun(lastRun.runId)?.baseUrl ?? null;
-    const site = startingOrigin(definition) ?? (lastUrl !== null && parseTargetUrl(lastUrl).ok ? lastUrl : null)
-      ?? this.listWorkspaces().find((project) => project.id === workspaceId)?.startUrl ?? null;
-    return site === null || !parseTargetUrl(site).ok ? definition : withPortableReferences(definition, workspaceId, new URL(site).origin);
-  }
-
   #publish(
     caseUuid: string,
     definition: CaseDefinition | BlockDefinition | DatasetDefinition | SuiteDefinition,
@@ -1685,10 +1833,7 @@ export class WorkspaceStore {
 
       // Each saved snapshot gets a fresh revision UUID (DATA-02).
       const revisionId = options.revisionId ?? newUuid();
-      const portable = definition.kind === "case" && actual !== null && this.#isLegacyRevision(actual)
-        ? this.#withPortableReferences(caseUuid, definition)
-        : definition;
-      const stored = { ...portable, revisionId };
+      const stored = { ...definition, revisionId };
 
       // PROJ-04: a first save has no parents at all; every later one names the
       // revision it was published from. Local numbering never stands in for this.
@@ -1994,6 +2139,7 @@ export class WorkspaceStore {
   createBatch(batch: {
     batchId: string;
     workspaceId: string;
+    environmentId: string;
     startedAt: string;
     ownerPid: number;
     frozen: string;
@@ -2001,11 +2147,12 @@ export class WorkspaceStore {
   }): void {
     this.#transaction(() => {
       this.#prepare(
-        `INSERT INTO batches (batch_id, workspace_id, started_at, status, owner_pid, frozen, group_order)
-         VALUES (?, ?, ?, 'running', ?, ?, ?)`,
+        `INSERT INTO batches (batch_id, workspace_id, environment_id, started_at, status, owner_pid, frozen, group_order)
+         VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`,
       ).run(
         batch.batchId,
         batch.workspaceId,
+        batch.environmentId,
         batch.startedAt,
         batch.ownerPid,
         batch.frozen,
@@ -2074,17 +2221,17 @@ export class WorkspaceStore {
     return recovered;
   }
 
-  listBatches(workspaceId: string, limit = 20): readonly StoredBatch[] {
+  listBatches(workspaceId: string, environmentId: string, limit = 20): readonly StoredBatch[] {
     const batches = this.#prepare(
-      `SELECT batch_id, started_at, finished_at, status, cancelled, group_order FROM batches
-        WHERE workspace_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`,
-    ).all(workspaceId, limit) as SqlRow[];
+      `SELECT batch_id, environment_id, started_at, finished_at, status, cancelled, group_order FROM batches
+        WHERE workspace_id = ? AND environment_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+    ).all(workspaceId, environmentId, limit) as SqlRow[];
     return batches.map((batch) => this.#toBatch(batch));
   }
 
   readBatch(workspaceId: string, batchId: string): StoredBatch | null {
     const batch = this.#prepare(
-      `SELECT batch_id, started_at, finished_at, status, cancelled, group_order FROM batches
+      `SELECT batch_id, environment_id, started_at, finished_at, status, cancelled, group_order FROM batches
         WHERE workspace_id = ? AND batch_id = ?`,
     ).get(workspaceId, batchId) as SqlRow | undefined;
     return batch === undefined ? null : this.#toBatch(batch);
@@ -2100,32 +2247,31 @@ export class WorkspaceStore {
       planned: JSON.parse(text(row, "planned")) as Omit<StoredRun, "stale">,
       run: this.readRun(text(row, "run_id")),
     }));
-    const recordedOrder = optional(batch, "group_order");
     return {
       batchId,
+      environmentId: text(batch, "environment_id"),
       startedAt: text(batch, "started_at"),
       finishedAt: optional(batch, "finished_at"),
       status: text(batch, "status") as StoredBatch["status"],
       cancelledDispatch: Number(batch["cancelled"]) === 1,
-      groupOrder: recordedOrder === null
-        ? [...new Set(rows.map((row) => row.groupName))]
-        : (JSON.parse(recordedOrder) as string[]),
+      groupOrder: JSON.parse(text(batch, "group_order")) as string[],
       rows,
     };
   }
 
   recordRun(record: Omit<StoredRun, "stale">): void {
     this.#prepare(
-      `INSERT INTO runs (run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
+      `INSERT INTO runs (run_id, case_uuid, revision_id, tcid, case_name, environment_id, environment, base_url,
                          started_at, duration_ms, outcome, reason, steps, dataset_row, profile,
                          browser, block_pins, group_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       record.runId,
       record.caseUuid,
       record.revisionId,
       record.tcid,
       record.caseName,
+      record.environmentId,
       record.environmentLabel,
       record.baseUrl,
       record.startedAt,
@@ -2177,6 +2323,7 @@ export class WorkspaceStore {
       revisionId,
       tcid: text(row, "tcid"),
       caseName: text(row, "case_name"),
+      environmentId: text(row, "environment_id"),
       environmentLabel: text(row, "environment"),
       baseUrl: text(row, "base_url"),
       startedAt: text(row, "started_at"),
@@ -2202,6 +2349,7 @@ export class WorkspaceStore {
   findRuns(
     workspaceId: string,
     filter: {
+      environmentId?: string;
       caseUuid?: string;
       revisionId?: string;
       outcome?: string;
@@ -2213,6 +2361,10 @@ export class WorkspaceStore {
     const clauses = ["c.workspace_id = ?"];
     const values: unknown[] = [workspaceId];
 
+    if (filter.environmentId !== undefined) {
+      clauses.push("r.environment_id = ?");
+      values.push(filter.environmentId);
+    }
     if (filter.caseUuid !== undefined) {
       clauses.push("r.case_uuid = ?");
       values.push(filter.caseUuid);
@@ -2241,7 +2393,7 @@ export class WorkspaceStore {
 
     const revisions = new Map<string, ReadonlySet<string> | null>();
     return this.#prepare(
-      `SELECT r.run_id, r.case_uuid, r.revision_id, r.tcid, r.case_name, r.environment,
+      `SELECT r.run_id, r.case_uuid, r.revision_id, r.tcid, r.case_name, r.environment_id, r.environment,
               r.base_url, r.started_at, r.duration_ms, r.outcome, r.reason,
               r.dataset_row, r.profile, r.browser, r.block_pins, r.steps, c.active_revision_id AS active
          FROM runs r
@@ -2253,24 +2405,24 @@ export class WorkspaceStore {
       .map((raw) => this.#toRun(raw as SqlRow, optional(raw as SqlRow, "active"), revisions));
   }
 
-  listRuns(caseUuid: string): readonly StoredRun[] {
+  listRuns(caseUuid: string, environmentId?: string): readonly StoredRun[] {
     const active = this.getCase(caseUuid)?.activeRevisionId ?? null;
     const revisions = new Map<string, ReadonlySet<string> | null>();
     return this.#prepare(
-      `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
+      `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment_id, environment, base_url,
               started_at, duration_ms, outcome, reason, dataset_row, profile, browser, block_pins, steps
-         FROM runs WHERE case_uuid = ? ORDER BY started_at DESC, rowid DESC`,
+         FROM runs WHERE case_uuid = ? AND (? IS NULL OR environment_id = ?) ORDER BY started_at DESC, rowid DESC`,
     )
-      .all(caseUuid)
+      .all(caseUuid, environmentId ?? null, environmentId ?? null)
       .map((raw) => this.#toRun(raw as SqlRow, active, revisions));
   }
 
-  latestRun(caseUuid: string): StoredRun | null {
-    return this.listRuns(caseUuid)[0] ?? null;
+  latestRun(caseUuid: string, environmentId: string): StoredRun | null {
+    return this.listRuns(caseUuid, environmentId)[0] ?? null;
   }
 
-  latestRunRows(caseUuid: string): readonly StoredRun[] {
-    const latest = this.latestRun(caseUuid);
+  latestRunRows(caseUuid: string, environmentId: string): readonly StoredRun[] {
+    const latest = this.latestRun(caseUuid, environmentId);
     return latest === null ? [] : this.runRows(latest.runId);
   }
 
@@ -2301,9 +2453,7 @@ export class WorkspaceStore {
     const run = this.readRun(runId);
     if (run === null) return [];
     this.#prepare("DELETE FROM runs WHERE run_id = ?").run(runId);
-    return run.steps
-      .map((step) => step.evidencePath)
-      .filter((path): path is string => path !== undefined && path !== "");
+    return evidenceIn(run.steps);
   }
 
   /**
@@ -2320,9 +2470,8 @@ export class WorkspaceStore {
     const evidence: string[] = [];
 
     for (const row of this.listCases(workspaceId, { kind: "case", includeArchived: true })) {
-      const runs = this.listRuns(row.uuid);
-      // listRuns is newest first, so everything past the kept head is a candidate.
-      for (const run of runs.slice(keep)) {
+      const candidates = this.listEnvironments(workspaceId).flatMap(({ id }) => this.listRuns(row.uuid, id).slice(keep));
+      for (const run of candidates) {
         if (run.startedAt >= options.before) continue;
         evidence.push(...this.deleteRun(run.runId));
         removed.push(run.runId);
@@ -2334,7 +2483,7 @@ export class WorkspaceStore {
 
   readRun(runId: string): StoredRun | null {
     const row = this.#prepare(
-      `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment, base_url,
+      `SELECT run_id, case_uuid, revision_id, tcid, case_name, environment_id, environment, base_url,
               started_at, duration_ms, outcome, reason, steps, dataset_row, profile, browser, block_pins, group_name
          FROM runs WHERE run_id = ?`,
     ).get(runId) as SqlRow | undefined;
@@ -2427,22 +2576,23 @@ export class WorkspaceStore {
    */
   checkpointRecording(
     workspaceId: string,
+    environmentId: string,
     sessionId: string,
     payload: string,
     caseUuid: string | null,
   ): void {
     this.#prepare(
-      `INSERT INTO recordings (session_id, workspace_id, case_uuid, payload, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'))
+      `INSERT INTO recordings (session_id, workspace_id, environment_id, case_uuid, payload, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload,
                                              case_uuid = excluded.case_uuid,
                                              updated_at = excluded.updated_at`,
-    ).run(sessionId, workspaceId, caseUuid, payload);
+    ).run(sessionId, workspaceId, environmentId, caseUuid, payload);
   }
 
   listRecordings(workspaceId: string): readonly RecordingRow[] {
     return this.#prepare(
-      `SELECT session_id, case_uuid, payload, updated_at
+      `SELECT session_id, environment_id, case_uuid, payload, updated_at
          FROM recordings WHERE workspace_id = ? ORDER BY updated_at DESC`,
     )
       .all(workspaceId)
@@ -2450,6 +2600,7 @@ export class WorkspaceStore {
         const row = raw as SqlRow;
         return {
           sessionId: text(row, "session_id"),
+          environmentId: text(row, "environment_id"),
           caseUuid: optional(row, "case_uuid"),
           payload: text(row, "payload"),
           updatedAt: text(row, "updated_at"),
@@ -2459,12 +2610,13 @@ export class WorkspaceStore {
 
   readRecording(sessionId: string): RecordingRow | null {
     const row = this.#prepare(
-      `SELECT session_id, case_uuid, payload, updated_at
+      `SELECT session_id, environment_id, case_uuid, payload, updated_at
          FROM recordings WHERE session_id = ?`,
     ).get(sessionId) as SqlRow | undefined;
     if (row === undefined) return null;
     return {
       sessionId: text(row, "session_id"),
+      environmentId: text(row, "environment_id"),
       caseUuid: optional(row, "case_uuid"),
       payload: text(row, "payload"),
       updatedAt: text(row, "updated_at"),
@@ -2534,6 +2686,7 @@ export class ProjectView {
   constructor(
     readonly store: WorkspaceStore,
     readonly workspaceId: string,
+    readonly environmentId: string | null,
   ) {}
 
   owns(uuid: string): boolean {
@@ -2550,23 +2703,45 @@ export class ProjectView {
   }
 
   listCredentials(): readonly CredentialBinding[] {
-    return this.store.listCredentials(this.workspaceId);
+    return this.environmentId === null ? [] : this.store.listCredentials(this.environmentId);
   }
 
-  credentialFor(referenceId: string, site?: string): CredentialBinding | null {
-    return this.store.credentialFor(this.workspaceId, referenceId, site);
+  credentialFor(referenceId: string, site: string): CredentialBinding | null {
+    return this.environmentId === null ? null : this.store.credentialFor(this.environmentId, referenceId, site);
   }
 
-  bindCredential(reference: CredentialReference, binding: { localName: string; handle: string }): void {
-    this.store.bindCredential(this.workspaceId, reference, binding);
+  bindCredential(reference: CredentialReference, handle: string): void {
+    if (this.environmentId === null) throw new Error("Choose an environment before connecting saved values.");
+    this.store.bindCredential(this.environmentId, reference, handle);
   }
 
-  renameCredential(referenceId: string, localName: string, site?: string): void {
-    this.store.renameCredential(this.workspaceId, referenceId, localName, site);
+  sharedReference(handle: string, site: string): string | null {
+    return this.environmentId === null ? null : this.store.sharedReference(this.environmentId, handle, site);
   }
 
-  revokeCredential(referenceId: string, site?: string): string | null {
-    return this.store.revokeCredential(this.workspaceId, referenceId, site);
+  environmentsUsing(handle: string): readonly EnvironmentRow[] {
+    const ids = this.store.environmentsUsing(handle);
+    return this.store.listEnvironments(this.workspaceId).filter(({ id }) => ids.includes(id));
+  }
+
+  listValues(): readonly SavedValueRow[] {
+    return this.store.listValues(this.workspaceId);
+  }
+
+  saveValue(value: SavedValueRow): void {
+    this.store.saveValue(this.workspaceId, value);
+  }
+
+  renameValue(handle: string, localName: string): void {
+    this.store.renameValue(this.workspaceId, handle, localName);
+  }
+
+  unlinkValue(handle: string): void {
+    if (this.environmentId !== null) this.store.unlinkValue(this.environmentId, handle);
+  }
+
+  deleteValue(handle: string): void {
+    this.store.deleteValue(this.workspaceId, handle);
   }
 
   ungroupedCount(): number {
@@ -2650,7 +2825,7 @@ export class ProjectView {
   }
 
   listRuns(uuid: string): readonly StoredRun[] {
-    return this.owns(uuid) ? this.store.listRuns(uuid) : [];
+    return this.owns(uuid) && this.environmentId !== null ? this.store.listRuns(uuid, this.environmentId) : [];
   }
 
   readDraft(uuid: string): DraftRow | null {

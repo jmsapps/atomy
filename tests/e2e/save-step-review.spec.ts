@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL, signIn } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -10,7 +10,7 @@ test.afterEach(async () => {
 
 async function recordOnLogin(): Promise<Page> {
   editor = await startEditor();
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await editor.panel.press("Record");
   expect(editor.recorder.mode).toBe("recording");
   return editor.controller.page!;
@@ -106,7 +106,7 @@ test.describe("reviewing a step before it is saved (ST-23.3, REC-03)", () => {
     await panel.click("Save Step");
 
     const [opening, click, check] = steps();
-    expect(opening).toMatchObject({ action: "goto", value: `${VITE_URL}/login`, description: "Go to the sign-in page." });
+    expect(opening).toMatchObject({ action: "goto", value: "/login", description: "Go to the sign-in page." });
     expect(click).toMatchObject({
       action: "click",
       target: { role: "button", name: "Show recovery options" },

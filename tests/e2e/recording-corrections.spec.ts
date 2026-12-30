@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { VITE_URL } from "../support/practice.js";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
@@ -8,7 +8,7 @@ let editor: RunningEditor;
 
 test.beforeEach(async () => {
   editor = await startEditor();
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await editor.panel.press("Record");
 });
 

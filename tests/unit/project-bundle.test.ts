@@ -20,6 +20,7 @@ import {
   type BundleSession,
   type StoredRun,
 } from "@atomy/backend";
+import { useEnvironment } from "../support/environments.js";
 import type { BundleAnswers, BundleReview, BundleSide, CaseDefinition, Step } from "@atomy/core";
 
 const IMAGE = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -127,8 +128,8 @@ function uses(project: Project, block: string, follow: "latest" | "pinned" = "la
   return { id, kind: "block", enabled: true, occurrenceId: id, blockRef: { uuid: block, revisionId, id: name, follow } };
 }
 
-const failedRun = (caseUuid: string, revisionId: string): StoredRun => ({
-  runId: randomUUID(), caseUuid, revisionId, tcid: "A-1", caseName: "Orders", environmentLabel: "Local", baseUrl: "http://private.test",
+const failedRun = (caseUuid: string, revisionId: string, environmentId: string): StoredRun => ({
+  runId: randomUUID(), caseUuid, revisionId, environmentId, tcid: "A-1", caseName: "Orders", environmentLabel: "Local", baseUrl: "http://private.test",
   startedAt: "2026-01-01T00:00:00.000Z", durationMs: 1, outcome: "failed", reason: "private reason", stale: false, datasetRowId: null,
   profile: null, browser: null, blockPins: [], steps: [],
 });
@@ -202,9 +203,10 @@ describe("exporting a whole project", () => {
     const mine = new Project("Mine");
     const uuid = mine.case("A-1", "Orders", [sees("orders")]);
     const names = async () => Object.keys((await JSZip.loadAsync((await mine.export()).bytes)).files).sort();
+    useEnvironment(mine.store, mine.id);
     const before = await names();
     const { revisionId } = mine.store.readActive(uuid)!;
-    mine.store.recordRun(failedRun(uuid, revisionId));
+    mine.store.recordRun(failedRun(uuid, revisionId, useEnvironment(mine.store, mine.id)));
     expect(await names()).toEqual(before);
     const text = await Promise.all(Object.values((await JSZip.loadAsync((await mine.export()).bytes)).files).filter((file) => !file.dir).map((file) => file.async("string")));
     expect(text.join("\n")).not.toMatch(/private/);
@@ -449,6 +451,47 @@ describe("importing into another project", () => {
     expect(decision.current.problem).toBeNull();
     theirs.import(session, theirs.answer(session, { Login: "current" }));
     expect(theirs.store.readActiveBlock(login)!.inputs).toEqual([]);
+  });
+});
+
+describe("environments in a bundle", () => {
+  it("adds missing environments for review and keeps the ones already here", async () => {
+    const mine = new Project("Mine");
+    mine.case("A-1", "Orders", [goes("open", "/orders")]);
+    useEnvironment(mine.store, mine.id, "https://sit.example.test", { name: "SIT", sites: ["https://login.example.test"] });
+    useEnvironment(mine.store, mine.id, "http://127.0.0.1:5174", { name: "LOCAL" });
+    const retired = mine.store.createEnvironment(mine.id, { name: "OLD", baseUrl: "https://old.example.test", sites: [] });
+    mine.store.archiveEnvironment(retired, true);
+
+    const theirs = new Project("Recipient");
+    const local = useEnvironment(theirs.store, theirs.id, "http://127.0.0.1:5175", { name: "local" });
+    const session = await theirs.open((await mine.export()).bytes);
+    expect(theirs.review(session).environments.map(({ incoming, outcome }) => [incoming.name, outcome])).toEqual([["SIT", "added"], ["LOCAL", "kept"]]);
+
+    expect(theirs.import(session, theirs.answer(session)).environments).toEqual(["SIT"]);
+    expect(theirs.store.listEnvironments(theirs.id)).toEqual([
+      expect.objectContaining({ id: local, name: "local", baseUrl: "http://127.0.0.1:5175", reviewed: true }),
+      expect.objectContaining({ name: "SIT", baseUrl: "https://sit.example.test", sites: ["https://login.example.test"], reviewed: false }),
+    ]);
+    expect(theirs.store.selectedEnvironment(theirs.id)?.id).toBe(local);
+
+    const returning = await theirs.open((await mine.export()).bytes);
+    expect(theirs.review(returning).environments.map(({ outcome }) => outcome)).toEqual(["same", "kept"]);
+  });
+
+  it("never carries runs, saved-value connections or which environment is selected", async () => {
+    const mine = new Project("Mine");
+    const uuid = mine.case("A-1", "Orders", [goes("open", "/orders")]);
+    const environment = useEnvironment(mine.store, mine.id);
+    const project = mine.store.project(mine.id);
+    project.saveValue({ handle: "vault_private", localName: "Private name", role: "username", field: "Email" });
+    project.bindCredential({ id: "cred_1", role: "username", site: "/", field: "Email" }, "vault_private");
+    mine.store.recordRun(failedRun(uuid, mine.store.readActive(uuid)!.revisionId, environment));
+
+    const files = Object.values((await JSZip.loadAsync((await mine.export()).bytes)).files).filter((file) => !file.dir);
+    const text = (await Promise.all(files.map((file) => file.async("string")))).join("\n");
+    expect(text).not.toMatch(/vault_private|Private name|private reason/);
+    expect(text).not.toContain(environment);
   });
 });
 

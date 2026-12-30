@@ -3,7 +3,7 @@ import { SavedValues, WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, startEditor, type RunningEditor } from "../support/editor.js";
 import {
   clickStep,
   editCase,
@@ -167,7 +167,7 @@ for (const target of TARGETS) {
 
     test("a credential fill never arrives as an unreviewed capture", async () => {
       editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-      await editor.controller.openTarget(`${target.url}/login`);
+      await openAt(editor, `${target.url}/login`);
       await editor.panel.press("Record");
       await editor.recorder.fillConfirmed(editor.controller.page!, [
         { selector: "#email", credential: "qa.username" },

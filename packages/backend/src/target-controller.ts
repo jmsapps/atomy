@@ -1,7 +1,8 @@
 import {
   AtomyError,
   originApproved,
-  profileForTarget,
+  profileForEnvironment,
+  type EnvironmentSnapshot,
   type TargetProfile,
   type TargetState,
 } from "@atomy/core";
@@ -49,7 +50,6 @@ export class TargetController {
   #detail: string | undefined;
   readonly #browsers: BrowserService;
   readonly #navigationTimeoutMs: number;
-  #editorOrigin: string | null = null;
   readonly #recorder: RecorderSession | undefined;
   readonly #recorderExtension: string;
   readonly desk: RecorderDesk | null;
@@ -85,11 +85,6 @@ export class TargetController {
     return this.#profile;
   }
 
-  /** The editor's own origin is never a recording destination. */
-  set editorOrigin(origin: string) {
-    this.#editorOrigin = origin;
-  }
-
   get page(): Page | null {
     return this.#page;
   }
@@ -101,23 +96,9 @@ export class TargetController {
     for (const listener of this.#listeners) listener(snapshot);
   }
 
-  /**
-   * NAV-01: Open browser with nothing chosen yet. The start page is Atomy's own,
-   * so it approves no origin: the strip stays off it and nothing can be captured
-   * there. Whatever the analyst navigates to next becomes the suggested start.
-   */
-  async openStartPage(url: string): Promise<void> {
-    await this.#open(url, {
-      startUrl: url,
-      baseUrl: url,
-      approvedOrigins: [],
-      environmentLabel: "Start page",
-    });
-  }
-
-  /** Opens, or relaunches, the target window on an already validated absolute URL. */
-  async openTarget(url: string): Promise<void> {
-    await this.#open(url, profileForTarget(url));
+  async openEnvironment(environment: EnvironmentSnapshot): Promise<void> {
+    const profile = profileForEnvironment(environment);
+    await this.#open(profile.startUrl, profile);
   }
 
   async #open(url: string, profile: TargetProfile): Promise<void> {
@@ -169,9 +150,7 @@ export class TargetController {
     const desk = this.desk;
     if (recorder === undefined || desk === null) return undefined;
 
-    // NAV-01: the case owns where it starts, so the seeded opening navigation is
-    // the absolute page recording began on, not a path resolved against a profile.
-    recorder.configure(approvedOrigins, this.#profile?.startUrl ?? "/");
+    recorder.configure(approvedOrigins, this.#profile?.startUrl ?? "/", this.#profile?.baseUrl);
     await PageBridge.attach(page, recorder.sessionId, {
       onEvent: (payload, source) => recorder.handleRawEvent(payload, source),
       onControl: (control) => desk.receiveFromPage(control),
@@ -208,26 +187,12 @@ export class TargetController {
     });
   }
 
-  /**
-   * NAV-01: exploring before recording is free, and every page it reaches becomes
-   * the destination a recording would start from. Nothing is captured by moving:
-   * this only changes what Record would suggest.
-   */
+  /** NAV-01: exploring an approved page only changes the start Record would suggest. */
   #adopt(url: string): void {
-    const parsed = (() => {
-      try {
-        return new URL(url);
-      } catch {
-        return null;
-      }
-    })();
-    if (parsed === null) return;
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
-    if (parsed.origin === this.#editorOrigin) return;
-    if (this.#profile?.startUrl === parsed.toString()) return;
-
-    this.#profile = profileForTarget(parsed.toString());
-    this.#recorder?.configure(this.#profile.approvedOrigins, this.#profile.startUrl);
+    const profile = this.#profile;
+    if (profile === null || !originApproved(profile, url) || profile.startUrl === url) return;
+    this.#profile = { ...profile, startUrl: url };
+    this.#recorder?.configure(profile.approvedOrigins, url, profile.baseUrl);
     if (this.#state === "open") this.#publish("open");
   }
 

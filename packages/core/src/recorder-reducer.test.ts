@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { reduceEvents } from "./recorder-reducer.js";
+import { isOverrideStale } from "./case-draft.js";
+import { reduceEvents, reviseOperations } from "./recorder-reducer.js";
 import type { RecorderEvent } from "./recorder.js";
 
 let sequence = 0;
@@ -168,5 +169,21 @@ describe("coalescing an edit and the click that began it (REC-02, ST-7.1)", () =
 
     expect(reduced).toHaveLength(1);
     expect(reduced[0]?.step).toMatchObject({ action: "check" });
+  });
+});
+
+describe("addresses recorded in the selected environment (ST-28.4)", () => {
+  const opened = [{ sequences: [4], step: { kind: "action" as const, action: "goto" as const, value: "http://localhost:5174/login" } }];
+  const reworded = new Map([[4, { description: "Open the sign-in page." }]]);
+
+  it("keeps the wording current when the address becomes a path", () => {
+    const [entry] = reviseOperations(opened, reworded, "http://localhost:5174");
+    expect(entry?.step).toMatchObject({ value: "/login", description: "Open the sign-in page." });
+    expect(isOverrideStale({ id: "s1", enabled: true, ...entry!.step })).toBe(false);
+  });
+
+  it("leaves an address on another site alone", () => {
+    const [entry] = reviseOperations(opened, new Map(), "https://sit.example.test");
+    expect(entry?.step.value).toBe("http://localhost:5174/login");
   });
 });

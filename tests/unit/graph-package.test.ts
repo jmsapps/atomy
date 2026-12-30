@@ -19,13 +19,15 @@ import {
   WorkspaceStore,
   type AssetSource,
 } from "@atomy/backend";
-import type {
-  BlockDefinition,
-  CaseDefinition,
-  DatasetDefinition,
-  GraphRoot,
-  SuiteDefinition,
+import {
+  PACKAGE_FORMAT,
+  type BlockDefinition,
+  type CaseDefinition,
+  type DatasetDefinition,
+  type GraphRoot,
+  type SuiteDefinition,
 } from "@atomy/core";
+import { compareCaseFields } from "../../packages/backend/src/graph-import.js";
 
 let root: string;
 let store: WorkspaceStore;
@@ -395,7 +397,7 @@ describe("the package itself (PKG-03, AT-11)", () => {
       requirements: { credentials: string[]; assets: { assetId: string; sha256: string }[] };
     };
 
-    expect(manifest.formatVersion).toBe(3);
+    expect(manifest.formatVersion).toBe(PACKAGE_FORMAT);
     expect(manifest.files).toHaveLength(5);
     expect(manifest.files.every((file) => file.sha256.length === 64 && file.bytes > 0)).toBe(true);
     expect(manifest.requirements.credentials).toEqual(["qa.username"]);
@@ -471,6 +473,43 @@ describe("the package itself (PKG-03, AT-11)", () => {
     await expect(
       readGraphPackage(await archive.generateAsync({ type: "nodebuffer" })),
     ).rejects.toThrow(/manifest does not declare/);
+  });
+
+  it("rejects symbolic links, duplicate names and oversized contents before expanding them", async () => {
+    const linked = new JSZip();
+    linked.file("manifest.json", "/tmp/file", { unixPermissions: 0o120777 });
+    await expect(readGraphPackage(await linked.generateAsync({ type: "nodebuffer", platform: "UNIX" }))).rejects.toThrow(/regular files/);
+
+    const doubled = new JSZip();
+    doubled.file("case.yaml", "first");
+    doubled.file("fake.yaml", "second");
+    const bytes = await doubled.generateAsync({ type: "nodebuffer" });
+    const first = bytes.indexOf("fake.yaml");
+    bytes.write("case.yaml", first);
+    bytes.write("case.yaml", bytes.indexOf("fake.yaml", first + 9));
+    await expect(readGraphPackage(bytes)).rejects.toThrow(/duplicate/);
+
+    const oversized = new JSZip();
+    oversized.file("manifest.json", "{}");
+    const declaring = await oversized.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+    const directoryEntry = declaring.indexOf(Buffer.from("PK\x01\x02", "latin1"));
+    const uncompressedSizeOffset = 24;
+    declaring.writeUInt32LE(50_000_001, directoryEntry + uncompressedSizeOffset);
+    await expect(readGraphPackage(declaring)).rejects.toThrow(/size limit/);
+  });
+
+  it.each([
+    ["no list", undefined, /lists no environments/],
+    ["a malformed entry", [{ name: "SIT" }], /malformed environment/],
+    ["credentials in an address", [{ name: "SIT", baseUrl: "https://qa:secret@sit.example.test", sites: [] }], /./],
+    ["an unsafe scheme", [{ name: "SIT", baseUrl: "file:///etc", sites: [] }], /./],
+    ["one name twice", [{ name: "SIT", baseUrl: "https://a.example.test", sites: [] }, { name: "sit", baseUrl: "https://b.example.test", sites: [] }], /twice/],
+  ])("rejects environments with %s", async (_label, environments, reason) => {
+    const graph = graphFor([{ kind: "case", revisionId: seed().caseRevision }], store.graphSources());
+    const archive = await JSZip.loadAsync(await writeGraphPackage(graph, assets));
+    const manifest = JSON.parse(await archive.file("manifest.json")!.async("string"));
+    archive.file("manifest.json", JSON.stringify({ ...manifest, environments }));
+    await expect(readGraphPackage(await archive.generateAsync({ type: "nodebuffer" }))).rejects.toThrow(reason);
   });
 
   it("rejects an unsafe path outright", async () => {
@@ -1008,4 +1047,32 @@ describe("classifying incoming revisions (ST-15.2, TEAM-01)", () => {
     const changed = compareIncoming(store, workspace, { snapshots: [pinned] });
     expect(changed.ok && changed.items[0]!.dependencyChanges[0]).toMatchObject({ change: "definition", follow: "pinned" });
   });
+});
+
+it("compares changed values without counting section moves or revision IDs as field edits", () => {
+  const local = {
+    schemaVersion: 1,
+    kind: "case",
+    uuid: randomUUID(),
+    revisionId: randomUUID(),
+    id: "LOGIN-001",
+    name: "Login",
+    sections: [
+      { id: "login", name: "Login", steps: [] },
+      { id: "verification", name: "Verification", steps: [{
+        id: "check", kind: "assert", enabled: true, property: "text", operator: "equals", expected: "Dashboard",
+      }] },
+    ],
+  } as const;
+  const incoming = {
+    ...local,
+    revisionId: randomUUID(),
+    sections: [
+      { ...local.sections[1], steps: [{ ...local.sections[1].steps[0], expected: "Home" }] },
+      local.sections[0],
+    ],
+  };
+  expect(compareCaseFields(local, incoming)).toEqual([
+    { field: "Section[verification].Step[check].expected", before: '"Dashboard"', after: '"Home"' },
+  ]);
 });

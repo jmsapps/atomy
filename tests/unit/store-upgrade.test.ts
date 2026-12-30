@@ -1,168 +1,136 @@
-import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCli, WorkspaceStore, type CliDeps } from "@atomy/backend";
-import type { BlockDefinition, CaseDefinition } from "@atomy/core";
+import { runCli, storeFormat, WorkspaceStore, type CliDeps } from "@atomy/backend";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { writePocStore, type PocStore } from "../support/poc-store.js";
+import { describeTestWorkspace, resetTestWorkspace } from "../../scripts/reset-test-workspace.mjs";
+import { useEnvironment } from "../support/environments.js";
+import { writePocStore } from "../support/poc-store.js";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): { all(): Record<string, unknown>[] }; close(): void };
+  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): { run(...values: unknown[]): void }; close(): void };
 };
 
 let root: string;
 let file: string;
-let poc: PocStore;
+let evidenceRoot: string;
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "atomy-upgrade-"));
-  file = join(root, "copy.sqlite");
-  poc = writePocStore(join(root, "poc.sqlite"));
-  copyFileSync(join(root, "poc.sqlite"), file);
+  root = mkdtempSync(join(tmpdir(), "atomy-clean-start-"));
+  file = join(root, "workspace.sqlite");
+  evidenceRoot = join(root, "artifacts", "runs");
+  mkdirSync(evidenceRoot, { recursive: true });
+  writePocStore(file);
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const digest = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-function query(path: string, sql: string): Record<string, unknown>[] {
-  const db = new DatabaseSync(path);
+function change(sql: string, ...values: unknown[]): void {
+  const db = new DatabaseSync(file);
   try {
-    return db.prepare(sql).all();
+    db.prepare(sql).run(...values);
   } finally {
     db.close();
   }
 }
 
-function run(sql: string): void {
-  const db = new DatabaseSync(file);
-  db.exec(sql);
-  db.close();
+function writeEvidence(...folders: string[]): string {
+  mkdirSync(join(evidenceRoot, ...folders), { recursive: true });
+  const path = join(evidenceRoot, ...folders, "01-open.png");
+  writeFileSync(path, "image");
+  return path;
 }
 
-const history = "SELECT revision_id, definition FROM revisions ORDER BY revision_id";
-const reports = "SELECT run_id, revision_id, base_url, steps, block_pins FROM runs ORDER BY run_id";
-
-describe("upgrading a POC store (ST-20.1)", () => {
-  it("rolls back an interrupted upgrade and completes on retry, keeping the original", () => {
-    const original = digest(file);
-    run("CREATE TRIGGER interrupt BEFORE UPDATE ON cases BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
-    const interrupted = digest(file);
-
-    expect(() => new WorkspaceStore(file)).toThrow("interrupted");
-    expect(query(file, "PRAGMA table_info(revisions)").map((column) => column["name"])).not.toContain("parents");
-    expect(digest(`${file}.before-upgrade`)).toBe(interrupted);
-
-    run("DROP TRIGGER interrupt");
-    new WorkspaceStore(file).close();
-
-    expect(digest(`${file}.before-upgrade`)).toBe(interrupted);
-    expect(digest(join(root, "poc.sqlite"))).toBe(original);
-    expect(query(file, history)).toEqual(query(join(root, "poc.sqlite"), history));
-    expect(query(file, reports)).toEqual(query(join(root, "poc.sqlite"), reports));
-  });
-
-  it("keeps projects, worksheet groups, pins, drafts and unknown ancestry", () => {
-    const store = new WorkspaceStore(file);
-    try {
-      expect(store.listWorkspaces().map((project) => project.name)).toEqual(["First", "Second"]);
-      expect(store.collectionCases(poc.first).find((entry) => entry.uuid === poc.loginUuid)!.groupName).toBe("Login");
-      expect(store.project(poc.first).ungroupedCount()).toBe(1);
-      const login = store.readActive(poc.loginUuid)!;
-      expect(login.sections[0]!.steps[1]!.blockRef).toEqual(poc.pin);
-      expect(store.readDraft(poc.manualUuid)!.payload).toBe(poc.draft);
-      expect(store.history(poc.loginUuid)[0]!.parents).toBeNull();
-    } finally {
-      store.close();
-    }
-  });
-
-  it("records the legacy base on first edit and maps session aliases per project", () => {
-    const store = new WorkspaceStore(file);
-    try {
-      const mapped = [poc.loginUuid, poc.otherUuid].map((uuid) => {
-        const before = store.readActive(uuid)!;
-        store.saveSnapshot(uuid, { ...before, name: "Edited" }, { expectedActiveRevisionId: before.revisionId });
-        const after = store.readActive(uuid)!;
-        expect(store.history(uuid).find((entry) => entry.revisionId === after.revisionId)!.parents).toEqual([before.revisionId]);
-        expect(JSON.stringify(store.readRevision(before.revisionId))).toContain("{credential: qa.username}");
-        expect(JSON.stringify(after)).not.toContain("qa.username");
-        expect(after.credentials).toEqual([{ id: expect.stringMatching(/^cred_[0-9a-f]{32}$/), role: "username", site: "http://127.0.0.1:5174", field: "Username" }]);
-        return after.credentials![0]!.id;
-      });
-      expect(mapped[0]).not.toBe(mapped[1]);
-      expect(store.listCredentials(poc.first)).toEqual([]);
-    } finally {
-      store.close();
-    }
-  });
-
-  it("leaves a store with unknown content untouched and says what is wrong", () => {
-    run(`UPDATE revisions SET definition = json_set(definition, '$.surprise', 1) WHERE case_uuid = '${poc.loginUuid}'`);
+describe("a store from an earlier Atomy (ST-28.2)", () => {
+  it.each([
+    ["an earlier version", () => undefined, /made by an earlier Atomy/],
+    ["a newer version", () => change("PRAGMA user_version = 99"), /written by a newer Atomy/],
+    ["another application's database", () => change("DROP TABLE revisions"), /not an Atomy workspace/],
+    ["a file that is not a database", () => writeFileSync(file, "quarterly notes"), /not an Atomy workspace/],
+  ])("refuses %s without changing it", (_label, prepare, reason) => {
+    prepare();
     const before = digest(file);
 
-    expect(() => new WorkspaceStore(file)).toThrow(/cannot be upgraded and was left unchanged\. LOGIN-001 v1:/);
+    expect(() => new WorkspaceStore(file)).toThrow(reason);
+
     expect(digest(file)).toBe(before);
-    expect(existsSync(`${file}.before-upgrade`)).toBe(false);
+    expect(readdirSync(root).filter((name) => name.includes("before-upgrade"))).toEqual([]);
   });
 
-  it("runs each upgraded project from the CLI without rewriting old reports (ST-20.2)", async () => {
+  it("reports the refusal from the command line", async () => {
     const out: string[] = [];
     const io = { out: (text: string) => void out.push(text), err: (text: string) => void out.push(text), interactive: false };
     const deps = { openStore: (path: string) => new WorkspaceStore(path) } as unknown as CliDeps;
-    const plan = (project: string) =>
-      runCli(["plan", "--workspace", file, "--project", project, "--case", "LOGIN-001", "--profile", "http://127.0.0.1:5174"], io, deps);
 
-    expect(await plan("First")).toBe(0);
-    expect(await plan("Second")).toBe(0);
-    expect(query(file, reports)).toEqual(query(join(root, "poc.sqlite"), reports));
-
-    run("PRAGMA user_version = 99");
-    out.length = 0;
-    expect(await plan("First")).not.toBe(0);
-    expect(out.join("\n")).toContain("written by a newer Atomy");
+    expect(await runCli(["plan", "--workspace", file, "--project", "First", "--case", "LOGIN-001"], io, deps)).not.toBe(0);
+    expect(out.join("\n")).toContain("Leave out --workspace to open your usual library, or name a new file to start empty");
   });
+});
 
-  it("keeps saved-value bindings when they become separate for each site (ST-24.1)", () => {
+describe("resetting the identified test workspace once (ST-28.2)", () => {
+  it("removes that store and its own evidence, starts empty and leaves everything else alone", () => {
+    const owned = writeEvidence("batch-1", "1");
+    const unrelated = writeEvidence("someone-else");
+    const outside = join(root, "report.png");
+    writeFileSync(outside, "kept");
+    change("UPDATE runs SET steps = ?", JSON.stringify([{ evidencePath: owned }, { evidencePath: outside }]));
+    mkdirSync(`${file}.files/assets`, { recursive: true });
+    copyFileSync(file, `${file}.before-upgrade`);
+    const sentinel = join(root, "sentinel.sqlite");
+    writePocStore(sentinel);
+    const vault = join(root, "vault");
+    writeFileSync(vault, "encrypted");
+    const untouched = [sentinel, vault, unrelated, outside].map((path) => [path, digest(path)]);
+
+    expect(describeTestWorkspace(file)).toMatchObject({ projects: ["First", "Second"] });
+    resetTestWorkspace(file, evidenceRoot);
+
+    expect(existsSync(join(evidenceRoot, "batch-1"))).toBe(false);
+    expect(existsSync(`${file}.files`)).toBe(false);
+    expect(existsSync(`${file}.before-upgrade`)).toBe(false);
+    for (const [path, content] of untouched) expect(digest(path!)).toBe(content);
+
     const store = new WorkspaceStore(file);
-    const project = store.listWorkspaces()[0]!.id;
+    expect(store.listWorkspaces()).toEqual([]);
+    const project = store.createWorkspace("First").id;
+    expect(store.listCases(project)).toEqual([]);
+    expect(store.listEnvironments(project)).toEqual([]);
     store.close();
-    run(`DROP TABLE credential_bindings;
-      CREATE TABLE credential_bindings (
-        workspace_id TEXT NOT NULL REFERENCES workspaces(id), reference_id TEXT NOT NULL, role TEXT NOT NULL,
-        site TEXT NOT NULL, field TEXT NOT NULL, local_name TEXT NOT NULL, handle TEXT NOT NULL,
-        created_at TEXT NOT NULL, PRIMARY KEY (workspace_id, reference_id));
-      INSERT INTO credential_bindings VALUES
-        ('${project}', 'qa.username', 'username', 'https://portal.example.test', 'Email', 'Admin email', 'vault_kept', '2026-12-01');
-      PRAGMA user_version = 1`);
-
-    const upgraded = new WorkspaceStore(file);
-    try {
-      expect(upgraded.project(project).credentialFor("qa.username")).toEqual({
-        referenceId: "qa.username",
-        role: "username",
-        site: "https://portal.example.test",
-        field: "Email",
-        localName: "Admin email",
-        handle: "vault_kept",
-      });
-      upgraded.project(project).bindCredential(
-        { id: "qa.username", role: "username", site: "https://staging.example.test", field: "Email" },
-        { localName: "Staging email", handle: "vault_staging" },
-      );
-      expect(upgraded.listCredentials(project)).toHaveLength(2);
-    } finally {
-      upgraded.close();
-    }
   });
 
-  it("refuses a store written by a newer version without writing to it", () => {
-    run("PRAGMA user_version = 99");
-    const before = digest(file);
+  it("does not run twice, so later work survives", () => {
+    resetTestWorkspace(file, evidenceRoot);
+    const store = new WorkspaceStore(file);
+    const project = store.createWorkspace("New work").id;
+    useEnvironment(store, project);
+    store.close();
 
-    expect(() => new WorkspaceStore(file)).toThrow("written by a newer Atomy");
-    expect(digest(file)).toBe(before);
+    expect(() => resetTestWorkspace(file, evidenceRoot)).toThrow("already in the current format");
+    expect(storeFormat(file)).toBe("current");
+    const reopened = new WorkspaceStore(file);
+    expect(reopened.selectedEnvironment(project)?.name).toBe("LOCAL");
+    reopened.close();
+  });
+
+  it("refuses unrelated files, missing files and a store that is open", () => {
+    const notes = join(root, "notes.txt");
+    writeFileSync(notes, "keep me");
+    expect(() => resetTestWorkspace(notes, evidenceRoot)).toThrow("is not an Atomy workspace");
+    expect(readFileSync(notes, "utf8")).toBe("keep me");
+    expect(() => resetTestWorkspace(join(root, "absent.sqlite"), evidenceRoot)).toThrow("does not exist");
+    expect(existsSync(join(root, "absent.sqlite"))).toBe(false);
+
+    const holding = new DatabaseSync(file);
+    holding.exec("PRAGMA journal_mode = WAL; BEGIN; SELECT * FROM cases");
+    try {
+      expect(() => resetTestWorkspace(file, evidenceRoot)).toThrow("is open in Atomy");
+      expect(storeFormat(file)).toBe("earlier");
+    } finally {
+      holding.close();
+    }
   });
 });

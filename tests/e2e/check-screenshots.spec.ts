@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { editorOrigin, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { openAt, editorOrigin, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import {
   editCase,
   expectOutcome,
@@ -243,7 +243,7 @@ test.describe("asking for a picture while recording and editing (SHOT-01)", () =
   });
 
   async function record(path = "/login"): Promise<Page> {
-    await editor.controller.openTarget(`${VITE_URL}${path}`);
+    await openAt(editor, `${VITE_URL}${path}`);
     await editor.panel.press("Record");
     return editor.controller.page!;
   }
@@ -407,7 +407,7 @@ test.describe("asking for a picture while recording and editing (SHOT-01)", () =
     expect(signedIn.headers()["content-type"]).toBe("image/png");
     expect((await request.get(address)).status()).toBe(401);
 
-    const taken = editor.store.latestRun(uuid)!.steps.flatMap((step) => step.evidencePath ?? []);
+    const taken = editor.store.latestRun(uuid, editor.environmentId)!.steps.flatMap((step) => step.evidencePath ?? []);
     rmSync(taken[0]!);
     await page.reload();
     await expect(thumbnails).toHaveCount(1);
@@ -424,7 +424,7 @@ test.describe("asking for a picture while recording and editing (SHOT-01)", () =
         { id: "recovery", kind: "action", action: "click", target: { role: "button", name: "Show recovery options" } },
       ],
     });
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await stepRows(page).nth(2).click();
     await insertStep(page, "Record before");
     await startPreparedRecording(page, editor);
@@ -453,7 +453,7 @@ test.describe("asking for a picture while recording and editing (SHOT-01)", () =
           { id: "recovery", kind: "action", action: "click", target: { role: "button", name: "Show recovery options" } },
         ],
       });
-      await editor.controller.openTarget(`${VITE_URL}/login`);
+      await openAt(editor, `${VITE_URL}/login`);
       await stepRows(page).nth(2).click();
       await insertStep(page, "Record before");
       await page.locator("#start-prepared-recording").click();
@@ -490,7 +490,7 @@ test.describe("asking for a picture while recording and editing (SHOT-01)", () =
         },
       ],
     });
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await stepRows(page).first().click();
     await page.locator("#edit-shared-block").click();
     await expect(page.locator("#open-case-id")).toHaveText("Shared block");

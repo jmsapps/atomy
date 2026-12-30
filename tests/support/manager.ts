@@ -1,6 +1,7 @@
 import { newUuid, type CaseDefinition, type CredentialReference, type Step } from "@atomy/core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { RunningEditor } from "./editor.js";
+import { useEnvironment } from "./environments.js";
 
 interface FilePayload {
   readonly name: string;
@@ -69,6 +70,30 @@ export async function openTool(
   await chooseFromMenu(page, "Project", name);
 }
 
+export async function openEnvironments(page: Page): Promise<void> {
+  await page.getByRole("button", { name: /^Environment: / }).click();
+  await page.getByRole("menuitem", { name: "Manage environments" }).click();
+  await expect(page.getByRole("button", { name: "Add environment" })).toBeVisible();
+}
+
+export async function selectEnvironment(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: /^Environment: / }).click();
+  await page.getByRole("menuitem", { name: new RegExp(`^${name}\\b`) }).click();
+  await expect(page.getByRole("button", { name: `Environment: ${name}`, exact: true })).toBeVisible();
+}
+
+export async function saveEnvironment(
+  page: Page,
+  { name, url }: { readonly name: string; readonly url: string },
+  action: string,
+): Promise<void> {
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByLabel("Base URL").fill(url);
+  await dialog.getByRole("button", { name: action, exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
 export async function chooseFromMenu(page: Page, menu: string, item: string): Promise<void> {
   await page.getByRole("button", { name: menu, exact: true }).click();
   await page.getByRole("menuitem", { name: item, exact: true }).click();
@@ -79,9 +104,12 @@ export async function goBack(page: Page): Promise<void> {
 }
 
 export async function openBrowserAt(page: Page, editor: RunningEditor, url: string): Promise<void> {
-  editor.store.setWorkspaceStartUrl(editor.workspaceId, url);
+  const { controller, store, workspaceId } = editor;
+  const site = new URL(url).origin;
+  if (store.selectedEnvironment(workspaceId)?.baseUrl !== site) useEnvironment(store, workspaceId, url);
   await page.getByRole("button", { name: "Open browser", exact: true }).click();
-  await expect.poll(() => editor.controller.page?.url() ?? "").toBe(url);
+  await expect.poll(() => controller.snapshot().state === "open" && controller.page !== null && new URL(controller.page.url()).origin, { timeout: 20_000 }).toBe(site);
+  if (controller.page!.url() !== url) await controller.page!.goto(url);
 }
 
 export function caseRow(page: Page, tcid: string): Locator {

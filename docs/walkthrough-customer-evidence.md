@@ -4,7 +4,7 @@ Twenty minutes, from an empty project to a saved case that edits a customer, che
 result and takes a screenshot. Uses the Vite React practice app.
 
 Start the practice app and Atomy as in the [LOGIN-001 quickstart](quickstart-login-001.md)
-and create a project whose URL is `http://127.0.0.1:5174/login`.
+and create a project with an environment at `http://127.0.0.1:5174`.
 
 ## 1. Record the sign-in
 

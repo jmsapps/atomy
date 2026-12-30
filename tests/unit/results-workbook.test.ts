@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import { randomUUID } from "node:crypto";
 import {
-  DEFINITION_HEADERS,
   WorkspaceStore,
   explainRun,
   TEMPLATE_HEADERS,
@@ -14,7 +13,6 @@ import {
 } from "@atomy/backend";
 import { VERDICT_WORDING, type CaseDefinition, type DatasetDefinition, type Verdict } from "@atomy/core";
 import { readRunWorkbook } from "../support/run-workbook.js";
-import { writeLegacyWorkbook } from "../support/legacy-workbook.js";
 
 function definition(id: string, over: Partial<CaseDefinition> = {}): CaseDefinition {
   return {
@@ -53,6 +51,7 @@ function passed(tcid: string): StoredRun {
     revisionId: `rev-${tcid}`,
     tcid,
     caseName: `Case ${tcid}`,
+    environmentId: "local",
     environmentLabel: "Practice",
     baseUrl: "http://127.0.0.1:5174",
     startedAt: "2026-12-17T10:00:00.000Z",
@@ -264,95 +263,5 @@ describe("the step a failed run names", () => {
     } finally {
       store.close();
     }
-  });
-});
-
-describe("a workbook from an earlier version (XLSX-01, ST-17.1)", () => {
-  let store: WorkspaceStore;
-  let workspaceId: string;
-
-  beforeEach(() => {
-    store = new WorkspaceStore(":memory:");
-    workspaceId = store.createWorkspace("Practice").id;
-  });
-
-  afterEach(() => store.close());
-
-  async function exported(): Promise<ExcelJS.Workbook> {
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load((await writeLegacyWorkbook(store, workspaceId)) as unknown as ArrayBuffer);
-    return workbook;
-  }
-
-  function save(tcid: string, over: Partial<CaseDefinition> = {}): string {
-    const uuid = store.createCase(workspaceId, tcid, `Case ${tcid}`);
-    const { reqId: _reqId, ...base } = definition(tcid);
-    store.saveSnapshot(uuid, { ...base, uuid, revisionId: randomUUID(), ...over });
-    return uuid;
-  }
-
-  const assert = (id: string, name: string) => ({ id, kind: "assert" as const, enabled: true,
-    property: "visibility" as const, operator: "visible" as const, target: { role: "heading", name } });
-
-  it("writes nine literal columns, one sheet per group, with linked numbers and no private detail", async () => {
-    const group = store.createGroup(workspaceId, "Login: smoke");
-    const login = save("0007", {
-      description: "=SUM(A1:A2)",
-      preconditions: ["Account exists.", "Signed out."],
-      sections: [{ id: "main", name: "Main",
-        steps: [
-          { id: "open", kind: "action", enabled: true, action: "goto", value: "/login", pauseBefore: true },
-          assert("heading", "Sign in"),
-          { id: "skipped", kind: "action", enabled: false, action: "click", target: { role: "button", name: "Old" } },
-          assert("landed", "Dashboard"),
-        ],
-        instructions: [
-          { id: "first", text: "Open the login page.", operationIds: ["open", "heading"] },
-          { id: "second", operationIds: ["skipped"] },
-          { id: "third", text: "Sign in.", expectedResult: "The dashboard opens.", operationIds: ["landed"] },
-        ],
-      }],
-    });
-    store.moveCase(workspaceId, login, group);
-    save("0008");
-
-    const workbook = await exported();
-    expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual(["Login  smoke", "Ungrouped"]);
-    const sheet = workbook.worksheets[0]!;
-    expect((sheet.getRow(1).values as unknown[]).slice(1)).toEqual([...DEFINITION_HEADERS]);
-    const cell = (column: number) => sheet.getRow(2).getCell(column).value as string;
-    expect([cell(1), cell(2), cell(4), cell(5), cell(8)]).toEqual(["0007", "", "=SUM(A1:A2)", "Account exists.\nSigned out.", "Not executed"]);
-    expect(cell(6)).toBe("1. Open the login page.\n3. Sign in.");
-    expect(cell(7)).toBe("1. The element is visible.\n3. The dashboard opens.");
-    expect(cell(9)).toContain("instruction: Open the login page.");
-    expect(cell(9)).toContain('name: "Login: smoke"');
-  });
-
-  it("nests a multi-step block, repeats rows by key and keeps a one-step block unrepeated", async () => {
-    const blockUuid = store.createBlock(workspaceId, "BLK-LOGIN", "Sign in");
-    const block = store.saveBlock(blockUuid, {
-      schemaVersion: 2, kind: "block", uuid: blockUuid, id: "BLK-LOGIN", name: "Sign in", revisionId: randomUUID(), inputs: [],
-      steps: [assert("a", "Email"), assert("b", "Password")],
-    });
-    const tableUuid = store.createDataset(workspaceId, "DATA-1", "Users");
-    const table = store.saveDataset(tableUuid, {
-      schemaVersion: 2, kind: "dataset", uuid: tableUuid, id: "DATA-1", name: "Users", revisionId: randomUUID(),
-      columns: [{ name: "role", type: "text" }],
-      rows: [{ id: "admin", values: { role: "Administrator" } }, { id: "guest", values: { role: "Guest" } }],
-    });
-    save("LOGIN-001", {
-      dataset: { uuid: tableUuid, revisionId: table.revisionId, rows: ["admin", "guest"] },
-      sections: [{ id: "main", name: "Main", steps: [
-        { id: "login", kind: "block", enabled: true, occurrenceId: "login", description: "Sign in.",
-          blockRef: { uuid: blockUuid, revisionId: block.revisionId, id: "BLK-LOGIN" } },
-        { ...assert("role", "{dataset: role}") , description: "Check the {dataset: role} heading." },
-      ] }],
-    });
-
-    const steps = (await exported()).worksheets[0]!.getRow(2).getCell(6).value as string;
-    expect(steps.split("\n")).toEqual([
-      "Row admin", "1. Sign in.", expect.stringMatching(/^1\.1\. /), expect.stringMatching(/^1\.2\. /), "2. Check the Administrator heading.",
-      "Row guest", "1. Sign in.", expect.stringMatching(/^1\.1\. /), expect.stringMatching(/^1\.2\. /), "2. Check the Guest heading.",
-    ]);
   });
 });

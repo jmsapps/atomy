@@ -1,6 +1,7 @@
 import { BrowserService, RecorderSession, TargetController } from "@atomy/backend";
 import type { Page } from "playwright";
 import { RecorderPanel } from "./recorder-panel.js";
+import { openEnvironmentAt } from "./environments.js";
 
 export interface RecorderHarness {
   readonly controller: TargetController;
@@ -18,7 +19,7 @@ export async function openRecorderTarget(url: string): Promise<RecorderHarness> 
     navigationTimeoutMs: 10_000,
     recorder: session,
   });
-  await controller.openTarget(url);
+  await openEnvironmentAt(controller, url);
   const page = controller.page;
   if (page === null) throw new Error("the target did not open");
   return {

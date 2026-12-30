@@ -13,7 +13,14 @@ npm install
 npm run dev -- --port 5174 --strictPort --host 127.0.0.1
 ```
 
-In another, start Atomy with a library you can throw away:
+In a second terminal, start the same application again on port 5175. It stands in for SIT:
+
+```sh
+cd practice/vite-react-app
+npm run dev -- --port 5175 --strictPort --host 127.0.0.1
+```
+
+In a third, start Atomy with a library you can throw away:
 
 ```sh
 node server/cli.js --workspace ./practice.sqlite
@@ -25,9 +32,9 @@ The accounts are `qa@example.test` / `practice-password` and
 ## Reset
 
 1. Stop Atomy with Ctrl+C.
-2. Delete the libraries you made (`*.sqlite`, with their `-wal`, `-shm`, `.files`
-   and `.before-upgrade` companions), and the `artifacts` folder.
-3. In the practice application, open `/fixtures` and press **Reset practice data**.
+2. Delete the libraries you made (`*.sqlite`, with their `-wal`, `-shm` and `.files`
+   companions), and the `artifacts` folder.
+3. On both practice addresses, open `/fixtures` and press **Reset practice data**.
 
 [Saved values](saved-values.md) stay in Atomy's vault on this machine until you remove
 them.
@@ -38,20 +45,21 @@ Reset first, then create the state shown.
 
 | Milestone | Command | Then |
 | --- | --- | --- |
-| M1 Record a first check | `node server/cli.js --workspace ./m1.sqlite` | Create a project and set its URL to `/login`. |
-| M2 Projects and destinations | `node server/cli.js --workspace ./m2.sqlite` | Start with no projects. |
+| M1 Record a first check | `node server/cli.js --workspace ./m1.sqlite` | Create a project, press **Open browser** and add `LOCAL` at `http://127.0.0.1:5174`. |
+| M2 Projects and environments | `node server/cli.js --workspace ./m2.sqlite` | Start with no projects. |
 | M3 Record and reuse sign-in | `node server/cli.js --workspace ./m3.sqlite` | Follow steps 1–3 below. Tick **Send signed-in visitors off the sign-in page** on `/fixtures` for step 3. |
 | M4 Edit a case in context | `node practice/m7/seed-practice-library.mjs ./m4.sqlite` | Open `ACC-001`, `ACC-002` and `CUS-001`. |
 | M5 Run collections | `node practice/m7/seed-practice-library.mjs ./m5.sqlite` | Select all three cases and choose **Run selected**. The first row of `CUS-001` fails on purpose. |
 | M6 Exchange team edits | `node practice/m7/seed-practice-library.mjs ./alice.sqlite` | Follow [Share a project](case-exchange.md). |
-| M7 Results and upgrade | `node practice/m7/make-poc-store.mjs ./poc-copy.sqlite` | Follow the M7 section below. |
+| M7 Results in two environments | `node practice/m7/seed-practice-library.mjs ./m7.sqlite` | Follow the M7 section below. |
 
-Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
+Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`. It already has
+`LOCAL` on port 5174, which is selected, and `SIT` on port 5175.
 
 ## Acceptance journey
 
-1. As Alice, create **Customer Portal**, press **Open browser** and go to the login
-   page. Record a **Case**: create and fill saved values for Email and Password, press
+1. As Alice, create **Customer Portal** and press **Open browser**. Name the environment
+   `LOCAL`, enter `http://127.0.0.1:5174`, then go to the login page. Record a **Case**: create and fill saved values for Email and Password, press
    Sign in, check that the heading equals Dashboard with **Take a screenshot** ticked.
 2. Press **Save Step**, review the wording and tick **Save as Block** named *Login*.
    Open account settings, check the exact set of account types with a screenshot and
@@ -73,19 +81,24 @@ Open a seeded library with `node server/cli.js --workspace ./m4.sqlite`.
 7. As Alice, import Bob's bundle. Choose a side for *Login*, then for the case, and confirm.
    Your unrelated check stays. Run the case and export again. Bob sees no new questions.
 
-## M7: upgrade a POC store and read its result offline
+## M7: run in two environments and read the results offline
 
-1. `node practice/m7/make-poc-store.mjs ./poc-copy.sqlite http://127.0.0.1:5174`
-   writes a store in the POC format with two projects.
-2. `node server/cli.js --workspace ./poc-copy.sqlite`. The original
-   is kept as `poc-copy.sqlite.before-upgrade`.
-3. Open the project. `LOGIN-001` and `0007` are marked **Needs destination**. Open each,
-   set its first step to `http://127.0.0.1:5174/login` and save.
-4. Select both cases, choose **Run selected** and save the value it asks for. The result is mixed:
-   `LOGIN-001` passes and `0007`, which has no check, is Incomplete.
-   Point at **Incomplete** to see why.
-5. Open `LOGIN-001` from the results page and choose **Export this run**.
-6. Stop Atomy and the practice application, move the downloaded Excel file and open it.
+1. Seed and open the M7 library from the table above, then open **Customer Portal**.
+2. Select all three cases, choose **Run selected** and save the two values it asks for. The
+   result is mixed: the first row of `CUS-001` fails on purpose.
+3. Choose **Export results**.
+4. Go back to **Cases** and switch **Environment** to `SIT`. No case has a last run there, and
+   each one needs its two values again.
+5. Run the same three cases. For each value, choose the one you saved in `LOCAL`. While they
+   are running, go back and switch to `LOCAL`. The run finishes in `SIT`.
+6. Switch to `SIT`, open the run from **Project ▸ Run history** and choose **Export results**.
+7. Choose **Environment ▸ Manage environments**. Edit `SIT`, name it `APIC` and save. The run you
+   just made still says `SIT`.
+8. Stop Atomy and both practice applications, move the downloaded Excel files and open them.
+   Each one names the environment and site it ran against.
+
+A library from an earlier Atomy cannot be opened. Atomy leaves the file as it is and asks for a
+new one.
 
 ## Evidence index
 

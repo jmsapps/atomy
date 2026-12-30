@@ -1,6 +1,7 @@
 import type { BlockResolver } from "./blocks.js";
 import { selectedRows, type DatasetDefinition } from "./datasets.js";
 import type { CaseDefinition } from "./definition.js";
+import type { RunDestination } from "./environments.js";
 import { freezePlan, type RunPlan, type RunRange } from "./run-plan.js";
 
 /** A complete, ordered project collection, independent of the current UI filter. */
@@ -25,12 +26,7 @@ export interface CollectionSources {
   readonly readRevision: (revisionId: string) => CaseDefinition | null;
   readonly readDataset: (definition: CaseDefinition) => DatasetDefinition | null;
   readonly resolveBlock: BlockResolver;
-  /** Destination and environment settings are captured for each case. */
-  readonly destination: (definition: CaseDefinition) => {
-    readonly baseUrl: string;
-    readonly environmentLabel: string;
-    readonly approvedOrigins: readonly string[];
-  };
+  readonly destination: RunDestination;
   /** Non-secret browser settings and other launch state not represented by RunPlan. */
   readonly launchSettings: unknown;
 }
@@ -104,7 +100,7 @@ export function previewCollection(selection: CollectionSelection, sources: Colle
     }
     const dataset = sources.readDataset(definition);
     const rows = selectedRows(definition.dataset, dataset);
-    const destination = sources.destination(definition);
+    const { destination } = sources;
     const missingRows = definition.dataset !== undefined &&
       (dataset === null || dataset.uuid !== definition.dataset.uuid ||
        dataset.revisionId !== definition.dataset.revisionId || rows.length === 0 ||
@@ -138,7 +134,7 @@ export function previewCollection(selection: CollectionSelection, sources: Colle
     problems,
     caseCount,
     rowCount: frozen.reduce((total, member) => total + member.plans.length, 0),
-    snapshot: JSON.stringify({ selection, members: frozen, problems, launchSettings: sources.launchSettings }),
+    snapshot: JSON.stringify({ selection, destination: sources.destination, members: frozen, problems, launchSettings: sources.launchSettings }),
   };
 }
 

@@ -215,7 +215,7 @@ describe("a case that owns its destination (ST-5.2)", () => {
     expect(preflight(plan, available)).toEqual([]);
   });
 
-  it("resolves a legacy root-relative start against the saved destination", () => {
+  it("opens a path in the environment the run uses", () => {
     const plan = startingWith({
       id: "open",
       kind: "action",
@@ -226,40 +226,28 @@ describe("a case that owns its destination (ST-5.2)", () => {
     expect(preflight(plan, available)).toEqual([]);
   });
 
+  it("asks for a start page for an empty address", () => {
+    const plan = startingWith({ id: "open", kind: "action", enabled: true, action: "goto", value: "" });
+    expect(preflight(plan, available)).toEqual([expect.objectContaining({ kind: "needs-start-page", stepId: "open" })]);
+  });
+
   it.each([
-    ["an empty value", ""],
     ["a non-http scheme", "file:///etc/passwd"],
     ["a bare host", "127.0.0.1:5174/login"],
-  ])("reports Needs destination for %s", (_label, value) => {
+    ["a path that leaves the site", "//elsewhere.test/login"],
+    ["embedded credentials", "http://qa:secret@127.0.0.1:5174/login"],
+    ["a token in the address", "/login?access_token=abc"],
+  ])("refuses %s", (_label, value) => {
     const plan = startingWith({ id: "open", kind: "action", enabled: true, action: "goto", value });
-    const blockers = preflight(plan, available);
-
-    expect(blockers.map((blocker) => blocker.kind)).toContain("needs-destination");
-    expect(blockers.find((blocker) => blocker.kind === "needs-destination")?.detail).toContain(
-      "Needs destination",
-    );
-    expect(blockers.find((blocker) => blocker.kind === "needs-destination")?.stepId).toBe("open");
+    expect(preflight(plan, available)).toEqual([expect.objectContaining({ kind: "invalid-address", stepId: "open" })]);
   });
 
-  it("reports Needs destination when the case starts without opening a page", () => {
+  it("asks for a start page when the case starts without opening a page", () => {
     const plan = startingWith(null);
     const blocker = preflight(plan, available).find(
-      (entry) => entry.kind === "needs-destination",
+      (entry) => entry.kind === "needs-start-page",
     );
     expect(blocker?.detail).toContain("starts without opening a page");
-  });
-
-  it("refuses a start page carrying embedded credentials", () => {
-    const plan = startingWith({
-      id: "open",
-      kind: "action",
-      enabled: true,
-      action: "goto",
-      value: "http://qa:secret@127.0.0.1:5174/login",
-    });
-    expect(
-      preflight(plan, available).find((entry) => entry.kind === "needs-destination")?.detail,
-    ).toContain("embedded credentials");
   });
 
   it("leaves a manual-only case runnable and documentable without a destination", () => {
@@ -308,59 +296,39 @@ describe("a case that owns its destination (ST-5.2)", () => {
   });
 });
 
-describe("the origins a run may reach (NAV-01, ST-5.2)", () => {
-  it("freezes the destination and every deliberate navigation the case names", () => {
-    const plan = freezePlan(
-      {
-        ...definition(),
-        sections: [
-          {
-            id: "main",
-            name: "Main",
-            steps: [
-              {
-                id: "open",
-                kind: "action",
-                enabled: true,
-                action: "goto",
-                value: "http://127.0.0.1:5174/login",
-              },
-              {
-                id: "partner",
-                kind: "action",
-                enabled: true,
-                action: "goto",
-                value: "http://127.0.0.1:5175/login",
-              },
-              { id: "inner", kind: "action", enabled: true, action: "goto", value: "/dashboard" },
-            ],
-          },
-        ],
-      },
-      { baseUrl: "http://127.0.0.1:5174" },
-    );
-
-    expect([...plan.approvedOrigins].sort()).toEqual([
-      "http://127.0.0.1:5174",
-      "http://127.0.0.1:5175",
-    ]);
+describe("the origins a run may reach (NAV-01, ENV-01)", () => {
+  const visiting = (value: string): CaseDefinition => ({
+    ...definition(),
+    sections: [
+      { id: "main", name: "Main", steps: [
+        { id: "open", kind: "action", enabled: true, action: "goto", value: "/login" },
+        { id: "partner", kind: "action", enabled: true, action: "goto", value },
+      ] },
+    ],
   });
 
-  it("adds the origins the project approved, and nothing else", () => {
-    const plan = freezePlan(definition(), {
-      baseUrl: "http://127.0.0.1:5174",
-      approvedOrigins: ["https://sso.example.test/callback", "not a url", "javascript:alert(1)"],
-    });
-
-    expect([...plan.approvedOrigins].sort()).toEqual([
-      "http://127.0.0.1:5174",
-      "https://sso.example.test",
-    ]);
-  });
-
-  it("lists each origin once however many steps reach it", () => {
-    const plan = freezePlan(definition(), { baseUrl: "http://127.0.0.1:5174/login" });
+  it("takes them from the environment, never from a step", () => {
+    const plan = freezePlan(visiting("http://127.0.0.1:5175/login"), { baseUrl: "http://127.0.0.1:5174", environmentLabel: "LOCAL" });
     expect(plan.approvedOrigins).toEqual(["http://127.0.0.1:5174"]);
+    expect(preflight(plan, { credentials: [] })).toEqual([
+      { kind: "unapproved-site", stepId: "partner", detail: expect.stringContaining("http://127.0.0.1:5175 is not one of the sites LOCAL allows") },
+    ]);
+  });
+
+  it("allows an additional site the environment lists, once", () => {
+    const plan = freezePlan(visiting("https://sso.example.test/callback"), {
+      baseUrl: "http://127.0.0.1:5174",
+      approvedOrigins: ["http://127.0.0.1:5174", "https://sso.example.test"],
+    });
+    expect(plan.approvedOrigins).toEqual(["http://127.0.0.1:5174", "https://sso.example.test"]);
+    expect(preflight(plan, { credentials: [] })).toEqual([]);
+  });
+
+  it("freezes the same revision to a different address in each environment", () => {
+    const authored = visiting("/customers?view=all#top");
+    const opened = (baseUrl: string) => freezePlan(authored, { baseUrl }).steps.map(({ step }) => step.value);
+    expect(opened("http://127.0.0.1:5174")).toEqual(["http://127.0.0.1:5174/login", "http://127.0.0.1:5174/customers?view=all#top"]);
+    expect(opened("http://127.0.0.1:5175")).toEqual(["http://127.0.0.1:5175/login", "http://127.0.0.1:5175/customers?view=all#top"]);
   });
 });
 
@@ -602,7 +570,7 @@ describe("resolving the setup an edit position needs (ST-11.1, EDIT-02)", () => 
       })),
     };
     const plan = at(source, { boundary: "before", stepId: "sign-in" });
-    expect(plan.blockers.map((blocker) => blocker.kind)).toEqual(["needs-destination"]);
+    expect(plan.blockers.map((blocker) => blocker.kind)).toEqual(["needs-start-page"]);
   });
 
   it("folds the chosen row into the setup, one row at a time", () => {

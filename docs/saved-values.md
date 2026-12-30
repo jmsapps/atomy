@@ -10,7 +10,7 @@ no account, plug-in or network.
 | Each value, encrypted with AES-256-GCM | `~/.atomy/vault`, one file per value |
 | The key that decrypts them, on a Mac | Your login keychain, as **Atomy vault** |
 | The key that decrypts them, on Windows and Linux | `~/.atomy/vault.key` |
-| Names, sites and fields | The project library |
+| Names, fields and which environments use them | The project library |
 
 Cases, project bundles, downloaded results and library copies hold only a reference, so a
 teammate saves their own values the first time they run a case.
@@ -44,15 +44,23 @@ Open a project in the Atomy window, choose **Project ▸ Saved values**, then **
   after 30 seconds, and leaving the page locks it.
 - **Rename** changes only the name you see. Every step still works.
 - **Change** applies from the next run. A run in progress keeps the old value.
-- **Remove** stops any run using the value, reports that run as Blocked and closes
+- **Disconnect** stops using the value in the selected environment. The value and the other
+  environments stay as they are.
+- **Remove** deletes the value everywhere. It stops any run using it, reports that run as Blocked and closes
   a recording browser it was filled into. Your steps stay and ask for a value again.
 
 A block keeps the saved values it was recorded with, so inserting it asks nothing. If
 one is missing, Atomy asks for the new value before inserting or running. Saving it
 there fixes every test that uses it.
 
-A value is filled only at the site you saved it for. Running the case somewhere
-else asks you to confirm a value for that site.
+## In more than one environment
+
+Each environment has its own connections to the same vault. The first time a case runs in
+SIT, Atomy asks which value to use there. Choose one you already have or create another.
+Atomy never picks one for you, even when both environments share a sign-in site.
+
+Renaming an environment or changing its base URL keeps its connections. A value for a
+separate sign-in site is filled only at that site.
 
 ## If they can't be used
 

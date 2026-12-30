@@ -4,6 +4,9 @@ import { instructionFor } from "./case-draft.js";
 import { validateAssertion } from "./assertions.js";
 import { expandCase, type BlockResolver } from "./blocks.js";
 import { applyRow, type DatasetRow } from "./datasets.js";
+import { holdsAddress, resolveAddress } from "./addresses.js";
+import { isLegacyAlias, referencesIn, siteOf } from "./credentials.js";
+import { resolveSite } from "./environments.js";
 
 export interface PlannedStep {
   readonly occurrence: string;
@@ -29,10 +32,12 @@ export interface RunPlan {
   readonly tcid: string;
   readonly caseName: string;
   readonly revisionId: string;
+  readonly environmentId: string;
   readonly baseUrl: string;
   readonly environmentLabel: string;
   readonly steps: readonly PlannedStep[];
   readonly requiredCredentials: readonly string[];
+  readonly credentialSites: Readonly<Record<string, string>>;
   /** EDIT-04: a partial range is diagnostic and can never be a full pass. */
   readonly diagnostic: boolean;
   readonly disabledChecks?: number;
@@ -44,35 +49,25 @@ export interface RunPlan {
   readonly approvedOrigins: readonly string[];
 }
 
-/**
- * NAV-01: the origins a plan resolves to — the destination it runs against and
- * every absolute destination it navigates to on purpose, plus whatever the
- * project has approved. Anything else reached during execution is unexpected.
- */
-export function planOrigins(
-  baseUrl: string,
-  steps: readonly PlannedStep[],
-  approved: readonly string[] = [],
-): readonly string[] {
-  const origins = new Set<string>();
-  const add = (value: string): void => {
-    try {
-      const parsed = new URL(value);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") origins.add(parsed.origin);
-    } catch {
-      /* not an absolute destination */
-    }
-  };
+function resolvedStep(step: Step, baseUrl: string): Step {
+  if (!holdsAddress(step)) return step;
+  const resolved = resolveAddress((step.kind === "action" ? step.value : step.expected) ?? "", baseUrl);
+  if (!resolved.ok) return step;
+  return step.kind === "action" ? { ...step, value: resolved.url } : { ...step, expected: resolved.url };
+}
 
-  add(baseUrl);
-  for (const value of approved) add(value);
-  for (const planned of steps) {
-    const step = planned.step;
-    if (step.kind === "action" && step.action === "goto" && step.value !== undefined) {
-      add(step.value);
-    }
-  }
-  return [...origins];
+function sitesForCredentials(
+  definition: CaseDefinition,
+  steps: readonly Step[],
+  baseUrl: string,
+): Readonly<Record<string, string>> {
+  const declared = new Map((definition.credentials ?? []).map(({ id, site }) => [id, resolveSite(site, baseUrl)]));
+  const inferred = new Map(
+    referencesIn(steps, baseUrl).flatMap(({ id, site }) => (isLegacyAlias(id) ? [] : [[id, site] as const])),
+  );
+  return Object.fromEntries(
+    credentialsIn(steps).map((id) => [id, declared.get(id) ?? inferred.get(id) ?? siteOf(baseUrl)]),
+  );
 }
 
 const CREDENTIAL_REFERENCE = /\{credential:\s*([^}]+)\}/g;
@@ -109,13 +104,14 @@ export function freezePlan(
   definition: CaseDefinition,
   options: {
     baseUrl: string;
+    environmentId?: string;
     environmentLabel?: string;
     range?: RunRange;
     /** DATA-04: supplied when the case references shared blocks. */
     resolveBlock?: BlockResolver;
     /** RUN-01: the row this plan is frozen against. */
     row?: DatasetRow;
-    /** NAV-01: origins this project has approved beyond the ones the case names. */
+    /** NAV-01: every site the environment allows. A step naming another site grants nothing. */
     approvedOrigins?: readonly string[];
   },
 ): RunPlan {
@@ -136,13 +132,13 @@ export function freezePlan(
     .filter((entry) => enabledSections.has(entry.sectionId) && entry.step.enabled !== false)
     .map((entry) => {
       // RUN-01: the row's values are folded in here, once, before anything runs.
-      const step = row === undefined ? entry.step : applyRow(entry.step, row);
+      const authored = row === undefined ? entry.step : applyRow(entry.step, row);
       return {
       occurrence: row === undefined ? entry.occurrence : `${entry.occurrence}#${row.id}`,
       sectionId: entry.sectionId,
       stepId: entry.occurrenceId === null ? entry.step.id : `${entry.occurrenceId}/${entry.step.id}`,
-      step,
-      instruction: instructionFor(step),
+      step: resolvedStep(authored, options.baseUrl),
+      instruction: instructionFor(authored),
       // Manual steps are gaps, not required executable work (RUN-05).
       required: entry.step.kind !== "manual",
       ...(entry.blockRevisionIds.length === 0 ? {} : { blockRevisionIds: entry.blockRevisionIds }),
@@ -178,6 +174,8 @@ export function freezePlan(
     )
     .map((planned) => ({ stepId: planned.stepId, instruction: planned.instruction }));
 
+  const requiredCredentials = credentialsIn(steps.map((planned) => planned.step));
+
   return {
     diagnostic,
     ...(disabledChecks === 0 ? {} : { disabledChecks }),
@@ -188,43 +186,14 @@ export function freezePlan(
     tcid: definition.id,
     caseName: definition.name,
     revisionId: definition.revisionId,
+    environmentId: options.environmentId ?? "",
     baseUrl: options.baseUrl,
-    environmentLabel: options.environmentLabel ?? "Local",
+    environmentLabel: options.environmentLabel ?? "",
     steps,
-    requiredCredentials: credentialsIn(steps.map((planned) => planned.step)),
-    approvedOrigins: planOrigins(options.baseUrl, steps, options.approvedOrigins ?? []),
+    requiredCredentials,
+    credentialSites: sitesForCredentials(definition, all.map((planned) => planned.step), options.baseUrl),
+    approvedOrigins: [...new Set([options.baseUrl, ...(options.approvedOrigins ?? [])].map(siteOf))],
   };
-}
-
-/**
- * NAV-01: the destination a saved case carries itself, read before anything is
- * frozen. A case that opens an absolute page owns where it runs, so it needs no
- * open browser window to supply one.
- */
-export function startingOrigin(definition: CaseDefinition): string | null {
-  for (const section of definition.sections) {
-    if (section.enabled === false) continue;
-    for (const step of section.steps) {
-      if (step.enabled === false) continue;
-      if (step.kind !== "action" || step.action !== "goto") continue;
-      const value = (step.value ?? "").trim();
-      if (value === "") continue;
-      try {
-        const parsed = new URL(value);
-        if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin;
-      } catch {
-        return null;
-      }
-      return null;
-    }
-  }
-  return null;
-}
-
-export function lacksOwnPage(plan: RunPlan): boolean {
-  const first = plan.steps.find((planned) => BROWSER_KINDS.has(planned.step.kind))?.step;
-  if (first === undefined) return false;
-  return first.action !== "goto" || (first.value ?? "").trim().startsWith("/");
 }
 
 export type BlockerKind =
@@ -234,7 +203,9 @@ export type BlockerKind =
   | "invalid-base-url"
   | "invalid-check"
   | "ambiguous-target"
-  | "needs-destination"
+  | "needs-start-page"
+  | "invalid-address"
+  | "unapproved-site"
   | "invalid-position"
   | "no-steps";
 
@@ -247,76 +218,44 @@ export interface RunBlocker {
 /** NAV-01: an operation that needs a page open in front of it. */
 const BROWSER_KINDS = new Set(["action", "assert"]);
 
-/**
- * NAV-01: once blocks and the chosen row are resolved, the first operation that
- * needs a browser has to reach an absolute http(s) destination. A new recording
- * carries its own; §8.2 lets a legacy relative start resolve against the
- * destination saved for the run. A case that can reach neither is flagged Needs
- * destination before any browser is launched, and stays editable and documentable.
- * A manual-only case needs no destination at all.
- */
 function destinationBlockers(plan: RunPlan): readonly RunBlocker[] {
-  const first = plan.steps.find((planned) => BROWSER_KINDS.has(planned.step.kind));
+  const first = plan.steps.find((planned) => BROWSER_KINDS.has(planned.step.kind))?.step;
   if (first === undefined) return [];
+  const opens = first.kind === "action" && first.action === "goto";
+  if (opens && (first.value ?? "").trim() !== "") return [];
+  return [
+    {
+      kind: "needs-start-page",
+      detail: opens
+        ? "Needs a start page: its first address is empty"
+        : "Needs a start page: this case starts without opening a page",
+      stepId: first.id,
+    },
+  ];
+}
 
-  const step = first.step;
-  const opens = step.kind === "action" && step.action === "goto";
-  if (!opens) {
+export function lacksStartPage(plan: RunPlan): boolean {
+  return destinationBlockers(plan).length > 0;
+}
+
+function addressBlockers(plan: RunPlan): readonly RunBlocker[] {
+  return plan.steps.flatMap(({ step }): readonly RunBlocker[] => {
+    if (!holdsAddress(step)) return [];
+    const opens = step.kind === "action";
+    const address = ((opens ? step.value : step.expected) ?? "").trim();
+    if (address === "") return [];
+    const resolved = resolveAddress(address, plan.baseUrl);
+    if (!resolved.ok) return [{ kind: "invalid-address", detail: `${step.id}: ${resolved.message}`, stepId: step.id }];
+    if (!opens || plan.approvedOrigins.includes(resolved.origin)) return [];
+    const where = plan.environmentLabel === "" ? "this environment" : plan.environmentLabel;
     return [
       {
-        kind: "needs-destination",
-        detail: "Needs destination: this case starts without opening a page",
+        kind: "unapproved-site",
+        detail: `${resolved.origin} is not one of the sites ${where} allows. Add it under Manage environments first.`,
         stepId: step.id,
       },
     ];
-  }
-
-  const value = (step.value ?? "").trim();
-  if (value === "") {
-    return [
-      { kind: "needs-destination", detail: "Needs destination: no start page", stepId: step.id },
-    ];
-  }
-
-  const relative = value.startsWith("/");
-  if (relative) {
-    // §8.2: a saved destination supplies the origin a legacy relative start needs.
-    // An unusable one is already reported as an invalid destination.
-    return [];
-  }
-
-  if (!/^https?:\/\//i.test(value)) {
-    return [
-      {
-        kind: "needs-destination",
-        detail: `Needs destination: ${value} is not an absolute http(s) destination`,
-        stepId: step.id,
-      },
-    ];
-  }
-
-  try {
-    const parsed = new URL(value);
-    if (parsed.username !== "" || parsed.password !== "") {
-      return [
-        {
-          kind: "needs-destination",
-          detail: "Needs destination: the start page carries embedded credentials",
-          stepId: step.id,
-        },
-      ];
-    }
-  } catch {
-    return [
-      {
-        kind: "needs-destination",
-        detail: `Needs destination: ${value} could not be understood`,
-        stepId: step.id,
-      },
-    ];
-  }
-
-  return [];
+  });
 }
 
 /**
@@ -342,7 +281,7 @@ export function preflight(
     blockers.push({ kind: "no-steps", detail: "the case has no enabled steps to run" });
   }
 
-  blockers.push(...destinationBlockers(plan));
+  blockers.push(...destinationBlockers(plan), ...addressBlockers(plan));
 
   for (const alias of plan.requiredCredentials) {
     if (!available.credentials.includes(alias)) {
@@ -410,8 +349,11 @@ export interface SetupPlan {
   readonly caseUuid: string;
   readonly revisionId: string;
   readonly datasetRowId: string | null;
+  readonly environmentId: string;
+  readonly environmentLabel: string;
   readonly baseUrl: string;
   readonly approvedOrigins: readonly string[];
+  readonly credentialSites: Readonly<Record<string, string>>;
   /** The operations that run, in order, before the analyst takes over. */
   readonly setup: readonly PlannedStep[];
   /** REC-04: the operations this edit replaces, in order. Empty unless replacing. */
@@ -503,6 +445,7 @@ export function resolveSetup(
   options: {
     position: EditPosition;
     baseUrl: string;
+    environmentId?: string;
     environmentLabel?: string;
     resolveBlock?: BlockResolver;
     row?: DatasetRow;
@@ -513,6 +456,7 @@ export function resolveSetup(
   const { position } = options;
   const full = freezePlan(definition, {
     baseUrl: options.baseUrl,
+    ...(options.environmentId === undefined ? {} : { environmentId: options.environmentId }),
     ...(options.environmentLabel === undefined ? {} : { environmentLabel: options.environmentLabel }),
     ...(options.resolveBlock === undefined ? {} : { resolveBlock: options.resolveBlock }),
     ...(options.row === undefined ? {} : { row: options.row }),
@@ -524,8 +468,11 @@ export function resolveSetup(
     caseUuid: full.caseUuid,
     revisionId: full.revisionId,
     datasetRowId: full.datasetRowId,
+    environmentId: full.environmentId,
+    environmentLabel: full.environmentLabel,
     baseUrl: full.baseUrl,
     approvedOrigins: full.approvedOrigins,
+    credentialSites: full.credentialSites,
     setup: [],
     replaced: [],
     repeatedSubmissions: [],
@@ -579,8 +526,11 @@ export function resolveSetup(
     caseUuid: full.caseUuid,
     revisionId: full.revisionId,
     datasetRowId: full.datasetRowId,
+    environmentId: full.environmentId,
+    environmentLabel: full.environmentLabel,
     baseUrl: full.baseUrl,
     approvedOrigins: full.approvedOrigins,
+    credentialSites: full.credentialSites,
     setup,
     replaced,
     repeatedSubmissions: submissionsIn(setup),

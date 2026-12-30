@@ -7,6 +7,7 @@ import { bundleContents, projectBasis, writeProjectBundle, type BundleSource } f
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -37,7 +38,6 @@ import {
   newSessionToken,
   newUuid,
   parseCommand,
-  parseTargetUrl,
   PROTOCOL_VERSION,
   credentialIdsIn,
   isConnected,
@@ -45,14 +45,18 @@ import {
   missingBindings,
   sameSite,
   siteOf,
-  lacksOwnPage,
+  destinationOf,
+  ENVIRONMENT_SITE,
+  portableSite,
+  resolveAddress,
+  lacksStartPage,
   newCredentialId,
   resolveInstructions,
-  startingOrigin,
   validateBinding,
   swapOccurrence,
   upgradeOccurrences,
   type CredentialReference,
+  type EnvironmentFields,
   type MissingBinding,
   type NeededUse,
   type NewStep,
@@ -78,11 +82,11 @@ import { TargetController } from "./target-controller.js";
 import { BrowserService } from "./browser-service.js";
 import { SavedValues, SavedValuesUnreachable, type ResolvedValues, type ValueUse } from "./saved-values.js";
 import { NoProtectedStore, SecretMissing, type ProtectedStore } from "./secret-store.js";
-import { startPageHtml } from "./start-page.js";
 import type { NeededValue, PublishedRecording, RecorderDesk, RecordingPublication, ValueReview } from "./recorder-desk.js";
 import type { RecorderSession, RecordingCheckpoint } from "./recorder-session.js";
 import {
   StaleWriteError,
+  type EnvironmentRow,
   type ProjectView,
   type StoredRun,
   type StoredBatch,
@@ -118,7 +122,9 @@ function summaryOf(store: WorkspaceStore, run: StoredRun) {
     reason: run.reason,
     explanation: explainRun(store, run),
     startedAt: run.startedAt,
+    environmentId: run.environmentId,
     environmentLabel: run.environmentLabel,
+    baseUrl: run.baseUrl,
     stale: run.stale,
     tcid: run.tcid,
     revisionId: run.revisionId,
@@ -144,6 +150,8 @@ function batchMessage(store: WorkspaceStore, batch: StoredBatch): BatchMessage {
   }));
   return {
     batchId: batch.batchId,
+    environmentLabel: batch.rows[0]?.planned.environmentLabel ?? "",
+    baseUrl: batch.rows[0]?.planned.baseUrl ?? "",
     startedAt: batch.startedAt,
     finishedAt: batch.finishedAt,
     status: batch.status,
@@ -158,7 +166,7 @@ function batchMessage(store: WorkspaceStore, batch: StoredBatch): BatchMessage {
 /** AT-06: a run that cannot even be planned is blocked, with the path that says why. */
 function blockedExpansion(
   definition: CaseDefinition,
-  profile: { baseUrl: string; environmentLabel: string },
+  environment: EnvironmentRow,
   cause: ExpansionError,
 ): RunRecord {
   return {
@@ -167,14 +175,15 @@ function blockedExpansion(
     tcid: definition.id,
     caseName: definition.name,
     revisionId: definition.revisionId,
-    environmentLabel: profile.environmentLabel,
-    baseUrl: profile.baseUrl,
+    environmentId: environment.id,
+    environmentLabel: environment.name,
+    baseUrl: environment.baseUrl,
     startedAt: new Date().toISOString(),
     durationMs: 0,
     outcome: "blocked",
     reason: `${cause.message} — at ${cause.path}`,
     datasetRowId: null,
-    profile: profile.environmentLabel,
+    profile: environment.name,
     browser: null,
     blockPins: [],
     steps: [],
@@ -226,6 +235,8 @@ function whatChanged(before: readonly ProjectItem[], after: readonly ProjectItem
   return updated === undefined ? "Something in this project changed." : `${updated.name} has a newer version.`;
 }
 
+const UNCHOSEN_BASE = "http://environment.invalid";
+
 const MEDIA_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -255,8 +266,6 @@ export interface EditorServerOptions {
   readonly secrets?: ProtectedStore;
   /** 0 selects a free loopback port (GUI-01). */
   readonly port?: number;
-  /** Prefills the target field from the --url launch argument (GUI-01). */
-  readonly prefillUrl?: string;
   readonly openManager?: (url: string) => void;
 }
 
@@ -302,6 +311,12 @@ function placeWording(
   return `${PLACES[boundary]} ${at === -1 ? "this step" : `Step ${at + 1}`}`;
 }
 
+type CredentialSites = Readonly<Record<string, string>>;
+
+function freshCredentialId(): string {
+  return newCredentialId(() => randomUUID().replaceAll("-", ""));
+}
+
 interface ProjectValueUse extends NeededUse {
   readonly caseUuid: string;
   readonly declared: readonly CredentialReference[];
@@ -319,6 +334,8 @@ export class EditorServer {
   #wss: WebSocketServer | null = null;
   #address: EditorAddress | null = null;
   #cancelRun: AbortController | null = null;
+  #runningIn: string | null = null;
+  #preparing = false;
   #batchProgress: BatchProgressEvent | null = null;
   readonly #approvedPackageRuns = new Set<string>();
   #importSession: { workspaceId: string; session: BundleSession; seen: readonly ProjectItem[] } | null = null;
@@ -373,7 +390,6 @@ export class EditorServer {
     http.on("upgrade", (request, socket, head) => this.#upgrade(request, socket, head));
     wss.on("connection", (socket) => this.#connect(socket));
 
-    this.#options.controller.editorOrigin = this.#editorOrigin();
     this.#connectDesk();
     this.#options.recorder?.onChange(() => this.#publishRecorder());
 
@@ -442,10 +458,7 @@ export class EditorServer {
         return;
       }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(
-        JSON.stringify({
-          protocolVersion: PROTOCOL_VERSION,
-          prefillUrl: this.#options.prefillUrl ?? null,
-        }),
+        JSON.stringify({ protocolVersion: PROTOCOL_VERSION }),
       );
       return;
     }
@@ -466,18 +479,14 @@ export class EditorServer {
           const uuid = requested.searchParams.get("case") ?? "";
           if (!store.listCases(workspaceId).some((item) => item.uuid === uuid)) throw new Error("Case unavailable.");
           const definition = store.readActive(uuid);
-          const origin =
-            definition === null
-              ? undefined
-              : startingOrigin(definition) ?? this.#options.controller.profile?.baseUrl ?? this.#projectStartUrl() ?? undefined;
+          const environment = this.#environment();
           if (!definition) throw new Error("Save the case before running it.");
-          if (origin === undefined) {
-            // NAV-01: there is no destination to review yet. The run itself refuses
-            // with Needs destination rather than this prompt.
+          if (environment === null) {
             json(200, { required: false, revisionId: definition.revisionId, origin: "", credentialSteps: [] });
             return;
           }
-          const key = this.#reviewKey(definition.revisionId, origin);
+          const origin = environment.baseUrl;
+          const key = this.#reviewKey(definition.revisionId, environment.id);
           if (request.method === "POST") {
             if (requested.searchParams.get("revision") !== definition.revisionId ||
                 requested.searchParams.get("origin") !== origin) {
@@ -513,14 +522,6 @@ export class EditorServer {
 
     if (requested.pathname === "/run-workbook") {
       await this.#serveRunWorkbook(request, requested, response);
-      return;
-    }
-
-    if (requested.pathname === "/start") {
-      const project = this.#projectStartUrl();
-      response
-        .writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" })
-        .end(startPageHtml(project));
       return;
     }
 
@@ -564,11 +565,6 @@ export class EditorServer {
     };
   }
 
-  #hasImage(assetId: string, sha256: string): boolean {
-    const bytes = this.#options.assets?.read(assetId);
-    return bytes != null && createHash("sha256").update(bytes).digest("hex") === sha256;
-  }
-
   async #serveProjectBundle(request: IncomingMessage, requested: URL, response: ServerResponse): Promise<void> {
     if (!this.#authorized(request)) {
       response.writeHead(401).end();
@@ -602,7 +598,7 @@ export class EditorServer {
     this.#importSession = null;
     const store = this.#store();
     const workspaceId = this.#workspaceId();
-    const file = await readBundleFile(await readUpload(request, MAX_BUNDLE), (assetId, sha256) => this.#hasImage(assetId, sha256));
+    const file = await readBundleFile(await readUpload(request, MAX_BUNDLE));
     const session = openBundle(store, workspaceId, { ...file, fileName: requested.searchParams.get("name") ?? "" });
     this.#importSession = { workspaceId, session, seen: projectItems(store, workspaceId) };
     return reviewBundle(store, workspaceId, session, NOTHING_ANSWERED, this.#options.assets);
@@ -702,6 +698,8 @@ export class EditorServer {
   }
 
   #connect(socket: WebSocket): void {
+    const { recorder } = this.#options;
+    if (this.#sockets.size === 0 && recorder?.mode === "stopped") void recorder.cancel(null);
     this.#sockets.add(socket);
     socket.on("close", () => {
       this.#sockets.delete(socket);
@@ -856,9 +854,11 @@ export class EditorServer {
           await this.#publishCredentials();
           return ok();
 
+        case "unlink-credential":
         case "revoke-credential":
           try {
-            await this.#saved.remove(this.#project(), command.body.valueId);
+            if (command.body.type === "unlink-credential") this.#saved.unlink(this.#project(), command.body.valueId);
+            else await this.#saved.remove(this.#project(), command.body.valueId);
           } finally {
             if ([...this.#targetUses].some((use) => use.removed.aborted)) await this.#leaveTarget();
           }
@@ -933,8 +933,9 @@ export class EditorServer {
         case "recover-recording": {
           const stored = this.#store().readRecording(command.body.sessionId);
           if (stored === null) throw new Error("That recording is no longer stored.");
+          this.#requireRecordedHere(stored.environmentId);
           if (stored.caseUuid === null) {
-            if (controller.page === null) await this.#openStartPage();
+            if (controller.page === null) await controller.openEnvironment(this.#requireEnvironment());
             await this.#deskOrThrow().recover(stored.sessionId);
             return ok();
           }
@@ -953,35 +954,47 @@ export class EditorServer {
           this.#publishRecordings();
           return ok();
 
-        case "set-project-url": {
-          const trimmed = command.body.url.trim();
-          if (trimmed !== "") {
-            const parsed = parseTargetUrl(trimmed);
-            if (!parsed.ok) {
-              this.#send(socket, { type: "ack", id: command.id, ok: false, error: parsed.message });
-              return;
-            }
-            this.#store().setWorkspaceStartUrl(this.#workspaceId(), parsed.url);
-          } else {
-            this.#store().setWorkspaceStartUrl(this.#workspaceId(), null);
-          }
+        case "create-environment":
+          await this.#createEnvironment(command.body);
+          return ok();
+
+        case "update-environment":
+          await this.#updateEnvironment(command.body.environmentId, command.body);
+          return ok();
+
+        case "select-environment":
+          await this.#selectEnvironment(command.body.environmentId);
+          return ok();
+
+        case "review-environment":
+          this.#store().reviewEnvironment(this.#ownEnvironment(command.body.environmentId).id);
           this.#publishProjects();
           return ok();
+
+        case "save-site": {
+          const { site, replaces, environmentIds } = command.body;
+          await this.#changeSites([site, replaces], environmentIds, (store, workspaceId) =>
+            store.saveSite(workspaceId, { site, replaces, environmentIds }));
+          return ok();
         }
+
+        case "remove-site": {
+          const { site } = command.body;
+          await this.#changeSites([site], [], (store, workspaceId) => store.removeSite(workspaceId, site));
+          return ok();
+        }
+
+        case "archive-environment":
+          await this.#archiveEnvironment(command.body.environmentId, command.body.archived);
+          return ok();
+
+        case "delete-environment":
+          await this.#deleteEnvironment(command.body.environmentId);
+          return ok();
 
         case "close-target":
           await this.#leaveTarget();
           return ok();
-
-        case "open-target": {
-          const parsed = parseTargetUrl(command.body.url);
-          if (!parsed.ok) {
-            this.#send(socket, { type: "ack", id: command.id, ok: false, error: parsed.message });
-            return;
-          }
-          await controller.openTarget(parsed.url);
-          return ok();
-        }
 
         case "set-credentials":
           recorder?.setCredentials({
@@ -1058,8 +1071,9 @@ export class EditorServer {
           return ok();
 
         case "preview-collection": {
+          const environment = this.#requireEnvironment();
           const selection = this.#resolveCollectionSelection(command.body.selection);
-          const preview = this.#previewCollection(selection);
+          const preview = this.#previewCollection(selection, environment);
           const token = newUuid();
           this.#collectionPreviews.set(socket, { token, workspaceId: this.#workspaceId(), selection: command.body.selection, preview, draftVersions: this.#collectionDraftVersions(preview) });
           const plans = preview.members.flatMap((member) => member.plans);
@@ -1067,7 +1081,7 @@ export class EditorServer {
           let unreachable: string | null = null;
           try {
             for (const plan of plans) {
-              const { values } = await this.#bindCredentials(plan.requiredCredentials, plan.baseUrl);
+              const { values } = await this.#bindCredentials(plan.requiredCredentials, plan.credentialSites);
               bound.set(plan, [...values.keys()]);
             }
           } catch (cause) {
@@ -1083,13 +1097,11 @@ export class EditorServer {
               const known = unreachable === null ? (bound.get(plan) ?? []) : plan.requiredCredentials;
               if (unreachable !== null && known.length > 0) blockers.push(unreachable);
               blockers.push(...preflight(plan, { credentials: known }).map((item) => item.detail));
-              const parsedOrigin = parseTargetUrl(plan.baseUrl);
-              const origin = parsedOrigin.ok ? parsedOrigin.origin : plan.baseUrl;
               declared.push(...this.#declaredReferences(plan));
               uses.push(...plan.requiredCredentials.filter((id) => !known.includes(id))
-                .map((referenceId) => ({ referenceId, destination: origin, where: plan.tcid })));
+                .map((referenceId) => ({ referenceId, destination: plan.credentialSites[referenceId]!, where: plan.tcid })));
               if (this.#awaitsApproval(plan)) {
-                unapproved.set(origin, (unapproved.get(origin) ?? new Set()).add(plan.tcid));
+                unapproved.set(plan.baseUrl, (unapproved.get(plan.baseUrl) ?? new Set()).add(plan.tcid));
                 blockers.push("Review the imported case's target and credential mappings before running it.");
               }
             }
@@ -1099,7 +1111,7 @@ export class EditorServer {
             return { caseUuid: member.caseUuid, tcid, name, groupName: member.groupName, rows: member.plans.length, hasDraft: member.hasDraft, blockers: [...new Set(blockers)] };
           });
           this.#send(socket, {
-            type: "collection-preview", token, caseCount: preview.caseCount, rowCount: preview.rowCount, members, problems: preview.problems,
+            type: "collection-preview", token, environment: { name: environment.name, baseUrl: environment.baseUrl }, caseCount: preview.caseCount, rowCount: preview.rowCount, members, problems: preview.problems,
             missing: this.#ask(socket, missingBindings(uses, declared, [])),
             approvals: [...unapproved].map(([origin, tcids]) => ({ origin, tcids: [...tcids] })),
           });
@@ -1110,7 +1122,7 @@ export class EditorServer {
           const pending = this.#collectionPreviews.get(socket);
           if (pending === undefined || pending.token !== command.body.token || pending.workspaceId !== this.#workspaceId()) throw new Error("Review this selection again before approving it.");
           for (const plan of pending.preview.members.flatMap((member) => member.plans)) {
-            if (this.#awaitsApproval(plan)) this.#approvedPackageRuns.add(this.#reviewKey(plan.revisionId, plan.baseUrl));
+            if (this.#awaitsApproval(plan)) this.#approvedPackageRuns.add(this.#reviewKey(plan.revisionId, plan.environmentId));
           }
           return ok();
         }
@@ -1119,7 +1131,7 @@ export class EditorServer {
           const pending = this.#collectionPreviews.get(socket);
           if (pending === undefined || pending.token !== command.body.token || pending.workspaceId !== this.#workspaceId()) throw new Error("Review this selection again before running.");
           if (this.#cancelRun !== null) throw new Error("A run is already in progress.");
-          const current = this.#previewCollection(this.#resolveCollectionSelection(pending.selection));
+          const current = this.#previewCollection(this.#resolveCollectionSelection(pending.selection), this.#requireEnvironment());
           if (command.body.saveDrafts === true) {
             freezeCollection(pending.preview, current, { runSavedDrafts: true });
             const store = this.#store();
@@ -1302,9 +1314,13 @@ export class EditorServer {
 
         case "find-runs": {
           const { type: _type, ...filter } = command.body;
+          const asked = command.body.environmentId;
+          const environmentId = (asked === undefined ? this.#environment() : this.#ownEnvironment(asked))?.id ?? null;
+          const runs = environmentId === null ? [] : this.#store().findRuns(this.#workspaceId(), { ...filter, environmentId });
           this.#send(socket, {
             type: "runs-found",
-            runs: this.#store().findRuns(this.#workspaceId(), filter).map((run) => summaryOf(this.#store(), run)),
+            environmentId,
+            runs: runs.map((run) => summaryOf(this.#store(), run)),
           });
           return ok();
         }
@@ -1562,20 +1578,23 @@ export class EditorServer {
   }
 
   async #runCollection(selection: CollectionSelection, preview: CollectionPreview, members: readonly CollectionMember[], workspaceId: string, socket: WebSocket): Promise<void> {
+    const environment = this.#requireEnvironment();
+    const project = this.#project();
     const rows = members.flatMap((member) => member.plans.map((plan) => ({ plan, problem: member.planningProblem })));
     const plans = rows.map((row) => row.plan);
     const approvals = plans.map((plan) => !this.#awaitsApproval(plan));
     const bindings: Map<string, string>[] = [];
     for (const plan of plans) {
-      bindings.push((await this.#bindCredentials(plan.requiredCredentials, plan.baseUrl)).values);
+      bindings.push((await this.#bindCredentials(plan.requiredCredentials, plan.credentialSites, project)).values);
     }
-    freezeCollection(preview, this.#previewCollection(this.#resolveCollectionSelection(selection)), { runSavedDrafts: true });
+    freezeCollection(preview, this.#previewCollection(this.#resolveCollectionSelection(selection), this.#requireEnvironment()), { runSavedDrafts: true });
     if (workspaceId !== this.#workspaceId() || this.#cancelRun !== null) throw new Error("Review this selection again before running.");
     const browser = this.#browsers.snapshot();
     const controller = new AbortController();
     this.#cancelRun = controller;
+    this.#runningIn = environment.id;
     this.#collectionPreviews.delete(socket);
-    const uses = plans.map((plan, index) => this.#saved.use(this.#project(), plan.baseUrl, bindings[index]!));
+    const uses = plans.map((plan, index) => this.#saved.use(project, (id) => plan.credentialSites[id]!, bindings[index]!));
     const projectName = this.#projectName();
     const groupNames = members.flatMap((member) => member.plans.map(() => member.groupName));
     let completed = 0;
@@ -1583,6 +1602,7 @@ export class EditorServer {
       await runBatch({
         store: this.#store(),
         workspaceId,
+        environmentId: environment.id,
         frozen: preview.snapshot,
         signal: controller.signal,
         members: rows.map(({ plan, problem }, index) => {
@@ -1602,6 +1622,7 @@ export class EditorServer {
           this.#batchProgress = {
             type: "batch-progress",
             projectName,
+            environmentLabel: environment.name,
             ...progress,
             active: active === null ? null : {
               tcid: active.plan.tcid,
@@ -1617,6 +1638,7 @@ export class EditorServer {
     } finally {
       for (const use of uses) use.end();
       this.#cancelRun = null;
+      this.#runningIn = null;
       this.#batchProgress = null;
       this.#broadcast({ type: "collection-finished", completed, total: plans.length });
       this.#publishLibrary({});
@@ -1633,28 +1655,22 @@ export class EditorServer {
     const definition = store.readActive(caseUuid);
     if (definition === null) throw new Error("Save the case before running it.");
 
-    // RUN-01 / NAV-01: a case that owns its destination runs with the recorder
-    // closed. Only a case that cannot name one needs an open window to borrow from.
-    const profile = this.#options.controller.profile;
-    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? this.#projectStartUrl();
+    const environment = this.#requireEnvironment();
+    const project = this.#project();
     const diagnostic = range.throughStepId !== undefined || range.sectionId !== undefined;
     if (!diagnostic && definition.dataset !== undefined) {
       const selection = { kind: "case", caseUuid } as const;
-      const preview = this.#previewCollection(selection);
+      const preview = this.#previewCollection(selection, environment);
       if (preview.rowCount !== 1 || preview.members.some((member) => member.planningProblem !== undefined)) {
         const members = freezeCollection(preview, preview, { runSavedDrafts: true });
         await this.#runCollection(selection, preview, members, this.#workspaceId(), socket);
         return;
       }
     }
-    if (baseUrl === null) {
-      throw new Error("Needs destination: give this case a start page, or open a browser to run it against.");
-    }
     if (store.isImportedRevision(definition.revisionId) &&
-        !this.#approvedPackageRuns.has(this.#reviewKey(definition.revisionId, baseUrl))) {
+        !this.#approvedPackageRuns.has(this.#reviewKey(definition.revisionId, environment.id))) {
       throw new Error("Review the imported case's target and credential mappings before running it.");
     }
-
 
     // RUN-01: the table revision the case pinned, read once, before anything runs.
     const dataset = store.datasetFor(definition);
@@ -1665,14 +1681,13 @@ export class EditorServer {
 
     const controller = new AbortController();
     this.#cancelRun = controller;
+    this.#runningIn = environment.id;
     let running: ValueUse | null = null;
     try {
       let plan;
       try {
         plan = freezePlan(definition, {
-          baseUrl,
-          environmentLabel: profile?.environmentLabel ?? "Local",
-          approvedOrigins: profile?.approvedOrigins ?? [],
+          ...destinationOf(environment),
           range,
           resolveBlock: store.blockResolver(),
           ...(rows[0] === undefined ? {} : { row: rows[0] }),
@@ -1681,11 +1696,7 @@ export class EditorServer {
         // AT-06: a graph that cannot be resolved is a blocked run with the dependency
         // path that explains it. No browser is asked for.
         if (!(cause instanceof ExpansionError)) throw cause;
-        const record = blockedExpansion(
-          definition,
-          { baseUrl, environmentLabel: profile?.environmentLabel ?? "Local" },
-          cause,
-        );
+        const record = blockedExpansion(definition, environment, cause);
         store.recordRun({ ...record, groupName: this.#groupNameOf(caseUuid) });
         this.#send(socket, {
           type: "run-finished",
@@ -1701,14 +1712,14 @@ export class EditorServer {
 
       // CRED-01: everything the run will fill, bound once. What is missing is
       // listed together, with where it is used, before anything opens.
-      const resolved = await this.#credentialsFor(plan);
+      const resolved = await this.#credentialsFor(plan, project);
       if (resolved.missing.length > 0) {
         await this.#publishCredentials();
         this.#send(socket, { type: "credentials-missing", caseUuid, missing: this.#ask(socket, resolved.missing) });
         return;
       }
 
-      running = this.#saved.use(this.#project(), plan.baseUrl, resolved.values, () => this.#releaseRun?.());
+      running = this.#saved.use(project, (id) => plan.credentialSites[id]!, resolved.values, () => this.#releaseRun?.());
       const record = await runCase(plan, {
         credentialValues: resolved.values,
         valueRemoved: running.removed,
@@ -1747,6 +1758,7 @@ export class EditorServer {
     } finally {
       running?.end();
       this.#cancelRun = null;
+      this.#runningIn = null;
       this.#releaseRun = null;
     }
   }
@@ -1760,9 +1772,8 @@ export class EditorServer {
     blockUuid: string,
     bindings: Readonly<Record<string, string>>,
   ): Promise<readonly NeededValue[]> {
-    const { runnable, baseUrl } = this.#blockToInsert(blockUuid, bindings);
-    const references = referencesIn(runnable.map(({ step }) => step), baseUrl);
-    const { unbound } = await this.#bindCredentials(references.map(({ id }) => id), baseUrl);
+    const { references, credentialSites } = this.#blockToInsert(blockUuid, bindings);
+    const { unbound } = await this.#bindCredentials(references.map(({ id }) => id), credentialSites);
     return references
       .filter(({ id }) => unbound.includes(id))
       .map(({ id, ...reference }) => ({ referenceId: id, ...reference }));
@@ -1771,6 +1782,7 @@ export class EditorServer {
   #blockToInsert(blockUuid: string, chosen: Readonly<Record<string, string>>) {
     const recorder = this.#recorderOrThrow();
     const store = this.#store();
+    const { baseUrl } = this.#requireEnvironment();
     const page = this.#options.controller.page;
     if (page === null) throw new Error("No target is open.");
     if (recorder.mode !== "recording") throw new Error("Insert a block while recording.");
@@ -1821,34 +1833,44 @@ export class EditorServer {
     );
     if (runnable.length === 0) throw new Error("This block has nothing to run.");
 
-    // NAV-01: a self-starting block opens its own page, and only an approved one.
-    const opening = runnable[0]!.step;
-    const selfStarting =
-      opening.kind === "action" &&
-      opening.action === "goto" &&
-      /^https?:\/\//i.test(opening.value ?? "");
-    const baseUrl = selfStarting ? (opening.value ?? page.url()) : page.url();
-    if (selfStarting) {
-      const approved = recorder.approvedOrigins;
-      const origin = new URL(baseUrl).origin;
-      if (approved.length > 0 && !approved.includes(origin)) {
-        throw new Error(`${origin} is not an approved origin for this project.`);
+    const steps = runnable.map(({ step }) => step);
+    const opening = steps[0]!;
+    for (const { action, value } of steps) {
+      if (action !== "goto") continue;
+      const opened = resolveAddress(value ?? "", baseUrl);
+      if (!opened.ok) throw new Error(opened.message);
+      if (!recorder.approves(opened.url)) {
+        throw new Error(`${opened.origin} is not one of this environment’s sites. Add it under Manage environments first.`);
       }
     }
+    const references = referencesIn(steps, baseUrl, page.url());
 
-    return { recorder, page, block, binding, bindings, occurrenceId, runnable, selfStarting, baseUrl };
+    return {
+      recorder,
+      page,
+      block,
+      binding,
+      bindings,
+      occurrenceId,
+      runnable,
+      selfStarting: opening.kind === "action" && opening.action === "goto",
+      baseUrl,
+      references,
+      credentialSites: Object.fromEntries(references.map(({ id, site }) => [id, site])),
+    };
   }
 
   async #insertBlock(blockUuid: string, chosen: Readonly<Record<string, string>>): Promise<void> {
-    const { recorder, page, block, binding, bindings, occurrenceId, runnable, selfStarting, baseUrl } =
+    const { recorder, page, block, binding, bindings, occurrenceId, runnable, selfStarting, baseUrl, references, credentialSites } =
       this.#blockToInsert(blockUuid, chosen);
 
-    const values = await this.#credentialsForSteps(runnable.map(({ step }) => step), baseUrl);
+    const values = await this.#credentialsForInsertion(references, credentialSites);
 
     await recorder.beginInsertion(page);
     const execution: ExecutionContext = {
       page,
       baseUrl,
+      credentialSites,
       ...(values.size === 0 ? {} : { credentials: values }),
       timeoutMs: 10_000,
     };
@@ -1897,7 +1919,7 @@ export class EditorServer {
    * setup with capture suspended and hands the same page to the recorder.
    */
   async #preparePosition(body: Omit<PreparePositionCommand, "type">, socket: WebSocket): Promise<void> {
-    const { definition, baseUrl, setup, review } = this.#setupFor(body);
+    const { definition, environment, setup, review } = this.#setupFor(body);
     const { controller } = this.#options;
 
     if (body.confirm === undefined) {
@@ -1918,7 +1940,7 @@ export class EditorServer {
     }
 
     if (body.confirm !== review) {
-      throw new Error("This case changed after you reviewed what runs first. Choose Record again.");
+      throw new Error("The case or its environment changed after you reviewed what runs first. Choose Record again.");
     }
     if (setup.blockers.length > 0) {
       throw new Error(setup.blockers.map((blocker) => blocker.detail).join("; "));
@@ -1932,9 +1954,15 @@ export class EditorServer {
     };
     if (controller.page !== null) requireIdle();
     await this.#setupRun;
+    if (environment.id !== this.#environment()?.id) throw new Error("The environment changed. Choose Record again.");
     if (controller.page === null) {
-      await controller.desk?.leave();
-      await controller.openTarget(baseUrl);
+      this.#preparing = true;
+      try {
+        await controller.desk?.leave();
+        await controller.openEnvironment(environment);
+      } finally {
+        this.#preparing = false;
+      }
     }
     const page = controller.page;
     if (page === null) throw new Error("The browser could not be opened.");
@@ -1961,12 +1989,7 @@ export class EditorServer {
     const definition = store.readActive(body.caseUuid);
     if (definition === null) throw new Error("Save the case before preparing the page for an edit.");
 
-    const profile = this.#options.controller.profile;
-    const baseUrl = startingOrigin(definition) ?? profile?.baseUrl ?? this.#projectStartUrl();
-    if (baseUrl === null) {
-      throw new Error("Needs destination: give this case a start page, or open a browser to prepare it.");
-    }
-
+    const environment = this.#requireEnvironment();
     const position: EditPosition = {
       boundary: body.boundary,
       ...(body.stepId === undefined ? {} : { stepId: body.stepId }),
@@ -1975,26 +1998,23 @@ export class EditorServer {
     const [row] = selectedRows(definition.dataset, store.datasetFor(definition));
     const resolved = resolveSetup(definition, {
       position,
-      baseUrl,
-      environmentLabel: profile?.environmentLabel ?? "Local",
-      approvedOrigins: profile?.approvedOrigins ?? [],
+      ...destinationOf(environment),
       resolveBlock: store.blockResolver(),
       ...(row === undefined ? {} : { row }),
     });
     const setup = { ...resolved, blockers: resolved.blockers.filter(({ kind }) => kind !== "missing-credential") };
     const review = createHash("sha256")
-      .update(JSON.stringify([setup.revisionId, setup.datasetRowId, baseUrl, position, setup.setup, setup.replaced]))
+      .update(JSON.stringify([setup.revisionId, setup.datasetRowId, destinationOf(environment), position, setup.setup, setup.replaced]))
       .digest("hex");
-    return { definition, baseUrl, setup, review };
+    return { definition, environment, setup, review };
   }
 
   #setupNeeds(definition: CaseDefinition, setup: SetupPlan): readonly MissingBinding[] {
-    const destination = siteOf(setup.baseUrl);
     const uses = setup.setup.flatMap(({ step, blockRevisionIds }) => {
       const block = blockRevisionIds?.[0] === undefined ? undefined : this.#store().readBlockRevision(blockRevisionIds[0])?.name;
       return credentialIdsIn(step.value).map((referenceId) => ({
         referenceId,
-        destination,
+        destination: setup.credentialSites[referenceId]!,
         where: definition.id,
         ...(block === undefined ? {} : { block }),
       }));
@@ -2015,7 +2035,7 @@ export class EditorServer {
 
   #usesVault(setup: SetupPlan): boolean {
     return setup.requiredCredentials.some(
-      (id) => this.#project().credentialFor(id, setup.baseUrl) !== null || !this.#sessionProvides(id),
+      (id) => this.#project().credentialFor(id, setup.credentialSites[id]!) !== null || !this.#sessionProvides(id),
     );
   }
 
@@ -2035,8 +2055,9 @@ export class EditorServer {
       needsVault,
       requests: () => {
         const entries = this.#saved.entries(this.#project());
+        const values = this.#saved.values(this.#project());
         return asked.flatMap((need, index) =>
-          this.#isAvailable(need) ? [] : [valueRequest(String(index), need, entries)],
+          this.#isAvailable(need) ? [] : [valueRequest(String(index), need, entries, values)],
         );
       },
       connect: (answers) =>
@@ -2077,10 +2098,11 @@ export class EditorServer {
       const outcome = await replaySetup({
         page,
         baseUrl: setup.baseUrl,
+        credentialSites: setup.credentialSites,
         steps: setup.setup,
         signal,
         approves: (url) => recorder.approves(url),
-        resolve: (referenceIds) => this.#valuesForFill(referenceIds, setup.baseUrl),
+        resolve: (referenceIds) => this.#valuesForFill(referenceIds, setup.credentialSites),
         ask: (planned) => {
           const asked = needs.filter(({ referenceId }) => credentialIdsIn(planned.step.value).includes(referenceId));
           return desk.askForValues(
@@ -2111,12 +2133,12 @@ export class EditorServer {
     }
   }
 
-  async #valuesForFill(referenceIds: readonly string[], destination: string): Promise<SetupValues | null> {
+  async #valuesForFill(referenceIds: readonly string[], sites: CredentialSites): Promise<SetupValues | null> {
     try {
-      const { values, unbound } = await this.#bindCredentials(referenceIds, destination);
+      const { values, unbound } = await this.#bindCredentials(referenceIds, sites);
       if (unbound.length > 0) return null;
       await this.#refreshMasking();
-      return { values, removed: this.#holdInTarget(values, destination) };
+      return { values, removed: this.#holdInTarget(values, sites) };
     } catch (cause) {
       if (cause instanceof SavedValuesUnreachable) return null;
       throw cause;
@@ -2130,22 +2152,15 @@ export class EditorServer {
   }
 
   async #openBrowser(): Promise<void> {
-    const { controller, prefillUrl } = this.#options;
+    const { controller } = this.#options;
+    const environment = this.#requireEnvironment();
     if (controller.page !== null && controller.snapshot().detail === undefined) {
       await controller.page.bringToFront();
       return;
     }
-    const destination = this.#projectStartUrl() ?? prefillUrl;
-    if (destination === undefined) await this.#openStartPage();
-    else await controller.openTarget(destination);
+    await controller.openEnvironment(environment);
     const { detail } = controller.snapshot();
     if (detail !== undefined) throw new Error(detail);
-  }
-
-  async #openStartPage(): Promise<void> {
-    const project = this.#projectStartUrl();
-    const page = `${this.#editorOrigin()}/start${project === null ? "" : `?project=${encodeURIComponent(project)}`}`;
-    await this.#options.controller.openStartPage(page);
   }
 
   #connectDesk(): void {
@@ -2175,7 +2190,25 @@ export class EditorServer {
           .entries(this.#project())
           .filter((entry) => entry.stored && entry.site === site && (role === undefined || entry.role === role))
           .map((entry) => ({ value: entry.referenceId, label: entry.localName })),
-      savedName: (referenceId) => this.#project().credentialFor(referenceId)?.localName ?? null,
+      otherValues: (site, role) => {
+        const here = new Set(this.#saved.entries(this.#project()).filter((entry) => entry.site === site).map(({ valueId }) => valueId));
+        return this.#saved
+          .values(this.#project())
+          .filter((value) => value.stored && value.role === role && !here.has(value.valueId))
+          .map(({ valueId, localName, usedIn }) => ({
+            value: valueId,
+            label: usedIn.length === 0 ? localName : `${localName} · used in ${usedIn.join(", ")}`,
+          }));
+      },
+      connectValue: (valueId, { referenceId, ...use }) => {
+        const project = this.#project();
+        const id = referenceId ?? this.#saved.connect(project, use, valueId, freshCredentialId);
+        if (referenceId !== undefined) this.#saved.bind(project, { id, ...use }, valueId);
+        void this.#refreshMasking().then(() => this.#publishCredentials());
+        return id;
+      },
+      savedName: (referenceId) =>
+        this.#project().listCredentials().find((binding) => binding.referenceId === referenceId)?.localName ?? null,
       vault: () => this.#saved.status(),
       unlockVault: async () => {
         const status = await this.#saved.unlock();
@@ -2183,7 +2216,7 @@ export class EditorServer {
         return status;
       },
       saveValue: async ({ role, site, field, localName, value, referenceId }) => {
-        const id = referenceId ?? newCredentialId(() => randomUUID().replaceAll("-", ""));
+        const id = referenceId ?? freshCredentialId();
         await this.#saved.save(this.#project(), recorder, { id, role, site, field }, localName, value);
         await this.#refreshMasking();
         await this.#publishCredentials();
@@ -2200,7 +2233,7 @@ export class EditorServer {
       recordings: () =>
         store
           .listRecordings(this.#workspaceId())
-          .filter((row) => row.caseUuid === null)
+          .filter((row) => row.caseUuid === null && row.environmentId === this.#environment()?.id)
           .map((row) => {
             const { boundaries, kind } = JSON.parse(row.payload) as RecordingCheckpoint;
             return {
@@ -2314,17 +2347,128 @@ export class EditorServer {
     return id;
   }
 
-  #requireSwitchable(): void {
-    const mode = this.#options.recorder?.mode;
-    if (mode === "recording" || mode === "paused") {
-      throw new Error("Finish or cancel the recording before switching project.");
+  #environment(): EnvironmentRow | null {
+    const id = this.#openProjectId();
+    return id === null ? null : this.#store().selectedEnvironment(id);
+  }
+
+  #requireEnvironment(): EnvironmentRow {
+    const environment = this.#environment();
+    if (environment === null) throw new Error("Choose an environment for this project first.");
+    if (!environment.reviewed) {
+      throw new Error(`${environment.name} came from a project bundle. Check its addresses under Manage environments before using it.`);
     }
+    return environment;
+  }
+
+  #ownEnvironment(environmentId: string): EnvironmentRow {
+    const found = this.#store().listEnvironments(this.#workspaceId()).find(({ id }) => id === environmentId);
+    if (found === undefined) throw new Error("That environment is no longer in this project.");
+    return found;
+  }
+
+  #requireRecordedHere(environmentId: string): void {
+    if (environmentId === this.#environment()?.id) return;
+    throw new Error(`This was recorded in ${this.#ownEnvironment(environmentId).name}. Switch to that environment to continue it.`);
+  }
+
+  #requireNotRecording(before: string): void {
+    const { recorder, controller } = this.#options;
+    if (recorder !== undefined && recorder.mode !== "idle") {
+      throw new Error(`Finish or cancel the recording before ${before}.`);
+    }
+    if (this.#preparing || controller.snapshot().state === "opening") {
+      throw new Error(`Wait for the browser to open before ${before}.`);
+    }
+  }
+
+  async #createEnvironment(fields: EnvironmentFields): Promise<void> {
+    const store = this.#store();
+    const workspaceId = this.#workspaceId();
+    const first = store.listEnvironments(workspaceId).every(({ archived }) => archived);
+    const id = store.createEnvironment(workspaceId, fields);
+    if (first) await this.#selectEnvironment(id);
+    else this.#publishProjects();
+  }
+
+  async #updateEnvironment(environmentId: string, fields: EnvironmentFields): Promise<void> {
+    const store = this.#store();
+    const before = this.#ownEnvironment(environmentId);
+    const selected = environmentId === this.#environment()?.id;
+    if (selected) this.#requireNotRecording(`changing ${before.name}`);
+    store.updateEnvironment(environmentId, fields);
+    const after = this.#ownEnvironment(environmentId);
+    const moved = !isDeepStrictEqual([before.baseUrl, before.sites], [after.baseUrl, after.sites]);
+    if (selected && moved) await this.#leaveTarget();
+    this.#publishLibrary({});
+    await this.#publishCredentials();
+  }
+
+  async #changeSites(
+    named: readonly (string | null)[],
+    environmentIds: readonly string[],
+    change: (store: WorkspaceStore, workspaceId: string) => void,
+  ): Promise<void> {
+    const before = this.#environment();
+    const touchesSelected = before !== null && (environmentIds.includes(before.id) || before.sites.some((site) => named.includes(site)));
+    if (touchesSelected) this.#requireNotRecording(`changing the sites of ${before.name}`);
+    change(this.#store(), this.#workspaceId());
+    if (!isDeepStrictEqual(before?.sites, this.#environment()?.sites)) await this.#leaveTarget();
+    this.#publishLibrary({});
+    await this.#publishCredentials();
+  }
+
+  async #selectEnvironment(environmentId: string): Promise<void> {
+    if (environmentId === this.#environment()?.id) return;
+    this.#requireNotRecording("switching environment");
+    this.#store().selectEnvironment(this.#workspaceId(), environmentId);
+    await this.#environmentChanged();
+  }
+
+  async #archiveEnvironment(environmentId: string, archived: boolean): Promise<void> {
+    const { name } = this.#ownEnvironment(environmentId);
+    const selected = environmentId === this.#environment()?.id;
+    if (selected && archived) this.#requireNotRecording(`archiving ${name}`);
+    this.#store().archiveEnvironment(environmentId, archived);
+    if (selected && archived) await this.#environmentChanged();
+    else this.#publishProjects();
+  }
+
+  async #deleteEnvironment(environmentId: string): Promise<void> {
+    const { name } = this.#ownEnvironment(environmentId);
+    if (this.#runningIn === environmentId) {
+      throw new Error(`A run in ${name} is still going. Finish or cancel it before deleting ${name}.`);
+    }
+    const selected = environmentId === this.#environment()?.id;
+    if (selected) this.#requireNotRecording(`deleting ${name}`);
+    const evidence = this.#store().deleteEnvironment(environmentId);
+    if (selected) await this.#environmentChanged();
+    else this.#publishProjects();
+    await this.#publishCredentials();
+    await Promise.all(evidence.map((path) => rm(path, { force: true }).catch(() => undefined)));
+  }
+
+  async #environmentChanged(): Promise<void> {
+    this.#options.recorder?.clearCredentials();
+    this.#publishProjects();
+    await this.#leaveTarget();
+    this.#publishLibrary({});
+    for (const socket of this.#sockets) this.#publishBatches(socket);
+    await this.#publishCredentials();
+  }
+
+  #requireSwitchable(): void {
+    this.#requireNotRecording("switching project");
     if (this.#cancelRun !== null && this.#batchProgress === null) {
       throw new Error("Finish or cancel the run before switching project.");
     }
   }
 
   async #openProject(id: string, socket: WebSocket): Promise<void> {
+    if (id !== this.#openProjectId()) {
+      this.#options.recorder?.clearCredentials();
+      await this.#leaveTarget();
+    }
     this.#store().markWorkspaceOpened(id, new Date().toISOString());
     this.#selectedProject = id;
     this.#saved.endManaging(socket);
@@ -2351,17 +2495,29 @@ export class EditorServer {
   async #publishCredentials(): Promise<void> {
     if (this.#options.store === undefined || this.#openProjectId() === null) return;
     const vault = await this.#saved.status();
-    this.#broadcast({ type: "credentials", authenticates: this.#saved.authenticates, entries: this.#saved.entries(this.#project()), vault });
+    const project = this.#project();
+    this.#broadcast({
+      type: "credentials",
+      environmentId: project.environmentId,
+      authenticates: this.#saved.authenticates,
+      entries: this.#saved.entries(project),
+      values: this.#saved.values(project),
+      vault,
+    });
     this.#publishReadiness();
     this.#options.controller.desk?.valuesChanged();
   }
 
-  async #bindCredentials(referenceIds: readonly string[], destination: string): Promise<ResolvedValues> {
+  async #bindCredentials(
+    referenceIds: readonly string[],
+    sites: CredentialSites,
+    project = this.#project(),
+  ): Promise<ResolvedValues> {
     try {
       return await this.#saved.resolve(
-        this.#project(),
+        project,
         referenceIds,
-        destination,
+        (id) => sites[id]!,
         this.#options.recorder?.credentials,
       );
     } catch (cause) {
@@ -2371,13 +2527,14 @@ export class EditorServer {
   }
 
   async #fillInTarget(page: Page, referenceId: string, site: string): Promise<void> {
-    const binding = this.#project().credentialFor(referenceId, site) ?? this.#project().credentialFor(referenceId);
-    if (binding === null) throw new Error("That saved value is not bound in this project.");
-    const { values } = await this.#bindCredentials([referenceId], binding.site);
+    const binding = this.#project().credentialFor(referenceId, site);
+    if (binding === null) throw new Error("That saved value is not connected in this environment.");
+    const sites = { [referenceId]: binding.site };
+    const { values } = await this.#bindCredentials([referenceId], sites);
     const value = values.get(referenceId);
     if (value === undefined) throw new SecretMissing();
     await this.#refreshMasking();
-    this.#holdInTarget(values, binding.site);
+    this.#holdInTarget(values, sites);
     await this.#options.recorder!.fillCredential(
       page,
       { referenceId, site: binding.site, role: binding.role },
@@ -2385,8 +2542,8 @@ export class EditorServer {
     );
   }
 
-  #holdInTarget(values: Map<string, string>, destination: string): AbortSignal {
-    const use = this.#saved.use(this.#project(), destination, values);
+  #holdInTarget(values: Map<string, string>, sites: CredentialSites): AbortSignal {
+    const use = this.#saved.use(this.#project(), (id) => sites[id]!, values);
     if (values.size > 0) this.#targetUses.add(use);
     return use.removed;
   }
@@ -2405,30 +2562,32 @@ export class EditorServer {
   }
 
   /** CRED-01: everything an insertion will fill, bound before the block runs. */
-  async #credentialsForSteps(steps: readonly Step[], destination: string): Promise<Map<string, string>> {
-    const references = referencesIn(steps, destination);
-    const { values, unbound } = await this.#bindCredentials(references.map(({ id }) => id), destination);
+  async #credentialsForInsertion(
+    references: readonly CredentialReference[],
+    sites: CredentialSites,
+  ): Promise<Map<string, string>> {
+    const { values, unbound } = await this.#bindCredentials(references.map(({ id }) => id), sites);
     if (unbound.length > 0) {
       const fields = references.filter(({ id }) => unbound.includes(id)).map(({ field }) => field);
       throw new Error(`Save ${fields.join(" and ")} to your vault before running this.`);
     }
     await this.#refreshMasking();
-    this.#holdInTarget(values, destination);
+    this.#holdInTarget(values, sites);
     return values;
   }
 
-  async #credentialsFor(plan: RunPlan): Promise<{
+  async #credentialsFor(plan: RunPlan, project: ProjectView): Promise<{
     values: Map<string, string>;
     missing: readonly MissingBinding[];
   }> {
-    const { values, unbound } = await this.#bindCredentials(plan.requiredCredentials, plan.baseUrl);
+    const { values, unbound } = await this.#bindCredentials(plan.requiredCredentials, plan.credentialSites, project);
     const declared = this.#declaredReferences(plan);
     return {
       values,
       missing: missingBindings(
         unbound.map((referenceId) => ({
           referenceId,
-          destination: plan.baseUrl,
+          destination: plan.credentialSites[referenceId]!,
           where: plan.tcid,
         })),
         declared,
@@ -2444,6 +2603,7 @@ export class EditorServer {
     try {
       this.#store().checkpointRecording(
         this.#workspaceId(),
+        this.#requireEnvironment().id,
         checkpoint.sessionId,
         JSON.stringify(checkpoint),
         // REC-04: a recording prepared at a position belongs to the case it edits.
@@ -2473,6 +2633,7 @@ export class EditorServer {
           };
           return {
             sessionId: row.sessionId,
+            environmentId: row.environmentId,
             updatedAt: row.updatedAt,
             kind: payload.kind,
             steps: payload.steps.length,
@@ -2506,16 +2667,17 @@ export class EditorServer {
       if (!names.has(revisionId)) names.set(revisionId, store.readBlockRevision(revisionId)?.name);
       return names.get(revisionId);
     };
-    return this.#previewCollection({ kind: "all" }).members.flatMap(({ caseUuid, plans }) =>
+    const environment = this.#environment();
+    if (environment === null) return [];
+    return this.#previewCollection({ kind: "all" }, environment).members.flatMap(({ caseUuid, plans }) =>
       plans.flatMap((plan) => {
-        const destination = parseTargetUrl(plan.baseUrl);
-        if (!destination.ok || plan.requiredCredentials.length === 0) return [];
+        if (plan.requiredCredentials.length === 0) return [];
         const declared = this.#declaredReferences(plan);
         return plan.steps.flatMap(({ step, blockRevisionIds }) => {
           const block = blockRevisionIds?.[0] === undefined ? undefined : blockName(blockRevisionIds[0]);
           return credentialIdsIn(step.value).map((referenceId) => ({
             referenceId,
-            destination: destination.origin,
+            destination: plan.credentialSites[referenceId]!,
             where: plan.tcid,
             caseUuid,
             declared,
@@ -2544,6 +2706,7 @@ export class EditorServer {
     const uses = this.#valueUses();
     this.#broadcast({
       type: "value-readiness",
+      environmentId: this.#environment()?.id ?? null,
       needs: this.#valueNeeds(uses),
       using: [...new Set(uses.map(({ caseUuid }) => caseUuid))],
     });
@@ -2604,7 +2767,7 @@ export class EditorServer {
   }
 
   #awaitsApproval(plan: RunPlan): boolean {
-    return this.#store().isImportedRevision(plan.revisionId) && !this.#approvedPackageRuns.has(this.#reviewKey(plan.revisionId, plan.baseUrl));
+    return this.#store().isImportedRevision(plan.revisionId) && !this.#approvedPackageRuns.has(this.#reviewKey(plan.revisionId, plan.environmentId));
   }
 
   #resolverWith(newBlocks: readonly unknown[] = []): BlockResolver {
@@ -2613,19 +2776,22 @@ export class EditorServer {
 
   #withCredentials(definition: CaseDefinition, declared: readonly CredentialReference[] = []): CaseDefinition {
     const steps = definition.sections.flatMap((section) => section.steps);
-    const opening = steps.find((step) => step.action === "goto")?.value ?? "";
+    const baseUrl = this.#environment()?.baseUrl ?? UNCHOSEN_BASE;
     const known = [...(definition.credentials ?? []), ...declared];
-    const saved = this.#saved.entries(this.#project());
-    const credentials = referencesIn(steps, opening)
+    const saved = this.#saved
+      .entries(this.#project())
+      .map(({ referenceId, role, site, field }) => ({ id: referenceId, role, site: portableSite(site, baseUrl), field }));
+    const filled = referencesIn(steps, baseUrl)
       .filter(({ id }) => !isLegacyAlias(id))
-      .map((reference) => {
-        const existing = known.find(({ id }) => id === reference.id);
-        if (existing !== undefined) return existing;
-        const entry = saved.find(({ referenceId }) => referenceId === reference.id);
-        return entry === undefined
-          ? reference
-          : { id: reference.id, role: entry.role, site: entry.site, field: entry.field };
-      });
+      .map((reference) => ({ ...reference, site: portableSite(reference.site, baseUrl) }));
+    const passedToBlocks = new Set(steps.flatMap(({ bindings }) => Object.values(bindings ?? {}).flatMap(credentialIdsIn)));
+    const elsewhere = saved.filter(
+      ({ id, site }) => passedToBlocks.has(id) && site !== ENVIRONMENT_SITE && !filled.some((reference) => reference.id === id),
+    );
+    const credentials = [...filled, ...elsewhere].map((reference) => {
+      const sameId = ({ id }: CredentialReference): boolean => id === reference.id;
+      return known.find(sameId) ?? saved.find(sameId) ?? reference;
+    });
     const unused = known.filter(({ id }, at) =>
       !credentials.some((reference) => reference.id === id) && known.findIndex((entry) => entry.id === id) === at);
     const all = [...unused, ...credentials];
@@ -2644,14 +2810,8 @@ export class EditorServer {
   }
 
   /** NAV-01: an origin approval belongs to the project that reviewed it. */
-  #reviewKey(revisionId: string, origin: string): string {
-    return `${this.#workspaceId()} ${revisionId} ${origin}`;
-  }
-
-  #projectStartUrl(): string | null {
-    const id = this.#openProjectId();
-    const project = this.#options.store?.listWorkspaces().find((entry) => entry.id === id);
-    return project?.startUrl ?? null;
+  #reviewKey(revisionId: string, environmentId: string): string {
+    return `${this.#workspaceId()} ${revisionId} ${environmentId}`;
   }
 
   #publishBrowsers(): void {
@@ -2666,12 +2826,16 @@ export class EditorServer {
   }
 
   #publishProjects(): void {
+    const store = this.#store();
     const current = this.#openProjectId();
     this.#broadcast({
       type: "projects",
-      projects: this.#store()
-        .summarizeWorkspaces()
-        .map((project) => ({ ...project, current: project.id === current })),
+      projects: store.summarizeWorkspaces().map(({ selectedEnvironmentId, ...project }) => ({
+        ...project,
+        environments: store.listEnvironments(project.id),
+        environmentId: selectedEnvironmentId,
+        current: project.id === current,
+      })),
     });
   }
 
@@ -2711,37 +2875,33 @@ export class EditorServer {
     }))).digest("hex");
   }
 
-  #previewCollection(selection: CollectionSelection): CollectionPreview {
+  #previewCollection(selection: CollectionSelection, environment: EnvironmentRow): CollectionPreview {
     const store = this.#store();
-    const profile = this.#options.controller.profile;
     return previewCollection(selection, {
       cases: store.collectionCases(this.#workspaceId()),
       readRevision: (id) => store.readRevision(id),
       readDataset: (definition) => store.datasetFor(definition),
       resolveBlock: store.blockResolver(),
-      destination: (definition) => ({
-        baseUrl: startingOrigin(definition) ?? profile?.baseUrl ?? this.#projectStartUrl() ?? "",
-        environmentLabel: profile?.environmentLabel ?? "Local",
-        approvedOrigins: profile?.approvedOrigins ?? [],
-      }),
+      destination: destinationOf(environment),
       launchSettings: this.#browsers.settings,
     });
   }
 
   #publishBatches(socket: WebSocket): void {
     const store = this.#store();
-    this.#send(socket, {
-      type: "batches",
-      batches: store.listBatches(this.#workspaceId()).map((batch) => batchMessage(store, batch)),
-    });
+    const environmentId = this.#environment()?.id ?? null;
+    const batches = environmentId === null ? [] : store.listBatches(this.#workspaceId(), environmentId);
+    this.#send(socket, { type: "batches", environmentId, batches: batches.map((batch) => batchMessage(store, batch)) });
   }
 
   #publishLibrary(filter: { query?: string; tag?: string; includeArchived?: boolean }): void {
     const store = this.#store();
     const project = this.#project();
+    const environmentId = this.#environment()?.id ?? null;
     const rows = store.listCases(this.#workspaceId(), { includeArchived: true, ...filter });
     this.#broadcast({
       type: "library",
+      environmentId,
       groups: project.listGroups().map((group) => ({
         id: group.id,
         name: group.name,
@@ -2758,8 +2918,8 @@ export class EditorServer {
         archived: row.archived,
         activeNumber: row.activeNumber,
         hasDraft: store.readDraft(row.uuid) !== null,
-        lastRun: this.#lastRun(row.uuid),
-        ...this.#missingDestination(row.uuid),
+        lastRun: environmentId === null ? null : this.#lastRun(row.uuid, environmentId),
+        ...(this.#needsStart(row.uuid) ? { needsStart: true as const } : {}),
         ...this.#firstIssue(row.uuid),
       })),
     });
@@ -2767,9 +2927,9 @@ export class EditorServer {
     this.#publishProjects();
   }
 
-  #lastRun(caseUuid: string): LastRunMessage | null {
+  #lastRun(caseUuid: string, environmentId: string): LastRunMessage | null {
     const store = this.#store();
-    const rows = store.latestRunRows(caseUuid);
+    const rows = store.latestRunRows(caseUuid, environmentId);
     const outcome = rollUpVerdicts(rows.map((run) => run.outcome));
     const shown = rows.find((run) => run.outcome === outcome) ?? rows[0];
     if (shown === undefined) return null;
@@ -2789,21 +2949,16 @@ export class EditorServer {
     return { issue: { stepId, message: errors[0]!.message } };
   }
 
-  #missingDestination(caseUuid: string): { destination?: { proposed: string | null } } {
+  #needsStart(caseUuid: string): boolean {
     const store = this.#store();
     const definition = store.readActive(caseUuid);
-    if (definition === null || startingOrigin(definition) !== null || this.#projectStartUrl() !== null) return {};
+    if (definition === null) return false;
     try {
-      const plan = freezePlan(definition, { baseUrl: "http://unconfirmed.invalid", resolveBlock: store.blockResolver() });
-      if (!lacksOwnPage(plan)) return {};
+      return lacksStartPage(freezePlan(definition, { baseUrl: UNCHOSEN_BASE, resolveBlock: store.blockResolver() }));
     } catch (cause) {
-      if (cause instanceof ExpansionError) return {};
+      if (cause instanceof ExpansionError) return false;
       throw cause;
     }
-    const latest = store.latestRun(caseUuid);
-    const target = latest === null ? null : store.readRun(latest.runId)?.baseUrl ?? null;
-    const parsed = target === null ? null : parseTargetUrl(target);
-    return { destination: { proposed: parsed?.ok === true ? parsed.origin : null } };
   }
 
   /**
@@ -2872,6 +3027,8 @@ export class EditorServer {
     const store = this.#store();
     const row = store.getCase(caseUuid);
     if (row === null) throw new Error(`unknown case ${caseUuid}`);
+    const environmentId = this.#environment()?.id;
+    const runs = environmentId === undefined ? [] : store.listRuns(caseUuid, environmentId);
     this.#send(socket, {
       type: "case-opened",
       reason,
@@ -2882,7 +3039,7 @@ export class EditorServer {
       activeRevisionId: row.activeRevisionId,
       history: store.history(caseUuid),
       draftPayload: store.readDraft(caseUuid)?.payload ?? null,
-      runs: store.listRuns(caseUuid).map((run) => summaryOf(this.#store(), run)),
+      runs: runs.map((run) => summaryOf(this.#store(), run)),
     });
   }
 

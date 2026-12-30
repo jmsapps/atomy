@@ -1,3 +1,4 @@
+import type { EnvironmentFields } from "./environments.js";
 import type { EntityKind } from "./package-graph.js";
 
 export type BundleKind = Exclude<EntityKind, "suite">;
@@ -14,6 +15,7 @@ export interface BundleContents {
   readonly basis: string;
   readonly cases: readonly BundleItemName[];
   readonly blocks: readonly BundleItemName[];
+  readonly environments: readonly EnvironmentFields[];
   readonly sites: readonly string[];
   readonly testData: readonly { readonly name: string; readonly rows: readonly string[] }[];
   readonly excluded: readonly string[];
@@ -65,7 +67,14 @@ export interface BundleChange {
   readonly needsAcceptance: boolean;
 }
 
+export interface IncomingEnvironment {
+  readonly incoming: EnvironmentFields;
+  readonly outcome: "added" | "same" | "kept" | "archived";
+  readonly current: EnvironmentFields | null;
+}
+
 export interface BundleReview {
+  readonly environments: readonly IncomingEnvironment[];
   readonly id: string;
   readonly fileName: string;
   readonly basis: string;
@@ -83,6 +92,7 @@ export interface BundleReview {
 }
 
 export interface BundleReceipt {
+  readonly environments: readonly string[];
   readonly added: readonly string[];
   readonly updated: readonly string[];
   readonly combined: readonly string[];

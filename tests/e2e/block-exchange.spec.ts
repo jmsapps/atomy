@@ -17,6 +17,7 @@ import {
 } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import type { BlockDefinition, CaseDefinition } from "@atomy/core";
+import { useEnvironment } from "../support/environments.js";
 
 function loginBlock(uuid: string, landing: string): Omit<BlockDefinition, "revisionId"> {
   return {
@@ -123,8 +124,8 @@ for (const [sourceUrl, targetUrl] of [
   test(`exchanges a case with its login block from ${sourceUrl} (ST-13.3, PKG-02)`, async ({
     page,
   }) => {
-    const source = await startEditor({ prefillUrl: `${sourceUrl}/login` });
-    const target = await startEditor({ prefillUrl: `${targetUrl}/login` });
+    const source = await startEditor({ baseUrl: sourceUrl });
+    const target = await startEditor({ baseUrl: targetUrl });
 
     try {
       const seeded = seed(source, "Dashboard");
@@ -148,7 +149,7 @@ for (const [sourceUrl, targetUrl] of [
         name: "Sign in",
       });
       target.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-      target.store.setWorkspaceStartUrl(target.workspaceId, `${targetUrl}/login`);
+      useEnvironment(target.store, target.workspaceId, `${targetUrl}/login`);
       await goBack(page);
       await runCase(page, "CUST-001");
       const approval = page.getByRole("dialog", { name: "Run imported case CUST-001?" });
@@ -175,8 +176,8 @@ for (const [sourceUrl, targetUrl] of [
 }
 
 test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", async ({ page }) => {
-  const source = await startEditor({ prefillUrl: `${VITE_URL}/login` });
-  const target = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+  const source = await startEditor({ baseUrl: VITE_URL });
+  const target = await startEditor({ baseUrl: VITE_URL });
 
   try {
     const seeded = seed(source, "Dashboard");
@@ -213,7 +214,7 @@ test("a recipient with its own active login block keeps it (ST-13.3, BLK-04)", a
 });
 
 test("refuses to export a case whose pinned block is gone (PKG-02)", async ({ page }) => {
-  const editor = await startEditor({ prefillUrl: `${VITE_URL}/login` });
+  const editor = await startEditor({ baseUrl: VITE_URL });
   try {
     const caseUuid = editor.store.createCase(editor.workspaceId, "CUST-002", "Orphaned");
     editor.store.saveSnapshot(

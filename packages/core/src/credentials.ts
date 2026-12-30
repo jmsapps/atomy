@@ -1,3 +1,5 @@
+import { resolveAddress } from "./addresses.js";
+
 export const CREDENTIAL_ROLES = ["username", "password", "pin", "other"] as const;
 export type CredentialRole = (typeof CREDENTIAL_ROLES)[number];
 
@@ -24,7 +26,17 @@ export interface CredentialEntry extends Omit<CredentialReference, "id"> {
   readonly stored: boolean;
 }
 
-/** The project-local half: which vault entry an identity resolves to, and its name. */
+export interface SavedValueEntry {
+  readonly valueId: string;
+  readonly localName: string;
+  readonly role: CredentialRole;
+  readonly field: string;
+  readonly stored: boolean;
+  readonly connected: boolean;
+  readonly usedIn: readonly string[];
+}
+
+/** The environment-local half: which vault entry an identity resolves to, and its name. */
 export interface CredentialBinding {
   readonly referenceId: string;
   readonly localName: string;
@@ -124,16 +136,27 @@ export function describeFill(
 }
 
 export function referencesIn(
-  steps: readonly { readonly value?: string; readonly target?: { readonly label?: string; readonly name?: string } }[],
-  destination: string,
+  steps: readonly {
+    readonly action?: string;
+    readonly value?: string;
+    readonly target?: { readonly label?: string; readonly name?: string };
+  }[],
+  baseUrl: string,
+  startingOn: string = baseUrl,
 ): readonly CredentialReference[] {
   const found = new Map<string, CredentialReference>();
-  for (const { value, target } of steps) {
+  let site = siteOf(startingOn);
+  for (const { action, value, target } of steps) {
+    if (action === "goto") {
+      const opened = resolveAddress(value ?? "", baseUrl);
+      if (opened.ok) site = opened.origin;
+      continue;
+    }
     const id = credentialReferenceId(value);
     if (id === null || found.has(id)) continue;
     const field = target?.label ?? target?.name ?? "Saved value";
     const role = LEGACY_ALIASES[id] ?? roleForField(field);
-    found.set(id, { id, role: role === "other" ? "password" : role, site: siteOf(destination), field });
+    found.set(id, { id, role: role === "other" ? "password" : role, site, field });
   }
   return [...found.values()];
 }
@@ -200,14 +223,20 @@ export function isConnected(
   return entries.some((entry) => entry.stored && entry.referenceId === referenceId && sameSite(entry.site, site));
 }
 
-export function valueRequest(key: string, needed: MissingBinding, entries: readonly CredentialEntry[]): ValueRequest {
-  const compatible = entries.filter((entry) => entry.stored && entry.role === needed.role);
-  const choices = [...new Set(compatible.map((entry) => entry.valueId))].map((valueId) => {
-    const uses = compatible.filter((entry) => entry.valueId === valueId);
-    const here = uses.find((entry) => sameSite(entry.site, needed.site));
-    const { localName, site } = here ?? uses[0]!;
-    return { valueId, localName, savedFor: here === undefined ? site : null };
-  });
+export function valueRequest(
+  key: string,
+  needed: MissingBinding,
+  entries: readonly CredentialEntry[],
+  values: readonly SavedValueEntry[],
+): ValueRequest {
+  const choices = values
+    .filter((value) => value.stored && value.role === needed.role)
+    .map(({ valueId, localName, usedIn }) => {
+      const uses = entries.filter((entry) => entry.valueId === valueId);
+      const here = uses.some((entry) => sameSite(entry.site, needed.site));
+      const elsewhere = uses[0]?.site ?? usedIn.join(", ");
+      return { valueId, localName, savedFor: here || elsewhere === "" ? null : elsewhere };
+    });
   const { field, role, site, usedBy, blocks } = needed;
   return { key, field, role, site, usedBy, blocks, choices };
 }

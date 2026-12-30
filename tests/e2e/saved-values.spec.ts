@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedPracticeLibrary } from "../../fixtures/m7/seed-practice-library.mjs";
-import { publishCase, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { openAt, publishCase, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import {
   editCase,
   expectOutcome,
@@ -17,6 +17,7 @@ import {
   stepRows,
 } from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { connectValue, useEnvironment } from "../support/environments.js";
 
 /** Synthetic canaries. Nothing here is a real account. */
 const CANARY = {
@@ -72,12 +73,14 @@ async function manage(page: Page, name: string): Promise<void> {
 }
 
 async function storeValue(name: string, value: string, field: string, site: string = VITE_URL): Promise<string> {
-  const id = `cred_${String(editor.store.listCredentials(editor.workspaceId).length + 1).padStart(32, "0")}`;
+  const id = `cred_${String(editor.store.project(editor.workspaceId).listCredentials().length + 1).padStart(32, "0")}`;
   const handle = `value-${id}`;
   await editor.secrets.write(handle, value);
-  editor.store.project(editor.workspaceId).bindCredential(
+  connectValue(
+    editor.store.project(editor.workspaceId),
     { id, role: field === "Email" ? "username" : "password", site, field },
-    { localName: name, handle },
+    name,
+    handle,
   );
   return id;
 }
@@ -196,7 +199,7 @@ test.describe("saving sign-in values as they are typed (CRED-01)", () => {
   test("offers the vault after a typed sign-in and links both values", async () => {
     editor = await startEditor();
     const { panel } = editor;
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await panel.press("Record");
     await typeSignIn(editor.controller.page!);
 
@@ -225,7 +228,7 @@ test.describe("saving sign-in values as they are typed (CRED-01)", () => {
   test("Save Step asks nothing about values, and still shows a password nobody saved", async () => {
     editor = await startEditor();
     const { panel } = editor;
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await panel.press("Record");
     await typeSignIn(editor.controller.page!);
     await panel.click("Not now", "toast");
@@ -248,7 +251,7 @@ test.describe("saving sign-in values as they are typed (CRED-01)", () => {
   test("replaces what was typed when the same field is then filled from the vault", async () => {
     editor = await startEditor();
     const { panel } = editor;
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await panel.press("Record");
     const target = editor.controller.page!;
     await target.getByLabel("Email", { exact: true }).click();
@@ -266,7 +269,7 @@ test.describe("saving sign-in values as they are typed (CRED-01)", () => {
     const secrets = new FakeProtectedStore();
     editor = await startEditor({ secrets });
     const { panel } = editor;
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await panel.press("Record");
     secrets.lock();
     await askForSavedValue(editor.controller.page!, "Email", "Create saved value");
@@ -427,7 +430,7 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
     await page.getByLabel("New value").fill("canary-changed");
     await page.getByRole("button", { name: "Save new value" }).click();
     await expect(page.getByText("The next run uses the new value.")).toBeVisible();
-    const { handle } = editor.store.project(editor.workspaceId).credentialFor(id)!;
+    const { handle } = editor.store.project(editor.workspaceId).credentialFor(id, VITE_URL)!;
     expect(await secrets.use(handle)).toBe("canary-changed");
     expect(secrets.prompts).toBe(2);
 
@@ -440,9 +443,12 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
     editor = await startEditor();
     const id = await storeValue("Admin email", CANARY.email, "Email");
     const other = editor.store.createWorkspace("Second").id;
-    editor.store.project(other).bindCredential(
+    useEnvironment(editor.store, other, VITE_URL);
+    connectValue(
+      editor.store.project(other),
       { id, role: "username", site: VITE_URL, field: "Email" },
-      { localName: "Admin email", handle: "value-other" },
+      "Admin email",
+      "value-other",
     );
     await editor.secrets.write("value-other", "other-project");
     await openProject(page, editor);
@@ -453,8 +459,8 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
     await page.getByRole("button", { name: "Rename", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Portal administrator" })).toBeVisible();
     expect(editor.secrets.prompts).toBe(0);
-    expect(editor.store.project(editor.workspaceId).credentialFor(id)?.localName).toBe("Portal administrator");
-    expect(editor.store.project(other).credentialFor(id)?.localName).toBe("Admin email");
+    expect(editor.store.project(editor.workspaceId).credentialFor(id, VITE_URL)?.localName).toBe("Portal administrator");
+    expect(editor.store.project(other).credentialFor(id, VITE_URL)?.localName).toBe("Admin email");
 
     await page.getByRole("button", { name: "Remove value…" }).click();
     await page.getByRole("button", { name: "Remove value", exact: true }).click();
@@ -477,7 +483,7 @@ test.describe("managing saved values (ST-24.2, CRED-01)", () => {
     await expect(page.getByText("Admin email was removed.")).toBeVisible();
     await expect.poll(() => target.isClosed()).toBe(true);
     await expect.poll(() => editor.controller.page).toBeNull();
-    expect(editor.store.listCredentials(editor.workspaceId)).toEqual([]);
+    expect(editor.store.project(editor.workspaceId).listCredentials()).toEqual([]);
   });
 
   test("offers a way back when the keychain is locked, and binds nothing meanwhile", async ({ page }) => {
@@ -520,7 +526,7 @@ test.describe("runs that use saved values (ST-24.2, CRED-01)", () => {
       [PASSWORD, "password", "Password", PRACTICE_ACCOUNT.password],
     ] as const) {
       await editor.secrets.write(id, value);
-      store.project(editor.workspaceId).bindCredential({ id, role, site, field }, { localName: `Admin ${role}`, handle: id });
+      connectValue(store.project(editor.workspaceId), { id, role, site, field }, `Admin ${role}`, id);
     }
   }
 
@@ -579,16 +585,17 @@ test.describe("runs that use saved values (ST-24.2, CRED-01)", () => {
       }],
     };
     const plans = [definitions[0]!, definitions[1]!, independent].map((definition) =>
-      freezePlan(definition, { baseUrl: VITE_URL, resolveBlock: store.blockResolver() }),
+      freezePlan(definition, { baseUrl: VITE_URL, environmentId: editor.environmentId, environmentLabel: "LOCAL", resolveBlock: store.blockResolver() }),
     );
     const held = await Promise.all(plans.map(async (plan) => {
-      const { values } = await saved.resolve(project, plan.requiredCredentials, plan.baseUrl);
-      return { values, use: saved.use(project, plan.baseUrl, values) };
+      const { values } = await saved.resolve(project, plan.requiredCredentials, (id) => plan.credentialSites[id]!);
+      return { values, use: saved.use(project, (id) => plan.credentialSites[id]!, values) };
     }));
 
     const result = await runBatch({
       store,
       workspaceId: editor.workspaceId,
+      environmentId: editor.environmentId,
       frozen: "{}",
       members: plans.map((plan) => ({ plan, groupName: "Accounts" })),
       run: (plan, artifactsRoot, onStep) => {

@@ -16,7 +16,10 @@ const select = (label,...values) => `<label>${label}<select>${values.map(v=>`<op
 const link = (label,to) => !to ? sample(label,'link') : `<a href="#${to}">${label}</a>`
 const back = (label,to) => link(icon('back')+' '+label,to)
 const header = `<header>${brand}<div class="grow"></div>${button('<img src="brand/settings.svg" alt="" width="19" height="19"> Settings','settings','ghost')}</header>`
-const launch = button(icon('browser')+' Open browser','idle','primary')
+const launch = to => button(icon('browser')+' Open browser',to,'primary')
+const environmentBar = (name,url) => `<div class="split environment-bar"><div class="flex"><span class="small">Environment</span>
+  ${button((name||'Choose…')+' '+icon('down'),name?'environmentMenu':'environmentFirst','secondary')}
+  <span class="small">${url||'Add an environment to open the browser or run cases.'}</span></div>${launch(name?'idle':'environmentFirst')}</div>`
 const save = (label,to) => button(label,to,'primary')
 const badge = (text,style='') => `<span class="badge ${style}">${text}</span>`
 const dialog = body => `<div class="shade"><section class="sheet pad stack dialog">${body}</section></div>`
@@ -25,7 +28,7 @@ const views = {
   cases:'Cases', expanded:'Expanded case', selected:'Cross-group selection', suite:'Name a suite',
   missing:'Cases needing values', missingExpanded:'Missing value details', missingEditor:'Values in the editor', repair:'Connect values in Atomy',
   suites:'Suites', blocks:'Blocks', edit:'Case editor', wording:'Resolve stale wording',
-  lastPassed:'Passed last run', lastStale:'Last run on an earlier version', menu:'Project menu', bundle:'Export project bundle', conflict:'Choose Login steps',
+  lastPassed:'Passed last run', lastStale:'Last run on an earlier version', menu:'Project menu', environmentMenu:'Switch environment', environments:'Manage environments', environmentFirst:'First environment', environmentSite:'Add another site', environmentRemove:'Remove an environment', bundle:'Export project bundle', conflict:'Choose Login steps',
   caseConflict:'Choose an expectation', confirmImport:'Review import', staleImport:'Stale review',
   result:'Failed run', settings:'Browser settings', vault:'Saved values', locked:'Locked vault',
   idle:'Before recording', live:'Recording', timeline:'Timeline', paused:'Paused', failed:'Failed insertion',
@@ -132,14 +135,16 @@ function exchange(id) {
   const screens={
     bundle:`<h2>Customer Portal.atomy</h2><p>4 saved cases · 2 blocks</p>
       <p>Includes Login, Fill customer details and the test data these cases use.</p>
+      <div><strong>2 environments</strong><p class="small">LOCAL · https://local.portal.example.test<br>SIT · https://sit.portal.example.test · https://login.example.test</p></div>
       <details><summary>Review sites and test data</summary><p>https://portal.example.test · Acme</p></details>
-      <small>Saved values, personal suites, settings, run results and unfinished work stay here.</small>
+      <small>Saved values, personal suites, settings, archived environments, run results and unfinished work stay here.</small>
       <div class="split">${button('Cancel','cases','ghost')}${save('Download bundle',null)}</div>`,
     exchange:`<h2>Customer Portal.atomy</h2><p>500 cases follow Login. Two have compatible edits that Atomy can combine. One has a conflicting change.</p>
       <div class="split"><strong>Unchanged cases</strong>497</div><hr>
       <div class="split"><strong>Automatic combinations</strong>2</div><hr>
       <div class="split"><strong>Decisions needed</strong>${badge('1 block · 1 case','warn')}</div>
-      <p class="small">Your groups, order, suites and settings stay as they are.</p>
+      <div><strong>Environments</strong><p class="small">SIT will be added at https://sit.portal.example.test. Atomy asks you to check it before first use.<br>LOCAL stays at https://local.portal.example.test. The bundle has https://dev.portal.example.test.</p></div>
+      <p class="small">Your groups, order, suites, settings and selected environment stay as they are.</p>
       <div class="split">${button('Cancel','cases','ghost')}${save('Review changes','conflict')}</div>`,
     conflict:review(0,'Login · Block','500 cases follow Login. Your choice applies to all of them. Three pinned cases stay on their saved version.',
       ['Enter email','Enter password','','Verify Dashboard'],['Click Sign in','Click Continue']),
@@ -176,19 +181,44 @@ function row(i,id) {
 function group(name,index,id) {
   return `<section class="sheet space"><div class="group split"><div class="flex">${icon('down')} ${name} <small>2 cases</small></div>${link('Run group',null)}</div>${row(index,id)}${row(index+1,id)}</section>`
 }
+function environmentDialog(id) {
+  const form=`${field('Name','LOCAL')}${field('Base URL','https://local.portal.example.test')}`
+  const dialogs={
+    environmentMenu:`<h2>Environment</h2><div class="split"><strong>LOCAL</strong>${badge('Selected','good')}</div>
+      <div class="split">${link('SIT','cases')}<small>https://sit.portal.example.test</small></div><hr>${link('Manage environments','environments')}`,
+    environmentFirst:`<h2>Where does this project run?</h2>${form}<div class="split">${button('Cancel','start','ghost')}${save('Save and continue','idle')}</div>`,
+    environmentSite:`<h2>Add site</h2>${field('Site','https://login.example.test')}<strong>Used in</strong>
+      ${['All environments','LOCAL','SIT'].map(name=>`<label class="flex"><input type="checkbox" checked> ${name}</label>`).join('')}
+      <div class="split">${button('Cancel','environments','ghost')}${save('Add site','environments')}</div>`,
+    environmentRemove:`<h2>Remove SIT?</h2><p>SIT leaves the environment list. Its results stay readable and you can restore it later.</p>
+      <label class="flex"><input type="checkbox"> Permanently delete</label>
+      <div class="split">${button('Cancel','environments','ghost')}${save('Archive','environments')}</div>`
+  }
+  return dialogs[id]?dialog(dialogs[id]):''
+}
+function environments() {
+  return header+`<div class="container narrow">${back('Back to cases','cases')}<h1 class="space">Environments</h1>
+    <section class="sheet">${[['LOCAL','https://local.portal.example.test'],['SIT','https://sit.portal.example.test']].map(([name,url],i)=>`
+      <div class="row"><div class="grow"><strong>${name}</strong><small>${url}</small></div>${i?'':badge('Selected','good')}${button('Edit','environmentFirst','ghost compact')}${button('Remove','environmentRemove','ghost compact')}</div>`).join('')}</section>
+    <div class="flex space">${save('Add environment','environmentFirst')}</div>
+    <h2 class="space">Other sites</h2><p class="small">Add a site only if your tests leave the base URL, for example to sign in.</p>
+    <section class="sheet space"><div class="row"><div class="grow"><strong>https://login.example.test</strong><small>All environments</small></div>${button('Edit','environmentSite','ghost compact')}${button('Remove',null,'ghost compact')}</div></section>
+    <div class="flex space">${button('Add site','environmentSite')}</div></div>`
+}
 function project(id) {
   const tab=['blocks','suites'].includes(id)?id:'cases'
-  const counts=id==='start'?[0,0,0]:id.startsWith('ready')?[1,Number(stagedLogin)+Number(stagedOptions),0]:[4,2,1]
+  const counts=id==='start'||id==='environmentFirst'?[0,0,0]:id.startsWith('ready')?[1,Number(stagedLogin)+Number(stagedOptions),0]:[4,2,1]
   let body=`<div class="split"><input class="search" aria-label="Search cases" placeholder="Search cases…"><div class="flex">${button('New group',null,'ghost')}${button(icon('run')+' Run all',null)}</div></div>
     ${group('Accounts',0,id)}${group('Customers',2,id)}<div id="selection"></div>`
-  if(id==='start') body='<section class="sheet pad"><h3>No cases yet</h3><p class="small">Open the browser to record your first case.</p></section>'
+  if(id==='start'||id==='environmentFirst') body='<section class="sheet pad"><h3>No cases yet</h3><p class="small">Open the browser to record your first case.</p></section>'
   if(id.startsWith('ready')) body=`<section class="sheet"><div class="group split">Accounts ${link('Run group','passed')}</div>${row(0,id)}</section><div id="selection"></div>`
   if(id==='blocks'||id==='suites') body=`<section class="sheet">${(id==='blocks'?['Login','Fill customer details']:['Release smoke tests']).map((item,i)=>`
     <div class="row"><strong class="grow">${item}</strong><span class="small">${id==='blocks'?['1 step · Used by 3 cases','2 steps · Used by 1 case'][i]:savedSuite.length+(savedSuite.length===1?' case':' cases')}</span>
     ${button('Edit',id==='blocks'?null:'editSuite','compact')}${id==='suites'?button(icon('run')+' Run',null,'compact'):''}</div>`).join('')}</section>`
-  const menu = id==='menu'?dialog(`<h2>Customer Portal</h2>${field('Default URL (optional)','https://portal.example.test')} ${link('Saved values','vault')} ${link('Run history',null)} ${link('Import project bundle','exchange')} ${link('Export project bundle','bundle')}<span>Datasets</span>${button('Close','cases')}`):''
+  const menu = id==='menu'?dialog(`<h2>Customer Portal</h2>${link('Saved values','vault')} ${link('Run history',null)} ${link('Import project bundle','exchange')} ${link('Export project bundle','bundle')}<span>Datasets</span>${button('Close','cases')}`):environmentDialog(id)
   return header+`<div class="container">${back('Back to projects','projects')}<div class="split" style="margin-top:12px">
-    <h1>Customer Portal</h1><div class="flex">${button('Project '+icon('down'),'menu','ghost')}${launch}</div></div>
+    <h1>Customer Portal</h1>${button('Project '+icon('down'),'menu','ghost')}</div>
+    ${id==='start'||id==='environmentFirst'?environmentBar():environmentBar('LOCAL','https://local.portal.example.test')}
     <nav class="tabs">${['Cases','Blocks','Suites'].map((t,i)=>`<a href="#${t.toLowerCase()}" class="${tab===t.toLowerCase()?'active':''}">${t} <span>${counts[i]}</span></a>`).join('')}</nav>${body}</div>${menu}`
 }
 function selection() {
@@ -356,7 +386,8 @@ function render() {
       <div class="split">${button('Cancel',rowRepair?'missingExpanded':'missingEditor','ghost')}${save('Confirm for this site',null)}</div>`)
   }
   else if(['bundle','exchange','conflict','caseConflict','confirmImport','staleImport'].includes(id)) screenRoot.innerHTML=exchange(id)
-  else if(['start','cases','lastPassed','lastStale','expanded','selected','menu','suites','blocks','ready','readyExpanded','suite','selection','runSelection','editSuite','missing','missingExpanded'].includes(id)) {
+  else if(id==='environments') screenRoot.innerHTML=environments()
+  else if(['start','environmentMenu','environmentFirst','environmentSite','environmentRemove','cases','lastPassed','lastStale','expanded','selected','menu','suites','blocks','ready','readyExpanded','suite','selection','runSelection','editSuite','missing','missingExpanded'].includes(id)) {
     if(id==='selected'||(id==='suite'&&!checked.size)) checked=new Set([0,2])
     if(id==='start') { checked.clear(); filterText='' }
     screenRoot.innerHTML=project(id)

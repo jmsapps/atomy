@@ -41,10 +41,10 @@ const instructionsOf = (tcid: string) =>
 const captured = () => editor.recorder.steps().filter((entry) => entry.sequences.length > 0);
 
 async function openBrowserFromProject(page: Page): Promise<void> {
-  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
   await openProject(page, editor);
   await page.getByRole("button", { name: "Open browser", exact: true }).click();
-  await expect.poll(() => editor.controller.page?.url() ?? "").toBe(`${VITE_URL}/login`);
+  await expect.poll(() => editor.controller.page?.url() ?? "", { timeout: 20_000 }).toBe(`${VITE_URL}/`);
+  await target().goto(`${VITE_URL}/login`);
 }
 
 async function createAndFill(field: keyof typeof LOCAL_NAMES, value: string): Promise<void> {
@@ -126,7 +126,7 @@ async function publishAccountTypes(): Promise<void> {
   await publishCase(editor, "Check account types", "ACC-001", "Accounts");
 }
 
-const latest = (tcid: string) => store.readRun(store.latestRun(uuidOf(tcid))!.runId)!;
+const latest = (tcid: string) => store.readRun(store.latestRun(uuidOf(tcid), editor.environmentId)!.runId)!;
 
 function expectOneSignIn(tcid: string): void {
   const run = latest(tcid);
@@ -170,12 +170,12 @@ test("Check account types: from an empty vault to a saved case that runs, restar
   await expect(target().getByRole("heading", { name: "Ada Fairweather" })).toBeVisible();
 
   const { secrets } = editor;
-  const first = store.latestRun(uuidOf("ACC-001"))!.runId;
+  const first = store.latestRun(uuidOf("ACC-001"), editor.environmentId)!.runId;
   await editor.stop();
   editor = await startEditor({ store, secrets });
   await openProject(page, editor);
   await runCase(page, "ACC-001");
-  await expect.poll(() => store.latestRun(uuidOf("ACC-001"))!.runId, { timeout: 30_000 }).not.toBe(first);
+  await expect.poll(() => store.latestRun(uuidOf("ACC-001"), editor.environmentId)!.runId, { timeout: 30_000 }).not.toBe(first);
   await expectOutcome(page, "Passed");
   await expect(neededValues(page)).toHaveCount(0);
   expect(secrets.prompts).toBe(0);
@@ -239,7 +239,7 @@ test("View profile: Login stops while signed in, is retried by hand and becomes 
   expect(steps.filter((step) => step.kind === "block")).toHaveLength(1);
   expect(steps.some((step) => step.kind === "manual" || step.target?.name === "Sign out")).toBe(false);
   expect(instructionsOf("ACC-002")).toEqual(["Sign in with an administrator account.", "Open my profile."]);
-  expect(steps[0]).toMatchObject({ action: "goto", value: `${VITE_URL}/dashboard` });
+  expect(steps[0]).toMatchObject({ action: "goto", value: "/dashboard" });
   await expect(caseRow(page, "ACC-002")).toContainText("Ready");
   expect(new SavedValues(editor.secrets).entries(store.project(editor.workspaceId))).toHaveLength(2);
 });

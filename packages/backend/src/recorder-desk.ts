@@ -97,6 +97,8 @@ export interface RecorderServices {
   groups(): readonly { readonly id: string; readonly name: string }[];
   projectName(): string;
   savedValues(site: string, role?: CredentialRole): readonly Choice[];
+  otherValues(site: string, role: CredentialRole): readonly Choice[];
+  connectValue(valueId: string, use: Omit<NeededValue, "referenceId"> & { readonly referenceId?: string }): string;
   savedName(referenceId: string): string | null;
   vault(): Promise<VaultStatus>;
   unlockVault(): Promise<VaultStatus>;
@@ -119,6 +121,8 @@ export interface ValueReview {
   connect(answers: readonly ConnectionAnswer[]): Promise<void>;
 }
 
+const OTHER_VALUE = "value:";
+
 const NO_VAULT: VaultStatus = { state: "unsupported", reason: "Saved values are not available here." };
 
 const NO_SERVICES: RecorderServices = {
@@ -128,6 +132,10 @@ const NO_SERVICES: RecorderServices = {
   groups: () => [],
   projectName: () => "",
   savedValues: () => [],
+  otherValues: () => [],
+  connectValue: () => {
+    throw new Error("Saved values are not available here.");
+  },
   savedName: () => null,
   vault: () => Promise.resolve(NO_VAULT),
   unlockVault: () => Promise.resolve(NO_VAULT),
@@ -620,6 +628,9 @@ export class RecorderDesk {
       throw new Error("The recorder controls did not load. Choose Open browser again to reopen the window.");
     }
     if (this.#session.mode === "paused") return this.#resume();
+    if (!this.#session.approves(page.url())) {
+      throw new Error("This page is outside the environment’s sites. Go back to one of its pages, then record.");
+    }
     if (this.#setup?.cancellation.signal.aborted === true) await this.#setup.finished;
     this.#clearToast();
     this.#destination = this.#session.kind === "case" ? destination : "browser";
@@ -751,7 +762,7 @@ export class RecorderDesk {
       site: typed.site,
       role: typed.role,
       typed: typed.value,
-      mode: this.services.savedValues(typed.site, typed.role).length > 0 ? "use" : "create",
+      mode: this.services.savedValues(typed.site, typed.role).length + this.services.otherValues(typed.site, typed.role).length > 0 ? "use" : "create",
     });
   }
 
@@ -776,6 +787,23 @@ export class RecorderDesk {
     await this.#openPanel();
   }
 
+  #valueChoices(form: ValueForm): readonly Choice[] {
+    const others = this.services
+      .otherValues(form.site, form.role)
+      .map(({ value, label }) => ({ value: `${OTHER_VALUE}${value}`, label }));
+    return form.origin.kind === "needed" ? others : [...this.services.savedValues(form.site, form.role), ...others];
+  }
+
+  #chosenReference({ origin, role, site, field }: ValueForm, choice: string): string {
+    if (!choice.startsWith(OTHER_VALUE)) return choice;
+    return this.services.connectValue(choice.slice(OTHER_VALUE.length), {
+      role,
+      site,
+      field,
+      ...(origin.kind === "needed" ? { referenceId: origin.referenceId } : {}),
+    });
+  }
+
   #credentialScreen(form: ValueForm): CredentialScreen {
     return {
       id: "credential",
@@ -788,7 +816,7 @@ export class RecorderDesk {
       role: form.role,
       name: form.name,
       typed: form.typed,
-      choices: form.origin.kind === "needed" ? [] : this.services.savedValues(form.site, form.role),
+      choices: this.#valueChoices(form),
       vault: form.vault,
       busy: form.busy,
     };
@@ -796,7 +824,7 @@ export class RecorderDesk {
 
   async #actOnValue(form: ValueForm, action: string, key: string): Promise<void> {
     if (action === "cancel") return this.#cancelValue(form);
-    if (action === "bind") return this.#applyValue(form, key, false);
+    if (action === "bind") return this.#applyValue(form, this.#chosenReference(form, key), false);
     if (action === "use" || action === "create") {
       this.#show({ id: "credential", form: { ...form, mode: action } });
       return;
@@ -842,7 +870,7 @@ export class RecorderDesk {
   async #applyValue(form: ValueForm, referenceId: string, stored: boolean): Promise<void> {
     const name = this.services.savedName(referenceId) ?? form.name;
     if (form.origin.kind === "needed") {
-      this.#notify({ kind: "stored", title: `${form.field} saved to your vault`, detail: `${name} · ${form.site}` });
+      this.#notify({ kind: "stored", title: `${form.field} ${stored ? "saved to" : "linked from"} your vault`, detail: `${name} · ${form.site}` });
       this.#show({ id: "insert", form: form.origin.insert });
       return this.#insert(form.origin.insert);
     }

@@ -78,7 +78,7 @@ await cp("fixtures/vite-react-app", join(OUT, "practice", "vite-react-app"), {
     !path.includes("node_modules") && basename(path) !== "dist" && !path.endsWith(".test.ts"),
 });
 
-await cp("fixtures/m7", join(OUT, "practice", "m7"), { recursive: true });
+await cp("fixtures/m7/seed-practice-library.mjs", join(OUT, "practice", "m7", "seed-practice-library.mjs"));
 
 // Its tsconfig extends one that only exists in the checkout, so the kit carries a
 // self-contained copy with the same compiler settings.
@@ -151,14 +151,14 @@ await writeFile(
     "",
     "    node ./server/cli.js",
     "",
-    "No address or file is needed. Set where Open browser starts under Project details.",
+    "No address or file is needed. Atomy asks where the project runs the first time you open",
+    "the browser or run a case.",
     "",
     "The editor prints its own address, including the session token for this run.",
     "It serves on loopback only and mints a new token every time it starts.",
     "",
     "Options:",
     "",
-    "    --url <address>      where Open browser starts for a project without its own URL",
     "    --workspace <file>   open this library (default ~/.atomy/workspace.sqlite)",
     "    --port <number>      serve on this port instead of a free one",
     "    --headless           open the target without a visible window",
@@ -177,12 +177,15 @@ await writeFile(
     "",
     "Sign in with the documented practice account. It holds synthetic data only.",
     "",
+    "To practise with two environments, start the same app a second time with",
+    "`--port 5175` and add it to your project as SIT.",
+    "",
     "## Reset",
     "",
     "- **The practice application** keeps its state in the browser profile that",
     "  opened it. Open `/fixtures` in that window and choose *Reset practice data*.",
-    "- **Your library** is the single SQLite file named by `--workspace`. To start",
-    "  from an empty one, launch with `--workspace ./practice-library.sqlite`.",
+    "- **Your library** is `~/.atomy/workspace.sqlite`. To practise in a separate,",
+    "  empty one, launch with `--workspace ./practice-library.sqlite`.",
     "- **Evidence** is the `artifacts` folder next to where you launched.",
     "",
     "## Stop",

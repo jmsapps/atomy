@@ -13,18 +13,34 @@ describe("command parsing", () => {
       id: "2",
       body: { type: "close-target" },
     });
-    expect(parseCommand({ id: "3", body: { type: "open-target", url: "http://x.test" } })).toEqual({
+    expect(parseCommand({ id: "3", body: { type: "open-browser" } })).toEqual({
       id: "3",
-      body: { type: "open-target", url: "http://x.test" },
+      body: { type: "open-browser" },
     });
   });
 
-  it("drops only the declared fields of an open-target command", () => {
-    const parsed = parseCommand({
-      id: "4",
-      body: { type: "open-target", url: "http://x.test", evaluate: "fetch('/secrets')" },
-    });
-    expect(parsed?.body).toEqual({ type: "open-target", url: "http://x.test" });
+  it("keeps only the declared fields of an environment", () => {
+    const fields = { name: "SIT", baseUrl: "https://sit.example.test", sites: ["https://login.example.test"] };
+    expect(parseCommand({ id: "4", body: { type: "create-environment", ...fields, evaluate: "fetch('/secrets')" } })?.body)
+      .toEqual({ type: "create-environment", ...fields });
+    expect(parseCommand({ id: "4", body: { type: "update-environment", environmentId: "env-1", ...fields } })?.body)
+      .toEqual({ type: "update-environment", environmentId: "env-1", ...fields });
+    expect(parseCommand({ id: "4", body: { type: "create-environment", ...fields, sites: [7] } })).toBeNull();
+    expect(parseCommand({ id: "4", body: { type: "update-environment", ...fields } })).toBeNull();
+  });
+
+  it.each(["select-environment", "delete-environment", "review-environment"])("requires an identity for %s", (type) => {
+    expect(parseCommand({ id: "5", body: { type, environmentId: "env-1" } })?.body).toEqual({ type, environmentId: "env-1" });
+    expect(parseCommand({ id: "5", body: { type } })).toBeNull();
+  });
+
+  it("accepts a site only with the environments that use it", () => {
+    const body = { type: "save-site", site: "https://login.example.test", replaces: null, environmentIds: ["env-1", "env-2"] };
+    expect(parseCommand({ id: "5", body: { ...body, evaluate: "x" } })?.body).toEqual(body);
+    expect(parseCommand({ id: "5", body: { ...body, environmentIds: [1] } })).toBeNull();
+    expect(parseCommand({ id: "5", body: { ...body, replaces: undefined } })).toBeNull();
+    expect(parseCommand({ id: "5", body: { type: "remove-site", site: body.site } })?.body).toEqual({ type: "remove-site", site: body.site });
+    expect(parseCommand({ id: "5", body: { type: "remove-site" } })).toBeNull();
   });
 
   it("accepts a new group order made of group ids only", () => {
@@ -38,14 +54,14 @@ describe("command parsing", () => {
 
   it.each([
     [null],
-    ["open-target"],
+    ["open-browser"],
     [{ body: { type: "ping" } }],
     [{ id: "", body: { type: "ping" } }],
     [{ id: "5" }],
     [{ id: "5", body: null }],
     [{ id: "5", body: { type: "evaluate", script: "1" } }],
-    [{ id: "5", body: { type: "open-target" } }],
-    [{ id: "5", body: { type: "open-target", url: 7 } }],
+    [{ id: "5", body: { type: "open-target", url: "http://x.test" } }],
+    [{ id: "5", body: { type: "archive-environment", environmentId: "env-1" } }],
   ])("rejects %j", (raw) => {
     expect(parseCommand(raw)).toBeNull();
   });

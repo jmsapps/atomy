@@ -1,6 +1,6 @@
 import { draftFromRecording } from "@atomy/core";
 import { expect, test, type Page } from "@playwright/test";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let editor: RunningEditor;
@@ -11,7 +11,7 @@ test.afterEach(async () => {
 
 async function record(kind: "Case" | "Block" = "Case"): Promise<Page> {
   editor = await startEditor();
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await editor.panel.choose("Record as", kind, "strip");
   await editor.panel.press("Record");
   return editor.controller.page!;

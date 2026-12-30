@@ -9,7 +9,7 @@ import {
   validateAssertion,
   type AssertProperty,
 } from "@atomy/core";
-import { credentialReferenceId, siteOf } from "@atomy/core";
+import { credentialReferenceId, resolveAddress, siteOf } from "@atomy/core";
 import type { Step, StepTarget } from "@atomy/core";
 import type { Locator, Page } from "playwright";
 
@@ -96,20 +96,21 @@ export interface ExecutionContext {
   readonly page: Page;
   readonly baseUrl: string;
   readonly credentials?: CredentialValues;
+  readonly credentialSites?: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
   readonly beforeFill?: () => Promise<void>;
 }
 
 async function fillCredential(context: ExecutionContext, step: Step): Promise<void> {
   const { page } = context;
-  const planned = siteOf(context.baseUrl);
+  const planned = context.credentialSites?.[credentialReferenceId(step.value) ?? ""] ?? siteOf(context.baseUrl);
   const deadline = Date.now() + context.timeoutMs;
   for (;;) {
     const timeout = Math.max(1, deadline - Date.now());
     const control = await locatorFor(page, step.target, step.scope).elementHandle({ timeout });
     const current = siteOf((await control?.ownerFrame())?.url() ?? page.url());
     if (control === null || current !== planned) {
-      throw new StepFailure(`refusing to fill a credential on ${current}; this case runs against ${planned}`);
+      throw new StepFailure(`refusing to fill a credential on ${current}; it was saved for ${planned}`);
     }
     await context.beforeFill?.();
     try {
@@ -131,15 +132,16 @@ export async function executeAction(context: ExecutionContext, step: Step): Prom
 
   switch (action) {
     case "goto": {
-      const value = resolveValue(step.value, context.credentials);
-      await page.goto(new URL(value, context.baseUrl).toString(), {
+      const address = resolveAddress(step.value ?? "", context.baseUrl);
+      if (!address.ok) throw new StepFailure(address.message);
+      await page.goto(address.url, {
         timeout,
         waitUntil: "domcontentloaded",
       });
       return;
     }
     case "fill": {
-      // FORM-05 / AT-21: a credential is applied only on the plan's own origin.
+      // FORM-05 / AT-21: a credential is applied only on the site it was saved for.
       if (isCredentialReference(step.value)) {
         await fillCredential(context, step);
         return;
@@ -286,11 +288,16 @@ async function readCount(locator: Locator, step: Step): Promise<Reading> {
   return { observed: String(count), satisfied };
 }
 
-function readUrl(page: Page, step: Step): Reading {
+function resolvedExpectation(expected: string, baseUrl: string): string {
+  const address = resolveAddress(expected, baseUrl);
+  return address.ok ? address.url : expected;
+}
+
+function readUrl({ page, baseUrl }: ExecutionContext, step: Step): Reading {
   const url = page.url();
   switch (step.operator) {
     case "equals":
-      return { observed: url, satisfied: url === (step.expected ?? "") };
+      return { observed: url, satisfied: url === resolvedExpectation(step.expected ?? "", baseUrl) };
     case "contains":
       return { observed: url, satisfied: url.includes(step.expected ?? "") };
     case "matches":
@@ -353,7 +360,7 @@ async function readOptions(locator: Locator, step: Step): Promise<Reading> {
 
 async function read(context: ExecutionContext, step: Step): Promise<Reading> {
   const property = (step.property ?? "visibility") as AssertProperty;
-  if (isPageProperty(property)) return readUrl(context.page, step);
+  if (isPageProperty(property)) return readUrl(context, step);
 
   const locator = locatorFor(context.page, step.target, step.scope);
   switch (property) {

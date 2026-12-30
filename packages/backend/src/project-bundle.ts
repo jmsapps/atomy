@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import {
   collectGraph,
+  ENVIRONMENT_SITE,
   stepsIn,
   type BundleContents,
   type BundleItemName,
   type DatasetDefinition,
+  type EnvironmentFields,
   type GraphRoot,
   type PackageGraph,
 } from "@atomy/core";
@@ -42,7 +44,9 @@ function sitesIn(graph: PackageGraph): readonly string[] {
     for (const step of stepsIn(definition)) {
       if (step.action === "goto" && URL.canParse(step.value ?? "")) sites.add(new URL(step.value!).origin);
     }
-    if (definition.kind === "case") for (const reference of definition.credentials ?? []) sites.add(reference.site);
+    if (definition.kind === "case") {
+      for (const { site } of definition.credentials ?? []) if (site !== ENVIRONMENT_SITE) sites.add(site);
+    }
   }
   return [...sites].sort();
 }
@@ -78,6 +82,13 @@ function excludedFrom(store: WorkspaceStore, workspaceId: string): readonly stri
   );
 }
 
+function environmentsIn(store: WorkspaceStore, workspaceId: string): readonly EnvironmentFields[] {
+  return store
+    .listEnvironments(workspaceId)
+    .filter(({ archived }) => !archived)
+    .map(({ name, baseUrl, sites }) => ({ name, baseUrl, sites }));
+}
+
 function archiveName(projectName: string): string {
   const safe = projectName.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, " ").replace(/\s+/g, " ").replace(/[. ]+$/, "").trim();
   return `${safe === "" ? "Atomy project" : safe}.atomy`;
@@ -95,6 +106,7 @@ function inspect({ store, workspaceId, assets, secrets }: BundleSource) {
     basis: projectBasis(store, workspaceId),
     cases: published("case"),
     blocks: published("block"),
+    environments: environmentsIn(store, workspaceId),
     sites: sitesIn(graph),
     testData: testDataIn(graph),
     excluded: excludedFrom(store, workspaceId),
@@ -127,6 +139,7 @@ export async function writeProjectBundle(source: BundleSource, basis: string): P
     echoes: secrets,
     history: translated(store.exportHistory(graph.entities.map((entity) => entity.revisionId)), translation),
     groups: new Map(groupNames),
+    environments: contents.environments,
   });
   return { name: contents.fileName, bytes };
 }

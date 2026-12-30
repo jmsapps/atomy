@@ -6,7 +6,7 @@
    "checks": [
     {
      "file": "first-project.spec.ts",
-     "title": "a new library leads from New project to the project's own page in the browser"
+     "title": "a new library leads from New project through its first environment to the browser"
     },
     {
      "file": "case-library.spec.ts",
@@ -135,15 +135,23 @@
   },
   {
    "id": "MVP-06",
-   "title": "Case-owned destinations",
+   "title": "Same paths in two environments",
    "checks": [
     {
      "file": "run-destinations.spec.ts",
-     "title": "runs at both origins"
+     "title": "one saved revision runs at both origins"
     },
     {
      "file": "run-destinations.spec.ts",
-     "title": "a case that names no destination"
+     "title": "a full address stays fixed"
+    },
+    {
+     "file": "run-destinations.spec.ts",
+     "title": "a case that opens no page stays editable"
+    },
+    {
+     "file": "run-destinations.spec.ts",
+     "title": "another site opens only when the environment lists it"
     },
     {
      "file": "run-destinations.spec.ts",
@@ -199,15 +207,15 @@
   },
   {
    "id": "MVP-10",
-   "title": "Workbook round trip",
+   "title": "Bundle round trip",
    "checks": [
     {
-     "file": "workbook-import.spec.ts",
+     "file": "case-package.spec.ts",
      "title": "exchanges two groups between projects"
     },
     {
-     "file": "workbook-import.spec.ts",
-     "title": "reports every bad row"
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "rejects a results spreadsheet, other files and a damaged or tampered bundle"
     },
     {
      "file": "tests/unit/project-bundle.test.ts",
@@ -258,23 +266,27 @@
   },
   {
    "id": "MVP-13",
-   "title": "Upgrade a POC store",
+   "title": "Clean start",
    "checks": [
     {
      "file": "tests/unit/store-upgrade.test.ts",
-     "title": "rolls back an interrupted upgrade"
+     "title": "removes that store and its own evidence, starts empty and leaves everything else alone"
     },
     {
      "file": "tests/unit/store-upgrade.test.ts",
-     "title": "keeps projects, worksheet groups"
+     "title": "does not run twice, so later work survives"
     },
     {
      "file": "tests/unit/store-upgrade.test.ts",
-     "title": "records the legacy base"
+     "title": "refuses unrelated files, missing files and a store that is open"
     },
     {
      "file": "store-upgrade.spec.ts",
-     "title": "an upgraded case guides its destination"
+     "title": "an earlier workspace is refused, unchanged"
+    },
+    {
+     "file": "store-upgrade.spec.ts",
+     "title": "a clean workspace keeps its environments, selection and results through two restarts"
     }
    ]
   },
@@ -319,24 +331,28 @@
     {
      "file": "tests/unit/results-workbook.test.ts",
      "title": "words every verdict"
+    },
+    {
+     "file": "environment-results.spec.ts",
+     "title": "a run finishing after a switch stays with the environment that launched it"
     }
    ]
   },
   {
    "id": "MVP-16",
-   "title": "Workbook identity collisions",
+   "title": "Identity collisions",
    "checks": [
     {
-     "file": "workbook-import.spec.ts",
-     "title": "imports the specification"
+     "file": "tests/unit/graph-package.test.ts",
+     "title": "refuses a revision identifier that already means something else"
     },
     {
      "file": "case-package.spec.ts",
      "title": "an unrelated case with the same ID"
     },
     {
-     "file": "tests/unit/case-package.test.ts",
-     "title": "retains history and rejects stale review"
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "refuses a stale review, undoes an interrupted import"
     }
    ]
   },
@@ -381,7 +397,7 @@
    "title": "Updates across stores",
    "checks": [
     {
-     "file": "workbook-import.spec.ts",
+     "file": "case-package.spec.ts",
      "title": "exchanges two groups between projects"
     },
     {
@@ -396,13 +412,7 @@
    "checks": [
     {
      "file": "graph-exchange.spec.ts",
-     "title": "workbook out and bundle back",
-     "source": "${out} out and ${back} back reach"
-    },
-    {
-     "file": "graph-exchange.spec.ts",
-     "title": "bundle out and workbook back",
-     "source": "${out} out and ${back} back reach"
+     "title": "a bundle out and back reaches the same combined project"
     },
     {
      "file": "tests/unit/project-bundle.test.ts",
@@ -452,12 +462,7 @@
     },
     {
      "file": "tests/unit/workspace-store.test.ts",
-     "title": "reads a store written before parent links"
-    },
-    {
-     "file": "tests/unit/workbook-import.test.ts",
-     "title": "rejects a contradictory parent",
-     "source": "\"a contradictory parent\""
+     "title": "contradictory records"
     }
    ]
   },
@@ -467,7 +472,7 @@
    "checks": [
     {
      "file": "browser-settings.spec.ts",
-     "title": "opens in one activation"
+     "title": "opens at the selected environment without recording it"
     },
     {
      "file": "browser-settings.spec.ts",
@@ -476,6 +481,14 @@
     {
      "file": "browser-settings.spec.ts",
      "title": "offers only the controls"
+    },
+    {
+     "file": "environment-lock.spec.ts",
+     "title": "a recording keeps its environment through pause, insertion and review"
+    },
+    {
+     "file": "environment-lock.spec.ts",
+     "title": "switching while idle opens a fresh, signed-out browser"
     }
    ]
   },
@@ -572,6 +585,10 @@
     {
      "file": "case-package.spec.ts",
      "title": "asks once for what ten uses of Login need"
+    },
+    {
+     "file": "environment-results.spec.ts",
+     "title": "each environment connects its own saved values"
     }
    ]
   },
@@ -617,6 +634,32 @@
      "title": "the editor waits at the breakpoint"
     }
    ]
+  },
+  {
+   "id": "MVP-33",
+   "title": "One project, several environments",
+   "checks": [
+    {
+     "file": "environment-journey.spec.ts",
+     "title": "one recorded Login serves two environments and a teammate"
+    },
+    {
+     "file": "environment-results.spec.ts",
+     "title": "last run, history and downloads belong to the environment they ran in"
+    },
+    {
+     "file": "first-project.spec.ts",
+     "title": "one save renames an environment and moves it"
+    },
+    {
+     "file": "first-project.spec.ts",
+     "title": "removal archives by default, restores the same one and deletes only when asked"
+    },
+    {
+     "file": "tests/unit/project-bundle.test.ts",
+     "title": "adds missing environments for review and keeps the ones already here"
+    }
+   ]
   }
  ],
  "usability": [
@@ -633,7 +676,7 @@
   {
    "id": "U-3",
    "milestone": "M2",
-   "task": "Open an empty project on Cases. Begin exploring with no URL or saved case."
+   "task": "Open an empty project on Cases. Begin exploring with no environment or saved case."
   },
   {
    "id": "U-4",
@@ -658,7 +701,12 @@
   {
    "id": "U-8",
    "milestone": "M6",
-   "task": "Import the TEAM-02 sample and review both conflicts with the keyboard."
+   "task": "Import the TEAM-02 project bundle and review both conflicts with the keyboard."
+  },
+  {
+   "id": "U-9",
+   "milestone": "M5",
+   "task": "With 100 cases and a long base URL, switch environment by keyboard and rename one with a new URL."
   }
  ]
 }

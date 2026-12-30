@@ -33,7 +33,6 @@ import {
   type SuiteDefinition,
 } from "@atomy/core";
 import { startEditor, type RunningEditor } from "../support/editor.js";
-import { writeLegacyWorkbook } from "../support/legacy-workbook.js";
 import { bundleFile, choice, confirmImport, openBundle, reviewChanges, seedCase, visibleStep } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -378,10 +377,7 @@ test("a workspace reopened after each failure shows the original or the whole im
   expect(reopened()).toEqual({ cases: 1, blocks: 1, suites: 1 });
 });
 
-type Format = "workbook" | "bundle";
-
-async function send(from: WorkspaceStore, workspaceId: string, format: Format): Promise<Buffer> {
-  if (format === "workbook") return writeLegacyWorkbook(from, workspaceId);
+async function send(from: WorkspaceStore, workspaceId: string): Promise<Buffer> {
   const source = { store: from, workspaceId, assets: noAssets, secrets: [] };
   return (await writeProjectBundle(source, bundleContents(source).basis)).bytes;
 }
@@ -415,92 +411,90 @@ function editSteps(store: WorkspaceStore, uuid: string, edit: (steps: Steps) => 
   }).revisionId;
 }
 
-for (const [out, back] of [["workbook", "bundle"], ["bundle", "workbook"]] as const) {
-  test(`${out} out and ${back} back reach the same combined project, which runs (ST-18.2, MVP-20)`, async () => {
-    const blockUuid = author.createBlock(authorWorkspace, "BLK-LOGIN", "Sign in");
-    const block = author.saveBlock(blockUuid, { ...loginBlock(blockUuid), revisionId: randomUUID() });
-    const datasetUuid = author.createDataset(authorWorkspace, "DATA-CUSTOMERS", "Practice customers");
-    const dataset = author.saveDataset(datasetUuid, { ...customers(datasetUuid), revisionId: randomUUID() });
-    const create = (tcid: string): string => {
-      const uuid = author.createCase(authorWorkspace, tcid, tcid);
-      const seeded = searchCase(uuid, {
-        block: { uuid: blockUuid, revisionId: block.revisionId },
-        dataset: { uuid: datasetUuid, revisionId: dataset.revisionId },
-      });
-      author.saveSnapshot(uuid, {
-        ...seeded, id: tcid, name: tcid,
-        dataset: { ...seeded.dataset!, rows: ["ada"] },
-        sections: [{ ...seeded.sections[0]!, steps: seeded.sections[0]!.steps.map((step) =>
-          step.blockRef === undefined ? step : { ...step, blockRef: { ...step.blockRef, follow: "latest" as const } }) }],
-      });
-      return uuid;
-    };
-    const first = create("CUST-001");
-    const second = create("CUST-002");
-    commit(reviewer, reviewerWorkspace, await receive(reviewer, reviewerWorkspace, await send(author, authorWorkspace, out)));
-    const older = await send(reviewer, reviewerWorkspace, back);
-
-    const mine = editSteps(author, first, (steps) => [
-      ...steps, { ...heading("shot", "Customers"), screenshot: { area: "viewport", caption: "Filtered list" } },
-    ]);
-    const theirs = editSteps(reviewer, first, (steps) => [...steps, heading("check", "Customers")]);
-    const theirBlock = reviewer.saveBlock(blockUuid, {
-      ...reviewer.readActiveBlock(blockUuid)!, name: "Sign in and land", revisionId: randomUUID(),
+test("a bundle out and back reaches the same combined project, which runs (ST-18.2, MVP-20)", async () => {
+  const blockUuid = author.createBlock(authorWorkspace, "BLK-LOGIN", "Sign in");
+  const block = author.saveBlock(blockUuid, { ...loginBlock(blockUuid), revisionId: randomUUID() });
+  const datasetUuid = author.createDataset(authorWorkspace, "DATA-CUSTOMERS", "Practice customers");
+  const dataset = author.saveDataset(datasetUuid, { ...customers(datasetUuid), revisionId: randomUUID() });
+  const create = (tcid: string): string => {
+    const uuid = author.createCase(authorWorkspace, tcid, tcid);
+    const seeded = searchCase(uuid, {
+      block: { uuid: blockUuid, revisionId: block.revisionId },
+      dataset: { uuid: datasetUuid, revisionId: dataset.revisionId },
     });
-    const theirDataset = reviewer.saveDataset(datasetUuid, {
-      ...reviewer.readDatasetRevision(dataset.revisionId)!, name: "Customers, renamed", revisionId: randomUUID(),
+    author.saveSnapshot(uuid, {
+      ...seeded, id: tcid, name: tcid,
+      dataset: { ...seeded.dataset!, rows: ["ada"] },
+      sections: [{ ...seeded.sections[0]!, steps: seeded.sections[0]!.steps.map((step) =>
+        step.blockRef === undefined ? step : { ...step, blockRef: { ...step.blockRef, follow: "latest" as const } }) }],
     });
-    const theirSecond = editSteps(reviewer, second, (steps) => steps, {
-      dataset: { ...reviewer.readActive(second)!.dataset!, revisionId: theirDataset.revisionId },
-    });
-    const returned = await send(reviewer, reviewerWorkspace, back);
+    return uuid;
+  };
+  const first = create("CUST-001");
+  const second = create("CUST-002");
+  commit(reviewer, reviewerWorkspace, await receive(reviewer, reviewerWorkspace, await send(author, authorWorkspace)));
+  const older = await send(reviewer, reviewerWorkspace);
 
-    const session = await receive(author, authorWorkspace, returned);
-    const before = JSON.stringify(author.importBasis(authorWorkspace));
-    const answers = answering(author, authorWorkspace, session, "incoming");
-    const review = reviewBundle(author, authorWorkspace, session, answers);
-    expect(review.changes.map((change) => `${change.effect} ${change.id}`).sort()).toEqual([
-      "updated BLK-LOGIN", "updated CUST-002", ...(back === "bundle" ? ["updated DATA-CUSTOMERS"] : []),
-    ]);
-    expect(review.decisions.map((decision) => decision.name)).toEqual(["CUST-001"]);
-    expect(review.ready).toBe(true);
-    expect(JSON.stringify(author.importBasis(authorWorkspace))).toBe(before);
-
-    author.saveDraft(second, "{}", author.readActive(second)!.revisionId);
-    expect(() => importBundle(author, authorWorkspace, session, answers, review.basis)).toThrow("changed");
-    expect(author.readActive(first)!.revisionId).toBe(mine);
-    commit(author, authorWorkspace, session, answers);
-
-    const combined = author.readActive(first)!;
-    expect(combined.sections[0]!.steps.slice(-2).map((step) => step.id)).toEqual(["check", "shot"]);
-    expect(author.lineage(combined.revisionId)!.parentRevisionIds).toEqual([mine, theirs]);
-    expect(author.readActive(second)!.revisionId).toBe(theirSecond);
-    expect(author.readActiveBlock(blockUuid)!.revisionId).toBe(theirBlock.revisionId);
-    expect(author.readDatasetRevision(theirDataset.revisionId)!.name).toBe("Customers, renamed");
-    expect(author.readDatasetRevision(dataset.revisionId)!.name).toBe("Practice customers");
-
-    for (const repeated of [returned, older]) {
-      const again = await receive(author, authorWorkspace, repeated);
-      expect(commit(author, authorWorkspace, again)).toEqual({ added: [], updated: [], combined: [], kept: [] });
-    }
-
-    const [row] = selectedRows(combined.dataset, author.datasetFor(combined));
-    const record = await runCase(
-      freezePlan(combined, {
-        baseUrl: VITE_URL, environmentLabel: "Practice", resolveBlock: author.blockResolver(), row: row!,
-      }),
-      {
-        credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password },
-        headless: true,
-        artifactsRoot: join(root, "artifacts"),
-      },
-    );
-    expect(record.outcome, JSON.stringify(record)).toBe("passed");
-    for (const stepId of ["check", "shot"]) {
-      expect(record.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
-    }
+  const mine = editSteps(author, first, (steps) => [
+    ...steps, { ...heading("shot", "Customers"), screenshot: { area: "viewport", caption: "Filtered list" } },
+  ]);
+  const theirs = editSteps(reviewer, first, (steps) => [...steps, heading("check", "Customers")]);
+  const theirBlock = reviewer.saveBlock(blockUuid, {
+    ...reviewer.readActiveBlock(blockUuid)!, name: "Sign in and land", revisionId: randomUUID(),
   });
-}
+  const theirDataset = reviewer.saveDataset(datasetUuid, {
+    ...reviewer.readDatasetRevision(dataset.revisionId)!, name: "Customers, renamed", revisionId: randomUUID(),
+  });
+  const theirSecond = editSteps(reviewer, second, (steps) => steps, {
+    dataset: { ...reviewer.readActive(second)!.dataset!, revisionId: theirDataset.revisionId },
+  });
+  const returned = await send(reviewer, reviewerWorkspace);
+
+  const session = await receive(author, authorWorkspace, returned);
+  const before = JSON.stringify(author.importBasis(authorWorkspace));
+  const answers = answering(author, authorWorkspace, session, "incoming");
+  const review = reviewBundle(author, authorWorkspace, session, answers);
+  expect(review.changes.map((change) => `${change.effect} ${change.id}`).sort()).toEqual([
+    "updated BLK-LOGIN", "updated CUST-002", "updated DATA-CUSTOMERS",
+  ]);
+  expect(review.decisions.map((decision) => decision.name)).toEqual(["CUST-001"]);
+  expect(review.ready).toBe(true);
+  expect(JSON.stringify(author.importBasis(authorWorkspace))).toBe(before);
+
+  author.saveDraft(second, "{}", author.readActive(second)!.revisionId);
+  expect(() => importBundle(author, authorWorkspace, session, answers, review.basis)).toThrow("changed");
+  expect(author.readActive(first)!.revisionId).toBe(mine);
+  commit(author, authorWorkspace, session, answers);
+
+  const combined = author.readActive(first)!;
+  expect(combined.sections[0]!.steps.slice(-2).map((step) => step.id)).toEqual(["check", "shot"]);
+  expect(author.lineage(combined.revisionId)!.parentRevisionIds).toEqual([mine, theirs]);
+  expect(author.readActive(second)!.revisionId).toBe(theirSecond);
+  expect(author.readActiveBlock(blockUuid)!.revisionId).toBe(theirBlock.revisionId);
+  expect(author.readDatasetRevision(theirDataset.revisionId)!.name).toBe("Customers, renamed");
+  expect(author.readDatasetRevision(dataset.revisionId)!.name).toBe("Practice customers");
+
+  for (const repeated of [returned, older]) {
+    const again = await receive(author, authorWorkspace, repeated);
+    expect(commit(author, authorWorkspace, again)).toEqual({ environments: [], added: [], updated: [], combined: [], kept: [] });
+  }
+
+  const [row] = selectedRows(combined.dataset, author.datasetFor(combined));
+  const record = await runCase(
+    freezePlan(combined, {
+      baseUrl: VITE_URL, environmentLabel: "Practice", resolveBlock: author.blockResolver(), row: row!,
+    }),
+    {
+      credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password },
+      headless: true,
+      artifactsRoot: join(root, "artifacts"),
+    },
+  );
+  expect(record.outcome, JSON.stringify(record)).toBe("passed");
+  for (const stepId of ["check", "shot"]) {
+    expect(record.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
+  }
+});
 
 test.describe("reviewing a bundle page by page (ST-27.4)", () => {
   let editor: RunningEditor;
@@ -520,7 +514,7 @@ test.describe("reviewing a bundle page by page (ST-27.4)", () => {
   test.beforeEach(async () => {
     editor = await startEditor();
     orders = seedCase(editor, { tcid: "ORD-001", name: "Orders", steps: [visibleStep("total", "Total")] });
-    commit(reviewer, reviewerWorkspace, await receive(reviewer, reviewerWorkspace, await send(editor.store, editor.workspaceId, "bundle")));
+    commit(reviewer, reviewerWorkspace, await receive(reviewer, reviewerWorkspace, await send(editor.store, editor.workspaceId)));
   });
 
   test.afterEach(() => editor.stop());
@@ -531,7 +525,7 @@ test.describe("reviewing a bundle page by page (ST-27.4)", () => {
     editSteps(editor.store, orders, () => [heading("total", "Total here")]);
     editSteps(reviewer, orders, () => [useBlock(reviewer, login), heading("total", "Total there")]);
 
-    await openBundle(page, editor, bundleFile(await send(reviewer, reviewerWorkspace, "bundle")));
+    await openBundle(page, editor, bundleFile(await send(reviewer, reviewerWorkspace)));
     await expect(page.getByRole("region", { name: "Bundle summary" })).toContainText("2 changes need your decision.");
     await reviewChanges(page);
     await expect(page.getByRole("heading", { name: "Their login · Block" })).toBeFocused();
@@ -556,13 +550,13 @@ test.describe("reviewing a bundle page by page (ST-27.4)", () => {
     const steps = editor.store.readActive(orders)!.sections[0]!.steps;
     expect(steps.map((step) => step.blockRef?.uuid ?? step.target?.name)).toEqual([ours, "Total there"]);
     expect(editor.store.listCases(editor.workspaceId, { kind: "block" }).map((entry) => entry.name)).toEqual(["Our login"]);
-    expect(editor.store.latestRun(orders)).toBeNull();
+    expect(editor.store.latestRun(orders, editor.environmentId)).toBeNull();
     expect(editor.controller.page ?? null).toBeNull();
   });
 
   test("a change made during the review stops the import until it is refreshed, and a reload writes nothing", async ({ page }) => {
     editSteps(reviewer, orders, () => [heading("total", "Total there")]);
-    const file = bundleFile(await send(reviewer, reviewerWorkspace, "bundle"));
+    const file = bundleFile(await send(reviewer, reviewerWorkspace));
     await openBundle(page, editor, file);
     await reviewChanges(page);
     await expect(page.getByRole("button", { name: "Confirm import" })).toBeEnabled();

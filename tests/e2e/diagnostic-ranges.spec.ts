@@ -20,6 +20,7 @@ import { startEditor, type RunningEditor } from "../support/editor.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
 import { editCase, expectOutcome, openBrowserAt, openProject, stepAction, stepRows } from "../support/manager.js";
+import { useEnvironment } from "../support/environments.js";
 
 const TARGETS = [
   { name: "Vite React", url: VITE_URL },
@@ -146,7 +147,7 @@ for (const target of TARGETS) {
     test("Run to here starts from the project's URL when no browser is open (NAV-01)", async ({ page }) => {
       const caseUuid = store.createCase(editor.workspaceId, "LOGIN-001", "Successful login");
       store.saveSnapshot(caseUuid, multiSectionCase(caseUuid), { expectedActiveRevisionId: null });
-      store.setWorkspaceStartUrl(editor.workspaceId, `${target.url}/login`);
+      useEnvironment(store, editor.workspaceId, `${target.url}/login`);
       editor.recorder.setCredentials(CREDENTIALS);
 
       await openProject(page, editor);

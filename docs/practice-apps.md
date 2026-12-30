@@ -2,6 +2,8 @@
 
 Start the synthetic customer administration app with `npm run fixtures:vite` and open `http://127.0.0.1:5174/login`. Stop it with Ctrl+C. The app runs independently of Atomy. `node scripts/check-independent-start.mjs` verifies standalone startup.
 
+To practise with two environments, start a second copy with `npm run fixtures:vite:sit`. Each address keeps its own data and variations.
+
 ## Starting account
 
 | Field | Value |

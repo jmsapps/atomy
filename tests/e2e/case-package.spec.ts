@@ -5,6 +5,7 @@ import {
   choice,
   chooseBundle,
   confirmImport,
+  downloadRun,
   editCase,
   expectOutcome,
   exportBundle,
@@ -19,12 +20,12 @@ import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import JSZip from "jszip";
-import { writeCasePackage } from "../../packages/backend/src/case-package.js";
 import {
   bundleContents, importBundle, openBundle as openSession, readBundleFile, reviewBundle, WorkspaceStore,
-  writeProjectBundle,
+  graphFor, writeGraphPackage, writeProjectBundle,
 } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
+import { connectValue, useEnvironment } from "../support/environments.js";
 
 function login(uuid: string): CaseDefinition {
   return {
@@ -41,10 +42,20 @@ function login(uuid: string): CaseDefinition {
   };
 }
 
+function withoutHistory(definition: CaseDefinition): Promise<Buffer> {
+  const graph = graphFor([{ kind: "case", revisionId: definition.revisionId }], {
+    readCase: () => definition,
+    readBlock: () => null,
+    readDataset: () => null,
+    readSuite: () => null,
+  });
+  return writeGraphPackage(graph, { readAsset: () => null });
+}
+
 for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
   test("exchanges and returns a standalone case from " + sourceUrl + " (FW-06, AT-12)", async ({ page }) => {
-    const source = await startEditor({ prefillUrl: sourceUrl + "/login" });
-    const target = await startEditor({ prefillUrl: targetUrl + "/login" });
+    const source = await startEditor({ baseUrl: sourceUrl });
+    const target = await startEditor({ baseUrl: targetUrl });
     try {
       const uuid = source.store.createCase(source.workspaceId, "LOGIN-001", "Login");
       source.store.saveSnapshot(uuid, login(uuid));
@@ -62,17 +73,17 @@ for (const [sourceUrl, targetUrl] of [[VITE_URL, ALT_VITE_URL]] as const) {
       await confirmImport(page, "1 added.");
       expect(target.store.readActive(uuid)).toEqual(original);
       target.recorder.setCredentials({ username: "reviewer@example.test", password: "reviewer-practice-password" });
-      target.store.setWorkspaceStartUrl(target.workspaceId, `${targetUrl}/login`);
+      useEnvironment(target.store, target.workspaceId, `${targetUrl}/login`);
       await goBack(page);
       await runCase(page, "LOGIN-001");
       const approval = page.getByRole("dialog", { name: "Run imported case LOGIN-001?" });
       await expect(approval).toContainText(`It will run against ${targetUrl}`);
       await expect(approval.getByRole("listitem")).toHaveText(["Email", "Password"]);
-      expect(target.store.latestRun(uuid)).toBeNull();
+      expect(target.store.latestRun(uuid, target.environmentId)).toBeNull();
       await approval.getByRole("button", { name: "Approve and run" }).click();
       await expectOutcome(page, "Passed");
 
-      const run = target.store.latestRun(uuid)!;
+      const run = target.store.latestRun(uuid, target.environmentId)!;
       expect(target.store.readRun(run.runId)?.steps.find((step) => step.stepId === "dashboard")?.evidencePath)
         .toBeTruthy();
 
@@ -140,8 +151,7 @@ test("an unrelated case with the same ID is kept apart or added as a copy (AT-13
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Local login");
     editor.store.saveSnapshot(uuid, { ...login(uuid), name: "Local login" });
     const incoming = login(randomUUID());
-    await openBundle(page, editor, bundleFile(await writeCasePackage(incoming), "case.zip"));
-    await expect(page.getByText("made by an earlier version of Atomy")).toBeVisible();
+    await openBundle(page, editor, bundleFile(await withoutHistory(incoming)));
     await reviewChanges(page);
     await expect(page.getByText("LOGIN-001 means a different case in this project: Local login.")).toBeVisible();
     await expect(choice(page, "Current")).toContainText("Keep current");
@@ -231,7 +241,7 @@ test("compares whole versions when the shared history is missing (ST-16.2)", asy
   try {
     const uuid = editor.store.createCase(editor.workspaceId, "LOGIN-001", "Login");
     editor.store.saveSnapshot(uuid, login(uuid));
-    await openBundle(page, editor, bundleFile(await writeCasePackage({ ...login(uuid), name: "Other login" }), "case.zip"));
+    await openBundle(page, editor, bundleFile(await withoutHistory({ ...login(uuid), name: "Other login" })));
     await reviewChanges(page);
     await expect(page.getByText("Atomy cannot see how these versions are related, so compare them as a whole.")).toBeVisible();
     await choice(page, "Incoming").click();
@@ -241,8 +251,8 @@ test("compares whole versions when the shared history is missing (ST-16.2)", asy
 });
 
 test("asks once for what ten uses of Login need and keeps private data out of the bundle (ST-18.3, MVP-30)", async ({ page }) => {
-  const source = await startEditor({ prefillUrl: VITE_URL + "/login" });
-  const target = await startEditor({ prefillUrl: VITE_URL + "/login" });
+  const source = await startEditor({ baseUrl: VITE_URL });
+  const target = await startEditor({ baseUrl: VITE_URL });
   try {
     const email = "cred_" + "a".repeat(32);
     const password = "cred_" + "b".repeat(32);
@@ -280,17 +290,17 @@ test("asks once for what ten uses of Login need and keeps private data out of th
     for (const [index, name] of ["Email", "Password"].entries()) {
       const handle = `unrelated-${index}`;
       await target.secrets.write(handle, "unrelated-private-value");
-      bindings.bindCredential({ ...credentials[index]!, id: "cred_" + String(index).repeat(32) },
-        { localName: name, handle });
+      connectValue(bindings, { ...credentials[index]!, id: "cred_" + String(index).repeat(32) },
+        name, handle);
     }
     await target.secrets.write("local-email", PRACTICE_ACCOUNT.email);
-    bindings.bindCredential({ ...credentials[0]!, id: "cred_" + "c".repeat(32) },
-      { localName: "My admin email", handle: "local-email" });
+    connectValue(bindings, { ...credentials[0]!, id: "cred_" + "c".repeat(32) },
+      "My admin email", "local-email");
 
     await openBundle(page, target, await exportBundle(page, source));
     await reviewChanges(page);
     await confirmImport(page, "11 added.");
-    target.store.setWorkspaceStartUrl(target.workspaceId, `${VITE_URL}/login`);
+    useEnvironment(target.store, target.workspaceId, `${VITE_URL}/login`);
     await goBack(page);
     await runCase(page, "LOGIN-01");
     await page.getByRole("button", { name: "Approve and run" }).click();
@@ -300,7 +310,7 @@ test("asks once for what ten uses of Login need and keeps private data out of th
     await expect(panel).toContainText(` · ${VITE_URL}`);
     await expect(panel).toContainText(`Used by ${new Intl.ListFormat("en").format(everyUse)}`);
     await expect(panel.getByRole("button", { name: "Continue run" })).toBeDisabled();
-    expect(target.store.latestRun(uuids[0]!)).toBeNull();
+    expect(target.store.latestRun(uuids[0]!, target.environmentId)).toBeNull();
 
     const user = panel.getByRole("group", { name: "Email" });
     await user.getByLabel("Saved value for Email").selectOption({ label: "Use My admin email" });
@@ -310,13 +320,13 @@ test("asks once for what ten uses of Login need and keeps private data out of th
     await secret.getByLabel("New value").fill(PRACTICE_ACCOUNT.password);
     await panel.getByRole("button", { name: "Continue run" }).click();
     await expectOutcome(page, "Passed");
-    const first = target.store.latestRun(uuids[0]!)!;
+    const first = target.store.latestRun(uuids[0]!, target.environmentId)!;
     const pictured = target.store.readRun(first.runId)!.steps.filter((step) => step.stepId === "dashboard");
     expect(pictured).toHaveLength(1);
     expect(pictured[0]!.evidencePath).toBeTruthy();
 
     await page.getByRole("button", { name: "Run again" }).click();
-    await expect.poll(() => target.store.latestRun(uuids[0]!)!.runId, { timeout: 30_000 }).not.toBe(first.runId);
+    await expect.poll(() => target.store.latestRun(uuids[0]!, target.environmentId)!.runId, { timeout: 30_000 }).not.toBe(first.runId);
     await expectOutcome(page, "Passed");
     await expect(panel).toHaveCount(0);
 
@@ -329,5 +339,55 @@ test("asks once for what ten uses of Login need and keeps private data out of th
   } finally {
     await source.stop();
     await target.stop();
+  }
+});
+
+test("exchanges two groups between projects, runs, refuses the result file and refuses a rollback (ST-17.3, MVP-19)", async ({ page }) => {
+  const source = await startEditor({ baseUrl: VITE_URL });
+  const target = await startEditor({ baseUrl: VITE_URL });
+  try {
+    const create = (tcid: string, group: string) => {
+      const uuid = source.store.createCase(source.workspaceId, tcid, tcid);
+      source.store.moveCase(source.workspaceId, uuid, source.store.createGroup(source.workspaceId, group));
+      source.store.saveSnapshot(uuid, {
+        schemaVersion: 2, kind: "case", uuid, id: tcid, name: tcid, revisionId: randomUUID(),
+        sections: [{ id: "main", name: "Main", steps: [
+          { id: "open", kind: "action", action: "goto", enabled: true, value: `${VITE_URL}/login` },
+          { id: "heading", kind: "assert", enabled: true, property: "visibility", operator: "visible",
+            target: { role: "heading", name: "Sign in" }, screenshot: { area: "viewport", caption: "Sign-in page" } },
+        ] }],
+      });
+      return uuid;
+    };
+    const login = create("LOGIN-001", "Login");
+    create("CUST-001", "Customers");
+
+    const original = bundleFile(readFileSync(await exportBundle(page, source)));
+
+    await openBundle(page, target, original);
+    await reviewChanges(page);
+    await confirmImport(page, "2 added.");
+    expect(target.store.listGroups(target.workspaceId).map((group) => group.name)).toEqual(["Login", "Customers"]);
+    expect(target.store.readActive(login)).toEqual(source.store.readActive(login));
+
+    await goBack(page);
+    await runCase(page, "LOGIN-001");
+    const approval = page.getByRole("dialog", { name: "Run imported case LOGIN-001?" });
+    await expect(approval).toContainText(`It will run against ${VITE_URL}.`);
+    await approval.getByRole("button", { name: "Approve and run" }).click();
+    await expectOutcome(page, "Passed");
+
+    const results = readFileSync((await downloadRun(page)).path);
+    await openBundle(page, target, bundleFile(results, "LOGIN-001.xlsx"));
+    await expect(page.getByRole("alert")).toContainText("Results downloaded from a run cannot be imported");
+    await expect(page.getByRole("button", { name: "Review changes" })).toHaveCount(0);
+
+    target.store.saveSnapshot(login, { ...target.store.readActive(login)!, name: "Newer here" });
+    await openBundle(page, target, original);
+    await expect(page.getByRole("region", { name: "Bundle summary" })).toContainText("Already newer here");
+    await expect(page.getByRole("button", { name: "Review changes" })).toHaveCount(0);
+    expect(target.store.readActive(login)!.name).toBe("Newer here");
+  } finally {
+    await Promise.all([source.stop(), target.stop()]);
   }
 });

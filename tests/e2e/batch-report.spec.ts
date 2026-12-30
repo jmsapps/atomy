@@ -211,7 +211,7 @@ test("downloaded runs keep pinned, following and legacy suite revisions as they 
   await page.getByRole("button", { name: "Run Legacy" }).click();
   await expectRows(page, 3);
   await openProject(page, editor);
-  const frozen = store.listBatches(workspaceId)[0]!.rows.map((row) => row.run!.steps.map((step) => step.instruction));
+  const frozen = store.listBatches(workspaceId, editor.environmentId)[0]!.rows.map((row) => row.run!.steps.map((step) => step.instruction));
   expect(frozen.map((steps) => steps.length)).toEqual([3, 2, 2]);
   expect(new Set(frozen[0]).size).toBe(3);
   saveBlock(visible("shown", { role: "heading", name: "Changed later" }));
@@ -257,7 +257,7 @@ test("a run of several cases downloads as one workbook with a tab per group (XLS
   const table = page.getByRole("table", { name: "Batch rows" });
   const button = page.getByRole("button", { name: "Export results" });
   const settled = async (batches: number, rows: number): Promise<void> => {
-    await expect.poll(() => store.listBatches(workspaceId).filter((batch) => batch.status === "finished").length, { timeout: 60_000 }).toBe(batches);
+    await expect.poll(() => store.listBatches(workspaceId, editor.environmentId).filter((batch) => batch.status === "finished").length, { timeout: 60_000 }).toBe(batches);
     await expect(table.locator("tbody tr")).toHaveCount(rows);
     await expect(page.getByRole("group", { name: "Batch progress" })).toHaveCount(0);
   };
@@ -281,7 +281,7 @@ test("a run of several cases downloads as one workbook with a tab per group (XLS
   expect(workbook.cases("Accounts").map((line) => line[7]!.split(" ")[0])).toEqual(["Passed", "Failed"]);
   const failedSteps = workbook.details.filter((row) => row[3] === "Failed" && row[0] !== "Result");
   expect(failedSteps).toHaveLength(1);
-  const pictures = store.listBatches(workspaceId)[0]!.rows.flatMap((row) => row.run!.steps)
+  const pictures = store.listBatches(workspaceId, editor.environmentId)[0]!.rows.flatMap((row) => row.run!.steps)
     .filter((step) => step.status === "failed" && step.evidencePath).length;
   expect(workbook.pictures).toBe(pictures);
   for (const secret of [root, process.cwd()]) expect(workbook.everything.includes(secret)).toBe(false);

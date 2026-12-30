@@ -8,9 +8,10 @@ import {
   type DatasetDefinition,
   type Step,
 } from "@atomy/core";
-import { UNGROUPED } from "./definition-workbook.js";
 import { stepNumber } from "./report-text.js";
 import type { StoredBatch, StoredRun, WorkspaceStore } from "./workspace-store.js";
+
+export const UNGROUPED = "Ungrouped";
 
 export interface RunSource {
   readonly definition: CaseDefinition;

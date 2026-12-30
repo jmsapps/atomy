@@ -1,6 +1,6 @@
 import { FakeProtectedStore, SavedValues, WorkspaceStore } from "@atomy/backend";
 import type { VaultStatus } from "@atomy/core";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { seedPracticeLibrary } from "../../fixtures/m7/seed-practice-library.mjs
 import { startEditor, type RunningEditor } from "../support/editor.js";
 import { caseRow, editCase, expandCase, expectOutcome, goBack, neededValues, openProject, openTool, runCase, seedCase, stepRows } from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { connectValue, useEnvironment } from "../support/environments.js";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
@@ -52,7 +53,7 @@ async function saveFor(id: keyof typeof FIELDS, { site = VITE_URL, localName = `
   const [role, field, value] = FIELDS[id];
   const handle = `value-${randomUUID()}`;
   await editor.secrets.write(handle, value);
-  store.project(editor.workspaceId).bindCredential({ id: reference, role, site, field }, { localName, handle });
+  connectValue(store.project(editor.workspaceId), { id: reference, role, site, field }, localName, handle);
 }
 
 function addDirectCase(): string {
@@ -157,6 +158,65 @@ test("repairs with an existing value from the keyboard and leaves the draft, fil
   expect(repaired).toHaveLength(1);
 });
 
+test("returns focus to the case row even when the refreshed list arrives after the repair closes", async ({ page }) => {
+  const delayed = new Set(["value-readiness"]);
+  await page.routeWebSocket(/\/ws/, (client) => {
+    const server = client.connectToServer();
+    server.onMessage((message) => {
+      const { type } = JSON.parse(String(message)) as { type: string };
+      if (delayed.has(type)) setTimeout(() => client.send(message), 500);
+      else client.send(message);
+    });
+  });
+  await saveFor(EMAIL);
+  await saveFor(PASSWORD, { reference: "cred_" + "9".repeat(32), localName: "Password" });
+  await open(page);
+  await expect(needs(page, "ACC-001")).toHaveText("Needs 1 value");
+  await expandCase(page, "ACC-001");
+
+  await caseRow(page, "ACC-001").getByRole("button", { name: "Connect values" }).press("Enter");
+  await connect(page).getByLabel("Saved value for Password").selectOption({ label: "Use Password" });
+  await connect(page).getByRole("button", { name: "Confirm for this site" }).press("Enter");
+
+  await expect(connect(page)).toHaveCount(0);
+  await expect(caseRow(page, "ACC-001")).toContainText("Ready");
+  await expect(page.getByRole("button", { name: "Details for ACC-001", exact: true })).toBeFocused();
+});
+
+async function pickByTyping(page: Page, form: Locator, field: string): Promise<void> {
+  const choice = form.getByLabel(`Saved value for ${field}`);
+  await choice.focus();
+  await page.keyboard.type("Use");
+  await expect(choice.locator("option:checked")).toHaveText(`Use My ${field} · LOCAL`);
+}
+
+test("keeps the saved value picked with real key presses in another environment", async ({ page }) => {
+  await saveFor(EMAIL);
+  await saveFor(PASSWORD);
+  useEnvironment(store, editor.workspaceId, ALT_VITE_URL, { name: "SIT" });
+  await open(page);
+  await expandCase(page, "ACC-001");
+  await caseRow(page, "ACC-001").getByRole("button", { name: "Connect values" }).click();
+
+  await pickByTyping(page, connect(page), "Email");
+  await pickByTyping(page, connect(page), "Password");
+  await connect(page).getByRole("button", { name: "Confirm for this site" }).click();
+  await expect(connect(page)).toHaveCount(0);
+  await expect(caseRow(page, "ACC-001")).toContainText("Ready");
+});
+
+test("runs in another environment after picking saved values with real key presses", async ({ page }) => {
+  await saveFor(EMAIL);
+  await saveFor(PASSWORD);
+  useEnvironment(store, editor.workspaceId, ALT_VITE_URL, { name: "SIT" });
+  await open(page);
+  await runCase(page, "ACC-001");
+  await pickByTyping(page, neededValues(page), "Email");
+  await pickByTyping(page, neededValues(page), "Password");
+  await neededValues(page).getByRole("button", { name: "Continue run" }).click();
+  await expectOutcome(page, "Passed");
+});
+
 test("names the other site a value was saved for before filling it here", async ({ page }) => {
   await saveFor(EMAIL, { site: ALT_VITE_URL });
   await saveFor(PASSWORD, { site: ALT_VITE_URL });
@@ -226,7 +286,8 @@ test("ignores disabled fills and never lends a value to another project", async 
   }, { expectedActiveRevisionId: active.revisionId });
   const other = store.createWorkspace("Elsewhere").id;
   await editor.secrets.write("other", "unused-value");
-  store.project(other).bindCredential(PASSWORD_REFERENCE, { localName: "Other project password", handle: "other" });
+  useEnvironment(store, other, VITE_URL);
+  connectValue(store.project(other), PASSWORD_REFERENCE, "Other project password", "other");
 
   await open(page);
   await expect(caseRow(page, "DIR-001")).toContainText("Ready");

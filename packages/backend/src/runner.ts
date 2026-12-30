@@ -58,6 +58,7 @@ export interface RunRecord {
   readonly tcid: string;
   readonly caseName: string;
   readonly revisionId: string;
+  readonly environmentId: string;
   readonly environmentLabel: string;
   readonly baseUrl: string;
   readonly startedAt: string;
@@ -169,6 +170,7 @@ function blockedRecord(
     tcid: plan.tcid,
     caseName: plan.caseName,
     revisionId: plan.revisionId,
+    environmentId: plan.environmentId,
     environmentLabel: plan.environmentLabel,
     baseUrl: plan.baseUrl,
     startedAt,
@@ -381,6 +383,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
       page,
       baseUrl: plan.baseUrl,
       ...(values.size === 0 ? {} : { credentials: values }),
+      credentialSites: plan.credentialSites,
       timeoutMs,
     };
 
@@ -547,6 +550,7 @@ export async function runCase(plan: RunPlan, options: RunOptions = {}): Promise<
     tcid: plan.tcid,
     caseName: plan.caseName,
     revisionId: plan.revisionId,
+    environmentId: plan.environmentId,
     environmentLabel: plan.environmentLabel,
     baseUrl: plan.baseUrl,
     startedAt,

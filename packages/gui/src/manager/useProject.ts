@@ -15,9 +15,10 @@ import type {
   RecoverableRecording,
   RevisionSummary,
   RunSummaryMessage,
+  SavedValueEntry,
   ValueNeed,
 } from "@atomy/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { VaultView } from "../workspace/VaultNotice.js";
 import { useServerEvents, type Server } from "./useServer.js";
 
@@ -65,11 +66,19 @@ const EMPTY: ProjectContents = {
   usingValues: [],
 };
 
+const UNSEEN: Pick<ProjectContents, "batches" | "runs" | "needs" | "usingValues"> = {
+  batches: [],
+  runs: [],
+  needs: [],
+  usingValues: [],
+};
+
 export interface ProjectState extends ProjectContents {
   readonly projects: readonly ProjectRow[] | null;
   readonly current: ProjectRow | null;
   readonly progress: BatchProgressEvent | null;
-  readonly values: readonly CredentialEntry[];
+  readonly entries: readonly CredentialEntry[];
+  readonly values: readonly SavedValueEntry[];
   readonly vault: VaultView;
   readonly authenticates: boolean;
   readonly revealed: { readonly valueId: string; readonly value: string } | null;
@@ -82,7 +91,9 @@ export function useProject(server: Server): ProjectState {
   const [projects, setProjects] = useState<readonly ProjectRow[] | null>(null);
   const [contents, setContents] = useState<ProjectContents>(EMPTY);
   const [progress, setProgress] = useState<BatchProgressEvent | null>(null);
-  const [values, setValues] = useState<readonly CredentialEntry[]>([]);
+  const [entries, setEntries] = useState<readonly CredentialEntry[]>([]);
+  const [values, setValues] = useState<readonly SavedValueEntry[]>([]);
+  const environmentId = useRef<string | null>(null);
   const [vault, setVault] = useState<VaultView>({ state: "ready", reason: null });
   const [authenticates, setAuthenticates] = useState(true);
   const [revealed, setRevealed] = useState<ProjectState["revealed"]>(null);
@@ -95,9 +106,18 @@ export function useProject(server: Server): ProjectState {
   const current = projects?.find((project) => project.current) ?? null;
   const projectId = current?.id ?? null;
 
+  const showEnvironment = (selected: string | null): void => {
+    if (selected === environmentId.current) return;
+    environmentId.current = selected;
+    setEntries([]);
+    setContents((held) => ({ ...held, ...UNSEEN, cases: held.cases.map((row) => ({ ...row, lastRun: null })) }));
+  };
+
   useServerEvents(server, (event) => {
+    if ("environmentId" in event && event.environmentId !== environmentId.current) return;
     switch (event.type) {
       case "projects":
+        showEnvironment(event.projects.find((project) => project.current)?.environmentId ?? null);
         return setProjects(event.projects);
       case "library":
         keep({ cases: event.cases, groups: event.groups ?? [], loaded: true });
@@ -139,7 +159,8 @@ export function useProject(server: Server): ProjectState {
       case "value-readiness":
         return keep({ needs: event.needs, usingValues: event.using });
       case "credentials":
-        setValues(event.entries);
+        setEntries(event.entries);
+        setValues(event.values);
         setVault(event.vault);
         return setAuthenticates(event.authenticates);
       case "credential-revealed":
@@ -175,6 +196,7 @@ export function useProject(server: Server): ProjectState {
     projects,
     current,
     progress,
+    entries,
     values,
     vault,
     authenticates,

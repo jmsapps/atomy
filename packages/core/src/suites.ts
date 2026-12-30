@@ -1,6 +1,7 @@
 import type { BlockResolver } from "./blocks.js";
 import { selectedRows, type DatasetDefinition } from "./datasets.js";
 import type { CaseDefinition, ValidationError } from "./definition.js";
+import type { RunDestination } from "./environments.js";
 import { SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
 import { freezePlan, type RunPlan, type RunRange } from "./run-plan.js";
 
@@ -168,7 +169,7 @@ export interface SuiteSources {
 export function planSuite(
   suite: SuiteDefinition,
   sources: SuiteSources,
-  options: { baseUrl: string; environmentLabel?: string },
+  options: { baseUrl: string } & Partial<RunDestination>,
 ): SuitePlan {
   const members: SuiteMember[] = [];
   const problems: SuiteProblem[] = [];
@@ -200,8 +201,7 @@ export function planSuite(
     }
 
     const common = {
-      baseUrl: options.baseUrl,
-      ...(options.environmentLabel === undefined ? {} : { environmentLabel: options.environmentLabel }),
+      ...options,
       ...(entry.range === undefined ? {} : { range: entry.range }),
       resolveBlock: sources.resolveBlock,
     };

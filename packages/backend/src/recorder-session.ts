@@ -4,6 +4,7 @@ import {
   forgetDocument,
   newUuid,
   operationKey,
+  portableAddress,
   reduceEvents,
   reviseOperations,
   type OperationRevision,
@@ -254,6 +255,7 @@ export class RecorderSession {
   /** Arrival order across page events and observed navigations alike. */
   #ordinal = 0;
   #startPath: string | undefined;
+  #baseUrl: string | undefined;
   #recorded = false;
   #credentials: CredentialPair | null = null;
   #sawInitialNavigation = false;
@@ -389,6 +391,7 @@ export class RecorderSession {
     return reviseOperations(
       [...this.#restored, ...reduceEvents(events, seeded ? { seedStartPath: this.#startPath! } : {})],
       this.#revisions,
+      this.#baseUrl,
     );
   }
 
@@ -420,7 +423,8 @@ export class RecorderSession {
     }
   }
 
-  configure(approvedOrigins: readonly string[], startPath: string): void {
+  configure(approvedOrigins: readonly string[], startPath: string, baseUrl?: string): void {
+    this.#baseUrl = baseUrl;
     this.#approvedOrigins = approvedOrigins;
     this.#startPath = startPath;
     this.#admission = createAdmissionState(this.sessionId, approvedOrigins);
@@ -939,6 +943,11 @@ export class RecorderSession {
     this.#publish();
   }
 
+  #portableStart(): string | null {
+    if (this.#startPath === undefined) return null;
+    return this.#baseUrl === undefined ? this.#startPath : portableAddress(this.#startPath, this.#baseUrl);
+  }
+
   async flushPendingEdits(page: Page | null): Promise<void> {
     await bridgeFor(page)?.callEverywhere("__atomyFlush");
   }
@@ -959,7 +968,7 @@ export class RecorderSession {
     return {
       sessionId: this.recordingId,
       kind: this.#kind,
-      startPath: this.#startPath ?? null,
+      startPath: this.#portableStart(),
       boundaries: this.#boundaries.map((boundary) => ({ ...boundary })),
       steps: this.#reduce(confirmed),
       edit: this.#edit === null ? null : { ...this.#edit },

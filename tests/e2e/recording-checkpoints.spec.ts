@@ -3,7 +3,7 @@ import { WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, reviewStep, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { openProject } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -26,7 +26,7 @@ test.afterEach(async () => {
 
 async function record(): Promise<Page> {
   editor = await startEditor({ store });
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await editor.panel.press("Record");
   return editor.controller.page!;
 }
@@ -124,7 +124,7 @@ test.describe("recovering after losing the editor (ST-23.4, REC-05)", () => {
   }
 
   async function offeredInBrowser(): Promise<string> {
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await editor.panel.press("Expand recorder");
     await editor.panel.waitForTitle("Ready to record");
     return (await editor.panel.read()).text;
@@ -156,7 +156,7 @@ test.describe("recovering after losing the editor (ST-23.4, REC-05)", () => {
     await expect.poll(() => editor.recorder.mode).toBe("idle");
     expect(stored()).toHaveLength(1);
 
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await editor.panel.press("Expand recorder");
     await editor.panel.click("Recover");
     await editor.panel.waitForText("1 · Enter the administrator email.");

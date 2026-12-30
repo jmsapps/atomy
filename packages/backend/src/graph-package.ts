@@ -1,12 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  authoredAddressProblem,
   collectGraph,
   describeGraph,
+  environmentKey,
   followsLatest,
+  holdsAddress,
   isCredentialId,
+  readEnvironmentFields,
   stepsIn,
   type EntityDefinition,
   type EntityKind,
+  type EnvironmentFields,
   type GraphRoot,
   type GraphSources,
   type GraphSummary,
@@ -79,24 +84,12 @@ function scanForSensitive(definition: EntityDefinition, echoes: readonly string[
   return found;
 }
 
-const RELATIVE_BASE = "https://atomy.invalid";
 
-function isDestination(value: string): boolean {
-  if (/^\{(input|data):/.test(value)) return true;
-  if (/[\u0000-\u0020\\]/.test(value)) return false;
-  if (value.startsWith("/")) {
-    return !value.startsWith("//") && new URL(value, RELATIVE_BASE).origin === RELATIVE_BASE;
-  }
-  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return false;
-  const parsed = new URL(value);
-  return parsed.username === "" && parsed.password === "";
-}
-
-/** NAV-01: a page to open is a relative legacy path or a plain http(s) address. */
+/** NAV-01: an address follows the environment as a path, or is a plain http(s) address. */
 function destinationProblems(definition: CaseDefinition | BlockDefinition): string[] {
   return stepsIn(definition)
-    .filter((step) => step.action === "goto" && !isDestination(step.value ?? ""))
-    .map((step) => `${definition.kind} ${definition.id} step ${step.id} has a destination that cannot be opened safely`);
+    .filter((step) => holdsAddress(step) && authoredAddressProblem((step.kind === "action" ? step.value : step.expected) ?? "") !== null)
+    .map((step) => `${definition.kind} ${definition.id} step ${step.id} has an address that cannot be used safely`);
 }
 
 /**
@@ -135,12 +128,31 @@ export interface GraphPackage {
   readonly history?: readonly unknown[];
   /** PKG-01: the sender's group for each case, by revision. */
   readonly groups?: ReadonlyMap<string, string>;
+  readonly environments: readonly EnvironmentFields[];
 }
 
 export interface PackageExtras {
   readonly echoes?: readonly string[];
   readonly history?: readonly unknown[];
   readonly groups?: ReadonlyMap<string, string>;
+  readonly environments?: readonly EnvironmentFields[];
+}
+
+function environmentsOf(manifest: Record<string, unknown>): readonly EnvironmentFields[] {
+  const listed = manifest["environments"];
+  if (!Array.isArray(listed)) throw new Error("The package manifest lists no environments.");
+  const found = new Map<string, EnvironmentFields>();
+  for (const raw of listed) {
+    const { name, baseUrl, sites } = (raw ?? {}) as Partial<Record<keyof EnvironmentFields, unknown>>;
+    if (typeof name !== "string" || typeof baseUrl !== "string" || !Array.isArray(sites) || !sites.every((site) => typeof site === "string")) {
+      throw new Error("The package manifest has a malformed environment.");
+    }
+    const fields = readEnvironmentFields({ name, baseUrl, sites });
+    const key = environmentKey(fields.name);
+    if (found.has(key)) throw new Error(`The package lists the environment ${fields.name} twice.`);
+    found.set(key, fields);
+  }
+  return [...found.values()];
 }
 
 export const historyOf = (manifest: Record<string, unknown>): { history?: readonly unknown[] } =>
@@ -223,7 +235,7 @@ function inventoryOf(path: string, payload: Buffer, entity?: EntityDefinition) {
 export async function writeGraphPackage(
   graph: PackageGraph,
   assets: AssetSource,
-  { echoes = [], history = [], groups = new Map<string, string>() }: PackageExtras = {},
+  { echoes = [], history = [], groups = new Map<string, string>(), environments = [] }: PackageExtras = {},
 ): Promise<Buffer> {
   if (graph.problems.length > 0) {
     throw new Error(`This export is missing dependencies: ${graph.problems.join("; ")}`);
@@ -279,6 +291,7 @@ export async function writeGraphPackage(
       groups: [...groups]
         .filter(([revisionId]) => graph.entities.some((entity) => entity.revisionId === revisionId))
         .map(([revisionId, group]) => ({ revisionId, group })),
+      environments: environments.map(({ name, baseUrl, sites }) => ({ name, baseUrl, sites })),
       resolutions: resolutionsOf(graph),
       ...(history.length === 0 ? {} : { history }),
     }),
@@ -442,10 +455,17 @@ export async function readGraphPackage(bytes: Buffer): Promise<GraphPackage> {
 
   verifyComplete(parsedRoots, entities.map((entity) => entity.definition), assets);
 
-  return { roots: parsedRoots, entities, assets, ...historyOf(manifest), ...groupsOf(manifest) };
+  return {
+    roots: parsedRoots,
+    entities,
+    assets,
+    environments: environmentsOf(manifest),
+    ...historyOf(manifest),
+    ...groupsOf(manifest),
+  };
 }
 
-export const isGraphFormat = (found: unknown): boolean => found === 2 || found === PACKAGE_FORMAT;
+const isGraphFormat = (found: unknown): boolean => found === PACKAGE_FORMAT;
 
 /** IMP-01: everything a carried definition needs has to be in the same archive. */
 export function verifyComplete(

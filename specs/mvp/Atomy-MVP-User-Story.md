@@ -2,7 +2,7 @@
 
 **Review draft · 29 December 2026** · [Current MVP spec](Atomy-MVP-Spec-v0.1.md) · Original story in local notes at `notes/feedback/user-story.md`
 
-As a QA analyst, I want to record reusable tests in the browser, edit and run them from my project, and share them with teammates who use their own accounts.
+As a QA analyst, I want to record reusable tests in the browser, edit them and run them in each of my environments from my project, and share them with teammates who use their own accounts.
 
 ## 1. I open a browser and explore
 
@@ -10,7 +10,14 @@ Atomy opens on **Projects**. On my first visit **New project** is centered in th
 
 I click **New project**, type *Customer Portal* and press Enter. The project opens on **Cases**. **Back to projects** is at the top left. I click **Open browser** straight away.
 
-I haven't set a project URL, so I see an Atomy start page where I can enter any address. If I set a default URL later, the browser opens there. I can still navigate elsewhere before recording. Some tests start at login, some start on a public page, and some blocks start halfway through a workflow.
+My project has no environment yet, so Atomy asks for a name and a base URL. I type *LOCAL* and the address of my local build, and the browser opens there. Next time it opens straight away. I can still go to another page on that site before recording. Some tests start at login, some start on a public page, and some blocks start halfway through a workflow.
+
+I can edit cases without an environment. I only need one to open the browser or run a test. The name and base URL sit at the top of the project beside **Open browser**.
+
+```text
+Customer Portal                                         [Project ▾]
+Environment [LOCAL ▾]  http://127.0.0.1:5174        [Open browser]
+```
 
 I browse to the login page. My first case will check which account types a user can choose. I can start recording straight away.
 
@@ -18,7 +25,7 @@ I browse to the login page. My first case will check which account types a user 
 [Case ▾]   [Record]
 ```
 
-I choose **Case** and click **Record**. The selector stays visible but is disabled until I save or discard the recording. **Record** becomes **Stop**, and two more controls appear.
+I choose **Case** and click **Record**. The selector stays visible but is disabled until I save or discard the recording. I can't switch environment until then either. **Record** becomes **Stop**, and two more controls appear.
 
 ```text
 [Case]   [Stop]   [Take Screenshot]   [Save Step]
@@ -50,7 +57,7 @@ I repeat this for **Password**, name it *Admin password* and enter the masked va
 
 I can save each value independently. I can also mark another field as sensitive, such as a customer PIN. For ordinary test data, I type into the application as usual. It becomes test data, shown under its action, and I can remove it there. If I type a password into the page, Atomy offers to save my sign-in to the vault right away. **Save Step** asks me nothing about values. I see which data travels with the test and which comes from my vault.
 
-When I run the test tomorrow, Atomy uses my saved values for the approved site without asking for a master password on every run. When I want to reveal or edit a stored value, Atomy asks me to authenticate. I can rename *Admin email* locally and every step that uses it still works.
+When I run the test tomorrow, Atomy uses the values I connected for this environment without asking for a master password on every run. When I want to reveal or edit a stored value, Atomy asks me to authenticate. I can rename *Admin email* locally and every step that uses it still works.
 
 ## 3. I save the first step and make it a reusable block
 
@@ -77,14 +84,13 @@ Screenshot caption [Dashboard after sign-in                ]
 
 ☑ Save as Block
 Block name        [Login                                   ]
-Start             [Open the recorded login page ▾          ]
 
 [Cancel]                                       [Save Step]
 ```
 
 Atomy suggests wording I can edit for the person who will read the test. The executable check still compares the heading text with *Dashboard*. If I want to change what Atomy tests, I edit the check itself.
 
-I check **Save as Block** because I'll reuse this step. That reveals the block name. I enter *Login* and click **Save Step**. The block holds only what I did, and my case keeps the page it opens first. If the name is taken, I can fix it here. If I cancel the dialog, all five operations stay in the current step and I can keep recording.
+I check **Save as Block** because I'll reuse this step. That reveals the block name. I enter *Login* and click **Save Step**. The block holds only what I did, and my case keeps the page it opens first. Atomy saves that page as a path such as */login*, so the same case opens on whichever environment I select. If the name is taken, I can fix it here. If I cancel the dialog, all five operations stay in the current step and I can keep recording.
 
 The dialog closes and I'm still signed in on the dashboard. The minimal strip returns. I can click Account settings immediately without pressing Resume. The timeline shows **Step 1 · Sign in with an administrator account · Pending**, linked to the pending *Login* block. Saving the step never runs the login again.
 
@@ -155,7 +161,9 @@ When I insert this block, it fills the form my case has already opened. I can re
 Back in Atomy, I open **Cases**. By now I've also recorded a customer search test. I can see my cases by category, which Atomy calls a **Group**.
 
 ```text
-← Back to projects    Customer Portal    [Project ▾] [Open browser]
+← Back to projects
+Customer Portal                                 [Project ▾]
+Environment [LOCAL ▾]  http://127.0.0.1:5174 [Open browser]
 [Cases]  |  [Blocks]  |  [Suites]
 
 [Search cases…        ]   [New group] [Run all]
@@ -167,7 +175,7 @@ Back in Atomy, I open **Cases**. By now I've also recorded a customer search tes
   ☐ Find a customer                           [Run] [⌄]
 ```
 
-If *Login* needs my email and password, the row says **Needs 2 values**. I can still see the last run’s result. I click the count or expand the row to see which fields are missing, the site and where they’re used. I can choose a compatible saved value or create one here, or do the same in the editor without losing my place. Once I confirm the site, every case using those values there updates immediately. Nothing runs just because I fixed a value. If my vault is locked, Atomy offers to unlock it.
+If *Login* needs my email and password in this environment, the row says **Needs 2 values**. I can still see the last run’s result. I click the count or expand the row to see which fields are missing, the site and where they’re used. I can choose a compatible saved value or create one here, or do the same in the editor without losing my place. Once I confirm the site, every case using those values there updates immediately. Nothing runs just because I fixed a value. If my vault is locked, Atomy offers to unlock it.
 
 I can run a case right from its row. I expand the row to edit, rename, move or inspect its revisions or run history. The same accordion shows **Last run** below those controls. I see every step, its result, what I expected, what happened and any screenshots. If a step failed, the explanation sits beside that step. I can still hover over the result pill for a quick explanation. Only opening a screenshot brings up a modal. Closing it leaves me in the expanded row.
 
@@ -288,6 +296,20 @@ Release smoke tests · 2 cases                 [Edit] [Run]
 
 I can run the suite again or edit its membership. If I add another case to *Accounts*, **Run group** includes it automatically. *Release smoke tests* still runs just the two cases I picked.
 
+### I run the same tests in another environment
+
+The build is now on SIT. I open the **Environment** dropdown, choose **Manage environments** and add *SIT* with its base URL. I select it. My cases, blocks, suites and unsaved edits are all still there. Every case says **Never run**, because nothing has run on SIT yet.
+
+I click **Run** on *Release smoke tests*. Atomy shows that it will run on SIT and lists the two *Login* values it needs. I use the same saved email and choose a different password. LOCAL keeps the values it had. The suite runs unchanged.
+
+While it runs I switch back to LOCAL. The run still says SIT and stays there. LOCAL shows its own last results and history. If I open or download the SIT run later, it still names SIT and the address it used.
+
+When *QA* becomes *APIC* with a new address, I change both in one save. The values I connected and the past results stay with it, and Atomy asks nothing else.
+
+When I remove an environment, Atomy archives it. I can still read its history or restore it. If I tick **Permanently delete**, Atomy tells me I'll lose that environment's history, screenshots and connected values. My cases, saved values and other environments stay. If I removed the one I had selected, I pick the next one myself.
+
+One case opens a partner site that is the same everywhere. I keep its full address. Atomy reminds me that it won't change with the environment and asks me to list that site before it runs.
+
 ## 11. I fix a shared block once
 
 By the time the site changes **Sign in** to **Continue**, dozens of cases use *Login*. Several fail at the same step. I open the failed step in the case editor, choose **Edit shared block** and select **Record over** on the click. Atomy replays the preceding actions and hands me the login page with both fields filled. I click **Continue**, then **Save Step** to review the updated step in place. I keep its check and screenshot and click **Stop**.
@@ -307,11 +329,11 @@ Save changes to Login?
 
 ## 12. I share my tests and receive a teammate's changes
 
-I choose **Export project bundle** in the Project menu and send *Customer Portal.atomy* to a teammate. It contains the saved cases, blocks and the data and reference images they need. My personal suites, settings, runs, screenshots from those runs, unfinished work and saved values stay on my machine.
+I choose **Export project bundle** in the Project menu and send *Customer Portal.atomy* to a teammate. It contains the saved cases, blocks, the data and reference images they need, and the names and addresses of my active environments. My personal suites, settings, runs, screenshots from those runs, unfinished work and saved values stay on my machine.
 
-My teammate chooses **Import project bundle**. New cases start in the groups I used. If my teammate has already moved or reordered a case, it stays where they put it. We never have to agree on workspace settings. Email and Password travel as references. Our actual values and personal names stay private.
+My teammate chooses **Import project bundle**. New cases start in the groups I used. If my teammate has already moved or reordered a case, it stays where they put it. We never have to agree on workspace settings. Email and Password travel as references. Our actual values and personal names stay private. New environments are added, and my teammate checks each address once before using it. If they already have a *SIT* with a different address, theirs stays and Atomy points out the difference. Their selected environment doesn't change.
 
-If my teammate hasn’t already connected the values in Cases or the editor, clicking **Run** lists the missing values together, with the site, field labels and where they're used. My teammate can pick existing local values or create their own, confirm the destination and continue the run. A shared Login block used by ten cases needs only one set of bindings. Two values with the same display name never get linked by name alone.
+If my teammate hasn’t already connected the values in Cases or the editor, clicking **Run** lists the missing values together, with the site, field labels and where they're used. My teammate can pick existing local values or create their own, confirm the destination and continue the run. A shared Login block used by ten cases needs only one set of bindings in each environment. Two values with the same display name never get linked by name alone.
 
 We both change the sign-in button in *Login* and the same expectation in *Check account types*. I also add an unrelated check. When I import the returned bundle, Atomy keeps my independent addition and shows me the two decisions that remain.
 
@@ -329,19 +351,20 @@ These are proposed defaults for details the walkthrough depends on.
 | Final save and discard | Publish the recording and any new blocks together in one operation. Discard removes the pending steps and pending blocks together. Values explicitly saved to the credential vault are managed separately. |
 | Recovery after a crash | After each **Save Step**, keep a temporary draft on local disk with confirmed test data, credential references and pending block definitions. On restart offer **Recover draft** or **Discard**. Recovery returns to review. Operations since the last saved step may be lost. Clear the temporary draft after successful publication or discard. |
 | Replay breakpoints | If I want execution to pause for inspection, I can mark **Pause before** on a recorded action in the panel timeline. This applies only to my interactive diagnostic replay. It adds no instruction to the workbook and never interrupts a suite run. |
-| Starting page | The project URL is a launch convenience. A new recording suggests the page where I pressed Record. A block holds only the actions I recorded and runs on whatever page is open where I insert it. If I entered a URL during the step, that navigation is one of its actions. |
+| Environments | A project owns named environments. The selected one decides where the browser opens and where tests run. Each keeps its own results and connected values. Everything else is shared. |
+| Starting page | Open browser starts on the selected environment's base URL. A new recording suggests the page where I pressed Record and saves it as a path. A block holds only the actions I recorded and runs on whatever page is open where I insert it. If I entered a URL during the step, that navigation is one of its actions. |
 | Vault access | Use platform-protected storage for approved runs. Require separate authentication to reveal or edit a value. The exact prompt, such as an operating-system prompt or an Atomy master password, is still open. |
 | Saved suites | A named selection follows the current saved versions of its cases. Each run freezes the exact case and block versions it uses. |
-| Shared block updates | New references follow the latest published block by default. Keep existing POC pins during migration. Show the impact before activating an incoming block update in another project. |
+| Shared block updates | New references follow the latest published block by default. Show the impact before activating an incoming block update in another project. |
 
 ### Where this affects the current spec
 
 | Story | MVP sections to revisit |
 |---|---|
-| 1–3 · Record a case and save Login as a block within it | §1.2 acceptance journey, §2 project navigation, §3 destinations, §4 recorder and §5 credentials |
+| 1–3 · Record a case and save Login as a block within it | §1.2 acceptance journey, §2 project navigation, §3 environments and destinations, §4 recorder and §5 credentials |
 | 4–6 · Finish the case, reuse Login and record a standalone block | §4 step boundaries and recovery, §5 assertions, §7 workbook numbering, §8 persistence and §9 usability checks |
 | 7–9 · Edit cases, insert and reorder steps, and edit or detach shared blocks | §2 project navigation and block references, §4 setup replay and step boundaries, §7 workbook numbering |
-| 10–11 · Run cases, groups and custom suites and update shared blocks | §2 groups, suites and block references, §6 frozen runs, §8 migration |
-| 12 · Exchange files and bind local values | §5 credential references, §7 import review and portable definitions |
+| 10–11 · Run cases, groups and custom suites and update shared blocks | §2 groups, suites and block references, §3 environments, §6 frozen runs, results by environment |
+| 12 · Exchange files and bind local values | §3 environments, §5 credential references, §7 import review and portable definitions |
 
 Follow the [screen designs](../../designs/README.md) alongside this walkthrough. Use the full walkthrough to review the acceptance scenarios in §9 and milestone demonstrations in §10.

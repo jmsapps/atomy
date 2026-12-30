@@ -5,7 +5,6 @@ import type { Refusal } from "./CasesPage.js";
 export interface ProjectChanges {
   readonly name: string;
   readonly description: string;
-  readonly url: string;
 }
 
 export function ProjectDetails({ project, onSave }: {
@@ -14,7 +13,6 @@ export function ProjectDetails({ project, onSave }: {
 }): ReactNode {
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
-  const [url, setUrl] = useState(project.startUrl ?? "");
   const [saving, setSaving] = useState(false);
   const [outcome, setOutcome] = useState<{ readonly refusal: Refusal } | null>(null);
   const edited = (change: () => void): void => {
@@ -28,7 +26,7 @@ export function ProjectDetails({ project, onSave }: {
       onSubmit={(event) => {
         event.preventDefault();
         setSaving(true);
-        void onSave({ name: name.trim(), description: description.trim(), url: url.trim() }).then((refusal) => {
+        void onSave({ name: name.trim(), description: description.trim() }).then((refusal) => {
           setSaving(false);
           setOutcome({ refusal });
         });
@@ -41,19 +39,6 @@ export function ProjectDetails({ project, onSave }: {
       <label>
         Description
         <textarea name="project-description" rows={2} value={description} onChange={(event) => edited(() => setDescription(event.target.value))} />
-      </label>
-      <label>
-        Project URL
-        <input
-          id="project-url"
-          type="text"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="Optional"
-          value={url}
-          onChange={(event) => edited(() => setUrl(event.target.value))}
-        />
-        <small>Open browser starts here. Saved cases keep their own destinations.</small>
       </label>
       {outcome !== null && outcome.refusal !== null && <p className="error" role="alert">{outcome.refusal}</p>}
       <div className="split">

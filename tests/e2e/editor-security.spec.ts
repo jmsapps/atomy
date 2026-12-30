@@ -1,7 +1,7 @@
 import { bridgeFor } from "@atomy/backend";
 import { expect, test, type Page } from "@playwright/test";
 import WebSocket from "ws";
-import { editorOrigin, sessionCookie, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, editorOrigin, sessionCookie, startEditor, type RunningEditor } from "../support/editor.js";
 import { openBrowserAt, openProject } from "../support/manager.js";
 import { occupyPort } from "../support/ports.js";
 import { VITE_URL } from "../support/practice.js";
@@ -164,7 +164,7 @@ test.describe("editor service security", () => {
   });
 
   async function recordOnLogin(): Promise<Page> {
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await editor.panel.press("Record");
     await editor.panel.waitForButton("Stop", "strip");
     return editor.controller.page!;
@@ -229,7 +229,7 @@ test.describe("editor service security", () => {
   });
 
   test("the page bridge carries no recorder command (ST-23.1)", async () => {
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     const target = editor.controller.page!;
     for (const control of ["record", "stop", "save-step", "expand", "set-credentials"]) {
       const payload = JSON.stringify({ sessionId: editor.recorder.sessionId, control });

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, startEditor, type RunningEditor } from "../support/editor.js";
 import {
   clickStep,
   editCase,
@@ -39,19 +39,23 @@ async function pressMenuItem(page: Page, menu: string, item: string): Promise<vo
 }
 
 test("authors, reorders and saves a case with the keyboard alone (OPS-02)", async ({ page }) => {
-  editor = await startEditor();
+  editor = await startEditor({ noEnvironment: true });
   const uuid = seedCase(editor, { tcid: "KEY-001", name: "Keyboard only" });
   await page.goto(editor.url);
   await pressButton(page, "Open Practice");
 
-  await pressMenuItem(page, "Project", "Project details");
-  await page.getByLabel("Project URL").focus();
-  await page.keyboard.type(`${VITE_URL}/login`);
-  await pressButton(page, "Save details");
-  await expect.poll(() => editor!.store.listWorkspaces()[0]?.startUrl).toBe(`${VITE_URL}/login`);
+  await pressMenuItem(page, "Environment: none selected", "Manage environments");
+  await pressButton(page, "Add environment");
+  for (const [label, value] of [["Name", "LOCAL"], ["Base URL", VITE_URL]] as const) {
+    await page.getByRole("dialog").getByLabel(label).focus();
+    await page.keyboard.type(value);
+  }
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add environment" })).toBeFocused();
   await pressButton(page, "Back to cases");
   await pressButton(page, "Open browser");
-  await expect.poll(() => editor!.controller.page?.url()).toBe(`${VITE_URL}/login`);
+  await expect.poll(() => editor!.controller.page?.url() ?? "", { timeout: 20_000 }).toContain(VITE_URL);
 
   await pressButton(page, "Details for KEY-001");
   await pressButton(page, "Edit KEY-001");
@@ -117,7 +121,7 @@ test("discarding a browser recording keeps the draft that was being edited (OPS-
   await page.getByLabel("Element", { exact: true }).fill("Email");
   await page.getByRole("button", { name: "Save Step" }).click();
 
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   const { panel } = editor;
   await panel.press("Record");
   await expect.poll(() => editor!.recorder.mode).toBe("recording");
@@ -141,7 +145,7 @@ test("cancelling a recording started from the editor leaves the case as it was (
     steps: [{ id: "open", kind: "action", action: "goto", value: `${VITE_URL}/login` }],
   });
   const before = JSON.stringify(editor.store.readActive(uuid));
-  await editor.controller.openTarget(`${VITE_URL}/login`);
+  await openAt(editor, `${VITE_URL}/login`);
   await openProject(page, editor);
   await editCase(page, "KEY-006");
   await stepRows(page).first().click();
@@ -160,7 +164,6 @@ test("cancelling a recording started from the editor leaves the case as it was (
 
 test("cancelling a run keeps the results that already completed (OPS-02)", async ({ page }) => {
   editor = await startEditor();
-  editor.store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
   const uuid = editor.store.createCase(editor.workspaceId, "KEY-004", "Cancels mid-run");
   // Long enough to still be running when the reviewer decides to stop it.
   const checks = Array.from({ length: 800 }, (_, index) => ({

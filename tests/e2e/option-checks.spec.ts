@@ -3,7 +3,7 @@ import { freezePlan, type CaseDefinition, type Step } from "@atomy/core";
 import { runCase } from "@atomy/backend";
 import { PRACTICE_ACCOUNT, VITE_URL, resetPractice } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, startEditor, type RunningEditor } from "../support/editor.js";
 
 const CREDENTIALS = {
   username: PRACTICE_ACCOUNT.email,
@@ -165,7 +165,7 @@ test.describe("offering the check at the dropdown (ST-7.2, REC-02)", () => {
 
   test("prefills the observed labels for confirmation", async () => {
     editor = await startEditor();
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
 
     const target = editor.controller.page!;
     await target.getByLabel("Email", { exact: true }).fill(PRACTICE_ACCOUNT.email);

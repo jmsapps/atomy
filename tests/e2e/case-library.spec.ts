@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import {
   caseRow,
   chooseFromMenu,
@@ -67,7 +67,7 @@ async function saveSelectionAs(page: Page, name: string): Promise<void> {
 
 async function batchFinished(count: number): Promise<void> {
   await expect
-    .poll(() => store.listBatches(editor.workspaceId).filter((batch) => batch.status === "finished").length, { timeout: 40_000 })
+    .poll(() => store.listBatches(editor.workspaceId, editor.environmentId).filter((batch) => batch.status === "finished").length, { timeout: 40_000 })
     .toBe(count);
 }
 
@@ -174,7 +174,7 @@ test.describe("library and case identity (ST-6.3, ST-6.4)", () => {
     await (await expandCase(page, "LOGIN-001")).getByRole("button", { name: "Archive" }).click();
     await expect(caseRow(page, "LOGIN-001")).toHaveCount(0);
 
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     const { panel } = editor;
     await panel.press("Record");
     await panel.waitForButton("Stop", "strip");
@@ -443,7 +443,7 @@ test.describe("projects and groups in the manager (ST-4.2, ST-25.1)", () => {
     await editCaseDetails(page, "ACC-001");
     await page.getByLabel("Case title").fill("Halfway through");
     await goBack(page);
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await editor.recorder.start(editor.controller.page!);
 
     await goBack(page);
@@ -631,14 +631,14 @@ test.describe("running and selecting from rows (ST-25.2, PROJ-02)", () => {
     await expect(review).toContainText("LOGIN-002");
     await review.getByRole("button", { name: "Back" }).click();
     await expect.soft(bar.getByRole("button", { name: "Review selection" })).toBeFocused();
-    expect(store.listBatches(editor.workspaceId)).toHaveLength(0);
+    expect(store.listBatches(editor.workspaceId, editor.environmentId)).toHaveLength(0);
 
     await bar.getByRole("button", { name: "Run selected" }).click();
     const rows = page.getByRole("table", { name: "Batch rows" }).getByRole("row");
     await expect(rows).toHaveCount(3);
     await batchFinished(1);
-    expect(store.listBatches(editor.workspaceId)).toHaveLength(1);
-    expect(store.listBatches(editor.workspaceId)[0]!.rows.map((row) => row.run?.outcome)).toEqual(["passed", "passed"]);
+    expect(store.listBatches(editor.workspaceId, editor.environmentId)).toHaveLength(1);
+    expect(store.listBatches(editor.workspaceId, editor.environmentId)[0]!.rows.map((row) => row.run?.outcome)).toEqual(["passed", "passed"]);
 
     await goBack(page);
     await expect(search(page)).toHaveValue("nothing matches");
@@ -672,7 +672,7 @@ test.describe("running and selecting from rows (ST-25.2, PROJ-02)", () => {
     await expect(page.getByRole("list", { name: "Suites" })).toContainText("3 cases");
     await page.getByRole("button", { name: "Run Ordered" }).click();
     await batchFinished(1);
-    expect(store.listBatches(editor.workspaceId)[0]!.rows.map((row) => row.run?.tcid)).toEqual(["C-001", "A-001", "B-001"]);
+    expect(store.listBatches(editor.workspaceId, editor.environmentId)[0]!.rows.map((row) => row.run?.tcid)).toEqual(["C-001", "A-001", "B-001"]);
     await goBack(page);
     await expect(page.getByRole("button", { name: "Run Ordered" })).toBeFocused();
   });
@@ -703,7 +703,7 @@ test("one case, a filtered selection, a group and the project run 1, 3, 3 and 4 
   const single = seedCase(editor, { tcid: "A-ONE", name: "One row", steps: PASSING, groupId: a });
   seedCase(editor, { tcid: "B-ONE", name: "Other group", steps: PASSING, groupId: b });
   const results = () =>
-    store.listBatches(project)[0]!.rows.map((row) => `${row.run?.tcid}${row.run?.datasetRowId == null ? "" : `/${row.run.datasetRowId}`} ${row.run?.outcome}`);
+    store.listBatches(project, editor.environmentId)[0]!.rows.map((row) => `${row.run?.tcid}${row.run?.datasetRowId == null ? "" : `/${row.run.datasetRowId}`} ${row.run?.outcome}`);
   const finished = async (batches: number): Promise<void> => {
     await batchFinished(batches);
     await expect(page.getByRole("group", { name: "Batch progress" })).toHaveCount(0);
@@ -726,7 +726,7 @@ test("one case, a filtered selection, a group and the project run 1, 3, 3 and 4 
   await search(page).fill("");
 
   await page.getByRole("button", { name: "Run group A" }).click();
-  await expect.poll(() => store.listBatches(project).length).toBe(2);
+  await expect.poll(() => store.listBatches(project, editor.environmentId).length).toBe(2);
   store.moveCase(project, single, b);
   await finished(2);
   expect(results().map((row) => row.split(" ")[0]).sort()).toEqual(["A-ONE", "A-ROWS/right", "A-ROWS/wrong"]);
@@ -753,7 +753,7 @@ test.describe("showing the case just saved in the browser (REC-03, ST-25.2)", ()
 
   async function saveFromTheBrowser(): Promise<void> {
     const { panel } = editor;
-    await editor.controller.openTarget(`${VITE_URL}/login`);
+    await openAt(editor, `${VITE_URL}/login`);
     await panel.press("Record");
     await panel.waitForButton("Stop", "strip");
     await editor.controller.page!.getByRole("button", { name: "Show recovery options" }).click();
@@ -891,7 +891,7 @@ test("refuses publication when a reviewed draft has changed", async ({ page }) =
   expect(store.history(second.uuid)).toHaveLength(1);
   expect(store.readDraft(first.uuid)).not.toBeNull();
   expect(store.readDraft(second.uuid)?.payload).toContain("Changed after review");
-  expect(store.listBatches(editor.workspaceId)).toHaveLength(0);
+  expect(store.listBatches(editor.workspaceId, editor.environmentId)).toHaveLength(0);
 });
 
 test("retains a stale suite edit and retries on the same identity", async ({ page }) => {
@@ -915,18 +915,19 @@ test("retains a stale suite edit and retries on the same identity", async ({ pag
   expect(store.readActiveSuite(suite.uuid)?.name).toBe("My revision");
 });
 
-test("a missing destination records a blocked collection row and leaves the cases usable", async ({ page }) => {
-  const uuid = seedCase(editor, { tcid: "RELATIVE", name: "Relative start", steps: [{ ...OPEN, value: "/login" }] });
+test("a missing start page records a blocked collection row and leaves the cases usable", async ({ page }) => {
+  const uuid = seedCase(editor, { tcid: "RELATIVE", name: "No start page", steps: [SHOWN] });
   await openProject(page, editor);
-  await expect(page.getByRole("button", { name: /^Needs destination: RELATIVE/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Needs a start page: RELATIVE/ })).toBeVisible();
   await select(page, "RELATIVE").check();
   await selectionBar(page).getByRole("button", { name: "Run selected" }).click();
   await page.getByRole("dialog", { name: "Review run" }).getByRole("button", { name: "Run", exact: true }).click();
   await expect.poll(() => store.listRuns(uuid)[0]?.outcome).toBe("blocked");
   await expect.poll(() => new URL(page.url()).pathname).toContain("/runs/result/");
 
+  const saved = store.readActive(uuid)!;
+  store.saveSnapshot(uuid, { ...saved, revisionId: randomUUID(), sections: [{ ...saved.sections[0]!, steps: [{ ...OPEN, value: "/login" }, SHOWN] }] });
   await page.reload();
-  store.setWorkspaceStartUrl(editor.workspaceId, VITE_URL);
   await goBack(page);
   await select(page, "RELATIVE").check();
   await selectionBar(page).getByRole("button", { name: "Run selected" }).click();

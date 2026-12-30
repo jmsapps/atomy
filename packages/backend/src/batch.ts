@@ -29,6 +29,7 @@ export interface BatchProgress {
 export interface BatchOptions {
   readonly store: WorkspaceStore;
   readonly workspaceId: string;
+  readonly environmentId: string;
   readonly members: readonly BatchMember[];
   readonly frozen: string;
   readonly signal?: AbortSignal;
@@ -64,6 +65,7 @@ export function unstartedRecord(plan: RunPlan, reason: string, outcome: Verdict)
     tcid: plan.tcid,
     caseName: plan.caseName,
     revisionId: plan.revisionId,
+    environmentId: plan.environmentId,
     environmentLabel: plan.environmentLabel,
     baseUrl: plan.baseUrl,
     startedAt: new Date().toISOString(),
@@ -116,6 +118,7 @@ export async function runBatch(options: BatchOptions): Promise<BatchResult> {
     store.createBatch({
       batchId,
       workspaceId: options.workspaceId,
+      environmentId: options.environmentId,
       startedAt,
       ownerPid: process.pid,
       frozen: options.frozen,

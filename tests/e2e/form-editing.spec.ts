@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { FieldCandidate } from "@atomy/backend";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, startEditor, type RunningEditor } from "../support/editor.js";
 import { VITE_URL, resetPractice, signIn } from "../support/practice.js";
 
 const TARGETS = [
@@ -30,7 +30,7 @@ for (const target of TARGETS) {
     test.beforeEach(async ({ page }) => {
       editor = await startEditor();
       await resetPractice(page, target.url);
-      await editor.controller.openTarget(`${target.url}/login`);
+      await openAt(editor, `${target.url}/login`);
       targetPage = editor.controller.page!;
       await signIn(targetPage, target.url);
       await targetPage.getByRole("button", { name: "Customers", exact: true }).click();

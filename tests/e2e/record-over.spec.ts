@@ -4,7 +4,7 @@ import { runCase, WorkspaceStore } from "@atomy/backend";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import {
   collapseStep,
   editCase,
@@ -34,7 +34,7 @@ async function openSaved(page: Page, startUrl: string, definition: (uuid: string
   const uuid = store.createCase(editor.workspaceId, id, name);
   store.saveSnapshot(uuid, definition(uuid), { expectedActiveRevisionId: null });
   editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-  await editor.controller.openTarget(startUrl);
+  await openAt(editor, startUrl);
   await openProject(page, editor);
   await editCase(page, id);
   return editor.controller.page!;

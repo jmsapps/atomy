@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
-import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { openAt, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import {
   collapseStep,
   editCase,
@@ -332,7 +332,7 @@ for (const target of TARGETS) {
       const uuid = store.createCase(editor.workspaceId, "DASH-002", "Open account settings");
       store.saveSnapshot(uuid, settingsCase(uuid), { expectedActiveRevisionId: null });
       editor.recorder.setCredentials(CREDENTIALS);
-      await editor.controller.openTarget(`${target.url}/fixtures`);
+      await openAt(editor, `${target.url}/fixtures`);
       await openProject(page, editor);
       await editCase(page, "DASH-002");
       await collapseStep(page, 1);

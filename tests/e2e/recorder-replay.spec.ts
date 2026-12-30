@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { replay } from "@atomy/backend";
 import { chromium } from "playwright";
-import { startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
+import { openAt, startEditor, stopRecording, type RunningEditor } from "../support/editor.js";
 import { openProject } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
@@ -18,15 +18,15 @@ for (const target of TARGETS) {
     });
 
     test("records a login in the opened browser and replays it from a fresh context", async ({ page }) => {
-      editor = await startEditor({ prefillUrl: `${target.url}/login` });
+      editor = await startEditor({ baseUrl: target.url });
 
       await openProject(page, editor);
       await expect(page.locator("#connection-state")).toHaveCount(0);
 
-      // GUI-02: the prefilled destination is opened only on request.
       expect(editor.controller.page).toBeNull();
       await page.getByRole("button", { name: "Open browser", exact: true }).click();
-      await expect.poll(() => editor.controller.page?.url() ?? "").toBe(`${target.url}/login`);
+      await expect.poll(() => editor.controller.page?.url() ?? "", { timeout: 20_000 }).toBe(`${target.url}/`);
+      await editor.controller.page!.goto(`${target.url}/login`);
 
       const targetPage = editor.controller.page!;
       await editor.panel.press("Record");
@@ -85,7 +85,7 @@ for (const target of TARGETS) {
 
     test("the replay context carries no recorder and reaches the dashboard unaided", async () => {
       editor = await startEditor();
-      await editor.controller.openTarget(`${target.url}/login`);
+      await openAt(editor, `${target.url}/login`);
       await editor.recorder.start(editor.controller.page!);
       editor.recorder.setCredentials({
         username: PRACTICE_ACCOUNT.email,

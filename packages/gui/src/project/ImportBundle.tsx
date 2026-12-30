@@ -7,6 +7,8 @@ import type {
   BundleReply,
   BundleReview,
   BundleSide,
+  EnvironmentFields,
+  IncomingEnvironment,
 } from "@atomy/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commitImport, openBundle, reviewAnswers, supplyEarlier } from "../manager/bundles.js";
@@ -144,7 +146,7 @@ export function ImportBundle({ onCancel, onImported }: { onCancel(): void; onImp
           Project bundle
           <input
             type="file"
-            accept=".atomy,.zip,.xlsx"
+            accept=".atomy,.zip"
             disabled={busy}
             onChange={(event) => {
               void choose(event.target.files?.[0]);
@@ -207,6 +209,7 @@ export function ImportBundle({ onCancel, onImported }: { onCancel(): void; onImp
       <section className="sheet stack pad">
         <h2 ref={heading} tabIndex={-1}>Review import</h2>
         <p>{confirmWords(review)}</p>
+        <EnvironmentNotes environments={review.environments} />
         {review.decisions.map((decision) => (
           <div key={decision.key} className="stack bundle-choice">
             <div className="split">
@@ -260,7 +263,7 @@ export function ImportBundle({ onCancel, onImported }: { onCancel(): void; onImp
     );
   }
 
-  const nothing = review.changes.length + review.decisions.length === 0;
+  const nothing = review.changes.length + review.decisions.length + addedEnvironments(review).length === 0;
   return (
     <section className="sheet stack pad" aria-label="Bundle summary">
       <h2 ref={heading} tabIndex={-1}>{review.fileName}</h2>
@@ -276,6 +279,7 @@ export function ImportBundle({ onCancel, onImported }: { onCancel(): void; onImp
           </div>
         )}
       </dl>
+      <EnvironmentNotes environments={review.environments} />
       {review.notes.length > 0 && <ul className="small">{review.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
       {review.missingImages.length > 0 && (
         <p className="notice bad" role="alert">
@@ -296,7 +300,7 @@ export function ImportBundle({ onCancel, onImported }: { onCancel(): void; onImp
           />
         </label>
       )}
-      <p className="small">Your groups, order, suites and settings stay as they are.</p>
+      <p className="small">Your groups, order, suites, settings and selected environment stay as they are.</p>
       {alert}
       <div className="split">
         {cancel}
@@ -338,6 +342,38 @@ function ChoiceCard({ title, alternative, picked, busy, onPick }: {
   );
 }
 
+function addedEnvironments({ environments }: BundleReview): readonly IncomingEnvironment[] {
+  return environments.filter(({ outcome }) => outcome === "added");
+}
+
+function addressesOf({ baseUrl, sites }: EnvironmentFields): string {
+  return [baseUrl, ...sites].join(", ");
+}
+
+function environmentNote({ incoming, outcome, current }: IncomingEnvironment): string | null {
+  switch (outcome) {
+    case "added":
+      return `${incoming.name} will be added at ${addressesOf(incoming)}. Atomy asks you to check it before first use.`;
+    case "kept":
+      return `${current!.name} stays at ${addressesOf(current!)}. The bundle has ${addressesOf(incoming)}.`;
+    case "archived":
+      return `${current!.name} stays archived here.`;
+    case "same":
+      return null;
+  }
+}
+
+function EnvironmentNotes({ environments }: { environments: BundleReview["environments"] }): ReactNode {
+  const notes = environments.flatMap((entry) => environmentNote(entry) ?? []);
+  if (notes.length === 0) return null;
+  return (
+    <div className="stack" aria-label="Environments" role="group">
+      <strong>Environments</strong>
+      <ul className="small">{notes.map((note) => <li key={note}>{note}</li>)}</ul>
+    </div>
+  );
+}
+
 function tallies({ unchanged, changes, newerHere, archivedHere, keptSeparate }: BundleReview): readonly (readonly [string, string])[] {
   const effects = (effect: keyof typeof EFFECTS): string => byKind(changes.filter((change) => change.effect === effect));
   const same = KINDS.flatMap((kind) => (unchanged[kind] === 0 ? [] : [counted(unchanged[kind], KIND_NAMES[kind])])).join(" · ");
@@ -369,9 +405,10 @@ function confirmWords({ decisions, changes }: BundleReview): string {
   ].join(" ");
 }
 
-function receiptWords({ added, updated, combined, kept }: BundleReceipt): string {
+function receiptWords({ environments, added, updated, combined, kept }: BundleReceipt): string {
   const parts = ([["added", added], ["updated", updated], ["combined", combined], ["kept as they were", kept]] as const)
     .filter(([, names]) => names.length > 0)
     .map(([word, names]) => `${names.length} ${word}`);
+  if (environments.length > 0) parts.push(`${counted(environments.length, ["environment", "environments"])} added`);
   return parts.length === 0 ? "Nothing changed." : `${parts.join(", ")}.`;
 }

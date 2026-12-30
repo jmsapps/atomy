@@ -25,7 +25,7 @@ test("the seeded practice library runs with one failing row and everything else 
     await expect(page.getByRole("region", { name: "Batch result" })).toContainText("Rows: 1 Failed · 3 Passed", { timeout: 150_000 });
     await expect(page.getByRole("table", { name: "Batch rows" }).locator("tbody tr")).toHaveCount(4);
 
-    const [batch] = store.listBatches(editor.workspaceId, 1);
+    const [batch] = store.listBatches(editor.workspaceId, editor.environmentId, 1);
     expect(batch!.rows.map((row) => `${row.run!.tcid} ${row.run!.outcome}`))
       .toEqual(["ACC-001 passed", "ACC-002 passed", "CUS-001 failed", "CUS-001 passed"]);
   } finally {

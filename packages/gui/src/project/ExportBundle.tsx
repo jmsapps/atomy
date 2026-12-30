@@ -36,7 +36,7 @@ export function ExportBundle({ onCancel }: { onCancel(): void }): ReactNode {
     return <section className="sheet stack pad">{refusal === null ? <p role="status">Checking what will be included…</p> : <p className="notice bad" role="alert">{refusal}</p>}</section>;
   }
 
-  const { cases, blocks, sites, testData, excluded, problems } = contents;
+  const { cases, blocks, environments, sites, testData, excluded, problems } = contents;
   const empty = cases.length + blocks.length === 0;
   const names = [...blocks, ...cases].map((item) => item.name);
 
@@ -48,6 +48,14 @@ export function ExportBundle({ onCancel }: { onCancel(): void }): ReactNode {
         <p>Save a case or block before exporting this project.</p>
       ) : (
         <p>{`Includes ${listed(names)}${testData.length === 0 ? "" : ", and the test data they use"}.`}</p>
+      )}
+      {environments.length > 0 && (
+        <div className="stack" id="bundle-environments">
+          <strong>{counted(environments.length, "environment")}</strong>
+          <ul className="small">
+            {environments.map(({ name, baseUrl, sites: others }) => <li key={name}>{[name, baseUrl, ...others].join(" · ")}</li>)}
+          </ul>
+        </div>
       )}
       {(sites.length > 0 || testData.length > 0) && (
         <details>
@@ -66,7 +74,7 @@ export function ExportBundle({ onCancel }: { onCancel(): void }): ReactNode {
       {excluded.length > 0 && (
         <ul className="notice warn" aria-label="Not included">{excluded.map((line) => <li key={line}>{line}</li>)}</ul>
       )}
-      <small>Saved values, personal suites, settings, run results and unfinished work stay here.</small>
+      <small>Saved values, personal suites, settings, archived environments, run results and unfinished work stay here.</small>
       {problems.length > 0 && (
         <div className="notice bad" role="alert">
           <p>Fix this before exporting:</p>

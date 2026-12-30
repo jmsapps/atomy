@@ -2,6 +2,7 @@ import type { NewStep } from "./case-draft.js";
 import {
   parseConnectionSource,
   type CredentialEntry,
+  type SavedValueEntry,
   type MissingBinding,
   type ValueConnection,
   type ValueNeed,
@@ -16,17 +17,13 @@ import {
 } from "./browsers.js";
 import type { SetupBoundary } from "./run-plan.js";
 import type { CollectionSelection } from "./collection-plan.js";
+import type { Environment, EnvironmentFields, SiteAssignment } from "./environments.js";
 
 /** GUI-07: typed commands, acknowledgements and status events over one authenticated channel. */
 
 export const PROTOCOL_VERSION = 1;
 
 export type TargetState = "closed" | "opening" | "open" | "failed";
-
-export interface OpenTargetCommand {
-  readonly type: "open-target";
-  readonly url: string;
-}
 
 export interface CloseTargetCommand {
   readonly type: "close-target";
@@ -94,7 +91,7 @@ export interface UnlockVaultCommand {
 }
 
 export interface RevokeCredentialCommand {
-  readonly type: "revoke-credential";
+  readonly type: "revoke-credential" | "unlink-credential";
   readonly valueId: string;
 }
 
@@ -103,9 +100,33 @@ export interface SaveStepCommand {
   readonly type: "save-step";
 }
 
-export interface SetProjectUrlCommand {
-  readonly type: "set-project-url";
-  readonly url: string;
+export interface CreateEnvironmentCommand extends EnvironmentFields {
+  readonly type: "create-environment";
+}
+
+export interface UpdateEnvironmentCommand extends EnvironmentFields {
+  readonly type: "update-environment";
+  readonly environmentId: string;
+}
+
+export interface EnvironmentRefCommand {
+  readonly type: "select-environment" | "review-environment" | "delete-environment";
+  readonly environmentId: string;
+}
+
+export interface ArchiveEnvironmentCommand {
+  readonly type: "archive-environment";
+  readonly environmentId: string;
+  readonly archived: boolean;
+}
+
+export interface SaveSiteCommand extends SiteAssignment {
+  readonly type: "save-site";
+}
+
+export interface RemoveSiteCommand {
+  readonly type: "remove-site";
+  readonly site: string;
 }
 
 export interface PingCommand {
@@ -198,6 +219,7 @@ export interface SwapBlockCommand {
 /** REPORT-02: local history, filtered by case, revision, date and result. */
 export interface FindRunsCommand {
   readonly type: "find-runs";
+  readonly environmentId?: string;
   readonly caseUuid?: string;
   readonly revisionId?: string;
   readonly outcome?: string;
@@ -311,6 +333,7 @@ export interface CollectionsEvent {
 }
 
 export interface CollectionPreviewEvent {
+  readonly environment: Pick<EnvironmentFields, "name" | "baseUrl">;
   readonly type: "collection-preview";
   readonly token: string;
   readonly caseCount: number;
@@ -357,13 +380,17 @@ export interface FillFieldsCommand {
 export type CommandBody =
   | RenameCaseCommand
   | DescribeProjectCommand
-  | OpenTargetCommand
   | CloseTargetCommand
   | OpenBrowserCommand
   | SetRecordingKindCommand
   | RefreshBrowsersCommand
   | SelectBrowserCommand
-  | SetProjectUrlCommand
+  | CreateEnvironmentCommand
+  | UpdateEnvironmentCommand
+  | EnvironmentRefCommand
+  | ArchiveEnvironmentCommand
+  | SaveSiteCommand
+  | RemoveSiteCommand
   | ListCredentialsCommand
   | ConnectValuesCommand
   | RenameCredentialCommand
@@ -538,7 +565,9 @@ export interface RunSummaryMessage {
   readonly reason: string | null;
   readonly explanation: string | null;
   readonly startedAt: string;
+  readonly environmentId: string;
   readonly environmentLabel: string;
+  readonly baseUrl: string;
   readonly stale: boolean;
   /** REPORT-02: the case, revision and row this result belongs to. */
   readonly tcid?: string;
@@ -564,6 +593,8 @@ export interface BatchRowMessage {
 
 export interface BatchMessage {
   readonly batchId: string;
+  readonly environmentLabel: string;
+  readonly baseUrl: string;
   readonly startedAt: string;
   readonly finishedAt: string | null;
   readonly status: "running" | "finished" | "cancelled" | "interrupted";
@@ -573,6 +604,7 @@ export interface BatchMessage {
 
 export interface BatchesEvent {
   readonly type: "batches";
+  readonly environmentId: string | null;
   readonly batches: readonly BatchMessage[];
 }
 
@@ -580,6 +612,7 @@ export interface BatchProgressEvent {
   readonly type: "batch-progress";
   readonly batchId: string;
   readonly projectName: string;
+  readonly environmentLabel: string;
   readonly startedAt: string;
   readonly completed: number;
   readonly total: number;
@@ -649,7 +682,7 @@ export interface LibraryCaseRow {
   readonly activeNumber: number | null;
   readonly hasDraft: boolean;
   readonly lastRun: LastRunMessage | null;
-  readonly destination?: { readonly proposed: string | null };
+  readonly needsStart?: true;
   readonly groupId: string | null;
   readonly issue?: { readonly stepId: string; readonly message: string };
 }
@@ -680,17 +713,23 @@ export interface DescribeProjectCommand {
 
 export interface LibraryEvent {
   readonly type: "library";
+  readonly environmentId: string | null;
   readonly cases: readonly LibraryCaseRow[];
   /** PROJ-03: the project's flat ordered groups, Ungrouped excluded. */
   readonly groups?: readonly LibraryGroupRow[];
   readonly ungrouped?: number;
 }
 
+export interface EnvironmentRowMessage extends Environment {
+  readonly runs: number;
+}
+
 export interface ProjectRow {
   readonly id: string;
   readonly name: string;
   readonly current: boolean;
-  readonly startUrl: string | null;
+  readonly environments: readonly EnvironmentRowMessage[];
+  readonly environmentId: string | null;
   readonly description: string;
   readonly openedAt: string | null;
   readonly cases: number;
@@ -706,6 +745,7 @@ export interface RecoverableRecording {
   readonly steps: number;
   readonly instructions: number;
   readonly caseUuid: string | null;
+  readonly environmentId: string;
 }
 
 /** REC-05: the checkpoint the analyst chose to recover, for review only. */
@@ -799,6 +839,8 @@ export interface DiscardRecordingCommand {
 /** CRED-01: what this project has bound, and what the protected store can do. */
 export interface CredentialsEvent {
   readonly type: "credentials";
+  readonly environmentId: string | null;
+  readonly values: readonly SavedValueEntry[];
   readonly entries: readonly CredentialEntry[];
   readonly authenticates: boolean;
   readonly vault: { readonly state: VaultState; readonly reason: string | null };
@@ -806,6 +848,7 @@ export interface CredentialsEvent {
 
 export interface ValueReadinessEvent {
   readonly type: "value-readiness";
+  readonly environmentId: string | null;
   readonly needs: readonly ValueNeed[];
   readonly using: readonly string[];
 }
@@ -923,6 +966,7 @@ export interface BlockSummary {
 
 export interface RunsFoundEvent {
   readonly type: "runs-found";
+  readonly environmentId: string | null;
   readonly runs: readonly RunSummaryMessage[];
 }
 
@@ -1234,7 +1278,12 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type, valueId: record["valueId"], value: record["value"] } };
   }
 
-  if (type === "reveal-credential" || type === "revoke-credential" || type === "authenticate-credential") {
+  if (
+    type === "reveal-credential" ||
+    type === "revoke-credential" ||
+    type === "unlink-credential" ||
+    type === "authenticate-credential"
+  ) {
     if (typeof record["valueId"] !== "string") return null;
     return { id, body: { type, valueId: record["valueId"] } };
   }
@@ -1245,9 +1294,33 @@ export function parseCommand(raw: unknown): Command | null {
     return { id, body: { type: "set-recording-kind", kind } };
   }
 
-  if (type === "set-project-url") {
-    if (typeof record["url"] !== "string") return null;
-    return { id, body: { type: "set-project-url", url: record["url"] } };
+  if (type === "create-environment" || type === "update-environment") {
+    const { name, baseUrl, sites, environmentId } = record;
+    if (typeof name !== "string" || typeof baseUrl !== "string") return null;
+    if (!Array.isArray(sites) || !sites.every((site) => typeof site === "string")) return null;
+    if (type === "create-environment") return { id, body: { type, name, baseUrl, sites } };
+    return typeof environmentId === "string" ? { id, body: { type, environmentId, name, baseUrl, sites } } : null;
+  }
+
+  if (type === "select-environment" || type === "review-environment" || type === "delete-environment") {
+    if (typeof record["environmentId"] !== "string") return null;
+    return { id, body: { type, environmentId: record["environmentId"] } };
+  }
+
+  if (type === "archive-environment") {
+    if (typeof record["environmentId"] !== "string" || typeof record["archived"] !== "boolean") return null;
+    return { id, body: { type, environmentId: record["environmentId"], archived: record["archived"] } };
+  }
+
+  if (type === "save-site") {
+    const { site, replaces, environmentIds } = record;
+    if (typeof site !== "string" || (replaces !== null && typeof replaces !== "string")) return null;
+    if (!Array.isArray(environmentIds) || !environmentIds.every((entry) => typeof entry === "string")) return null;
+    return { id, body: { type, site, replaces, environmentIds } };
+  }
+
+  if (type === "remove-site") {
+    return typeof record["site"] === "string" ? { id, body: { type, site: record["site"] } } : null;
   }
 
   if (type === "select-browser") {
@@ -1267,11 +1340,6 @@ export function parseCommand(raw: unknown): Command | null {
         replay,
       },
     };
-  }
-
-  if (type === "open-target") {
-    if (typeof record["url"] !== "string") return null;
-    return { id, body: { type: "open-target", url: record["url"] } };
   }
 
   if (type === "create-project" || type === "create-group") {
@@ -1461,6 +1529,7 @@ export function parseCommand(raw: unknown): Command | null {
   if (type === "find-runs") {
     const body: FindRunsCommand = {
       type: "find-runs",
+      ...(typeof record["environmentId"] === "string" ? { environmentId: record["environmentId"] } : {}),
       ...(typeof record["caseUuid"] === "string" ? { caseUuid: record["caseUuid"] } : {}),
       ...(typeof record["revisionId"] === "string" ? { revisionId: record["revisionId"] } : {}),
       ...(typeof record["outcome"] === "string" ? { outcome: record["outcome"] } : {}),

@@ -6,6 +6,7 @@ import {
   type CaseDraft,
   type NewStep,
 } from "./case-draft.js";
+import { portableStep } from "./addresses.js";
 import { stepForEvent, type RecorderEvent } from "./recorder.js";
 import { stageBlock, type BlockDefinition } from "./blocks.js";
 import type { CheckScreenshot } from "./screenshots.js";
@@ -39,21 +40,23 @@ export function isPageOpening(entry: ReducedStep): boolean {
 export function reviseOperations(
   steps: readonly ReducedStep[],
   revisions: ReadonlyMap<number, OperationRevision>,
+  baseUrl?: string,
 ): readonly ReducedStep[] {
+  const portable = (step: NewStep): NewStep => (baseUrl === undefined ? step : portableStep(step, baseUrl));
   return steps.flatMap((entry) => {
     const revision = revisions.get(operationKey(entry));
-    if (revision === undefined) return [entry];
+    if (revision === undefined) return [{ ...entry, step: portable(entry.step) }];
     const { removed, description, unresolved, screenshot, ...rest } = revision;
     if (removed === true) return [];
     const { unresolved: wasUnresolved, screenshot: wasScreenshot, ...unmarked } = entry.step;
     const marked = unresolved ?? wasUnresolved;
     const picture = screenshot === undefined ? wasScreenshot : (screenshot ?? undefined);
-    const step: NewStep = {
+    const step = portable({
       ...unmarked,
       ...rest,
       ...(marked === undefined || marked === false ? {} : { unresolved: marked }),
       ...(picture === undefined ? {} : { screenshot: picture }),
-    };
+    });
     if (description === undefined) return [{ ...entry, step }];
     return [
       {

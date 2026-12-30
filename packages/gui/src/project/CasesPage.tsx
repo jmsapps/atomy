@@ -533,13 +533,8 @@ function Readiness({ row, needs, vault, expanded, onFix, onShow }: {
   const problem =
     row.issue !== undefined
       ? { label: "Needs attention", why: row.issue.message, stepId: row.issue.stepId }
-      : row.destination !== undefined
-        ? {
-            label: "Needs destination",
-            why: `This case does not open a page of its own.${
-              row.destination.proposed === null ? "" : ` It last ran against ${row.destination.proposed}.`
-            }`,
-          }
+      : row.needsStart === true
+        ? { label: "Needs a start page", why: "The first step has to open a page." }
         : null;
   if (problem !== null) {
     return (

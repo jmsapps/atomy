@@ -23,11 +23,11 @@ Start the practice app in one terminal.
 npm run fixtures:vite
 ```
 
-Start Atomy in a second terminal. The optional workspace argument gives this
-walkthrough its own local library and keeps it available after restarting.
+Start Atomy in a second terminal. Your work is saved in `~/.atomy/workspace.sqlite`
+and is there again after restarting.
 
 ```sh
-npm start -- --workspace ./artifacts/login-quickstart.sqlite
+npm start
 ```
 
 Open the full link printed by Atomy. It signs this browser in until Atomy restarts. The practice
@@ -35,11 +35,12 @@ account is `qa@example.test` with password `practice-password`.
 
 ## 1. Open a project and the browser
 
-Choose **New project**, enter `Login practice` and click **Create project**. Open the
-**Project** menu, choose **Project details**, enter `http://127.0.0.1:5174/login` in
-**Project URL** and save. Go back and click **Open browser**.
+Choose **New project**, enter `Login practice` and click **Create project**. Click
+**Open browser**. Atomy asks where the project runs. Enter `LOCAL` as the name and
+`http://127.0.0.1:5174` as the **Base URL**, then choose **Save and continue**.
 
-A separate browser opens on the login page. You can explore before recording.
+A separate browser opens there and the practice app shows its login page. You can explore
+before recording.
 If already signed in, use **Account menu → Sign out** first. Leave case creation
 until the final review.
 
@@ -70,7 +71,7 @@ about values. It shows which ones are test data and which come from your vault.
 Each saved value fills its field once. The login submission is a separate action.
 If Atomy says your keychain is locked or can't be reached, follow its button first.
 [Saved values](saved-values.md) explains where they are kept and how to manage them. On a repeat walkthrough, **Use saved value**
-lets you select a compatible value already saved for this project and site.
+lets you select a compatible value already saved in this project.
 
 ## 3. Check the heading and take a screenshot
 
@@ -153,3 +154,18 @@ To repeat the recording, sign out in the target browser and start a new Case
 recording. Reuse the saved values and choose an unused test case ID. To restart
 Atomy, stop it with Ctrl+C, rerun the same start command and open the newly printed
 editor URL. Reopen `Login practice` and the saved case to test persistence.
+
+## 8. Run the same case somewhere else
+
+Start a second copy of the practice app, which stands in for SIT.
+
+```sh
+npm run fixtures:vite:sit
+```
+
+Open the **Environment** list at the top of the project, choose **Manage environments** and add
+`SIT` at `http://127.0.0.1:5175`. Go back and choose `SIT` in the list. `LOGIN-001` has no last
+run there. Click **Run** and choose the two values you already saved. The same case runs on the
+second address, because its steps say `/login` instead of a full address.
+
+Switch back to `LOCAL` and its own last run and history return.

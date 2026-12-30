@@ -28,6 +28,7 @@ import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { loginCase } from "../support/cases.js";
 import { readBatchWorkbook } from "../support/batch-workbook.js";
 import { readRunWorkbook } from "../support/run-workbook.js";
+import { useEnvironment } from "../support/environments.js";
 
 const CLI = resolve(process.cwd(), "packages/backend/dist/cli.js");
 
@@ -39,7 +40,7 @@ let caseUuid: string;
 
 function signedInValues(): void {
   editor.recorder.setCredentials({ username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password });
-  store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
+  useEnvironment(store, editor.workspaceId, `${VITE_URL}/login`);
 }
 
 async function openCaseHistory(page: Page, tcid: string): Promise<void> {
@@ -227,7 +228,8 @@ test("history filters find an earlier failure after the active revision moves (S
       revisionId,
       tcid: "HIST-001",
       caseName: "History",
-      environmentLabel: "Practice",
+      environmentId: editor.environmentId,
+      environmentLabel: "LOCAL",
       baseUrl: VITE_URL,
       startedAt,
       durationMs: 10,
@@ -279,7 +281,7 @@ async function launchAll(page: Page): Promise<void> {
 }
 
 async function batchSettled(page: Page, status: string): Promise<void> {
-  await expect.poll(() => store.listBatches(editor.workspaceId)[0]?.status, { timeout: 40_000 }).toBe(status);
+  await expect.poll(() => store.listBatches(editor.workspaceId, editor.environmentId)[0]?.status, { timeout: 40_000 }).toBe(status);
   await expect(page.getByRole("group", { name: "Batch progress" })).toHaveCount(0);
 }
 
@@ -316,7 +318,7 @@ test("reopens a repeated block failure from a saved batch and returns to it (ST-
   await page.setViewportSize({ width: 1280, height: 720 });
   await launchAll(page);
   await batchSettled(page, "finished");
-  expect(store.listBatches(editor.workspaceId)[0]!.rows.map((row) => row.run?.reason)).toEqual(["expected x, observed someone", null]);
+  expect(store.listBatches(editor.workspaceId, editor.environmentId)[0]!.rows.map((row) => row.run?.reason)).toEqual(["expected x, observed someone", null]);
   const rows = page.getByRole("table", { name: "Batch rows" }).getByRole("row");
   await expect(rows).toHaveCount(3);
   await page.getByLabel("Show rows").selectOption("failed");
@@ -342,7 +344,7 @@ test("reopens a repeated block failure from a saved batch and returns to it (ST-
   await expect(page.getByRole("button", { name: "Open result A-FAIL" })).toBeFocused();
   await expect(page.getByLabel("Show rows")).toHaveValue("failed");
 
-  const cli = spawnSync(process.execPath, [CLI, "run", "--workspace", file, "--case", "A-FAIL", "--profile", VITE_URL, "--json"], { encoding: "utf8" });
+  const cli = spawnSync(process.execPath, [CLI, "run", "--workspace", file, "--case", "A-FAIL", "--environment", "LOCAL", "--json"], { encoding: "utf8" });
   expect(JSON.parse(cli.stdout)).toMatchObject({ outcome: "failed", counts: { failed: 1, passed: 0 } });
   await page.reload();
   await expect(page.getByRole("region", { name: "Batch result" })).toContainText("Rows: 1 Failed · 1 Passed");
@@ -366,7 +368,7 @@ test("cancels a running batch and keeps it with its project (ST-14.2, MVP-15)", 
   await expect(page.getByRole("button", { name: "Export results" })).toHaveCount(0);
   await page.getByRole("button", { name: "Open result A-PASS" }).click();
   await expectOutcome(page, "Passed");
-  await expect.poll(() => store.listBatches(editor.workspaceId)[0]?.rows.filter((row) => row.state === "completed").length, { timeout: 20_000 }).toBe(2);
+  await expect.poll(() => store.listBatches(editor.workspaceId, editor.environmentId)[0]?.rows.filter((row) => row.state === "completed").length, { timeout: 20_000 }).toBe(2);
   await expectOutcome(page, "Passed");
   await page.getByRole("button", { name: "Back to all results" }).click();
   await expect(progress).toContainText(/Running [CD]-SLOW/);
@@ -393,7 +395,7 @@ test("cancels a running batch and keeps it with its project (ST-14.2, MVP-15)", 
   const results = workbook.cases("Ungrouped");
   expect(results.map(([id]) => id)).toEqual(["A-PASS", "B-SLOW", "C-SLOW", "D-SLOW", "E-QUEUED"]);
   expect(results[4]![7]).toMatch(/^Not executed/);
-  expect(store.listWorkspaces().flatMap((project) => store.listBatches(project.id))).toHaveLength(1);
+  expect(store.listWorkspaces().flatMap((project) => store.listBatches(project.id, editor.environmentId))).toHaveLength(1);
 });
 
 test("a single run keeps its project until it is finished or cancelled (ST-22.3)", async ({ page }) => {
@@ -431,9 +433,9 @@ test("explains a batch whose process was killed and never resubmits it (ST-14.2)
   store.saveSelectionSuite(editor.workspaceId, { name: "Interrupted", caseUuids: [slow, queued] });
   const suiteId = store.listCases(editor.workspaceId, { kind: "suite" })[0]!.tcid;
   const other = store.createWorkspace("Untouched").id;
-  const child = spawn(process.execPath, [CLI, "run", "--workspace", file, "--project", "Practice", "--suite", suiteId, "--profile", VITE_URL]);
+  const child = spawn(process.execPath, [CLI, "run", "--workspace", file, "--project", "Practice", "--suite", suiteId, "--environment", "LOCAL"]);
   await expect
-    .poll(() => store.listBatches(editor.workspaceId)[0]?.rows[0]?.state, { timeout: 30_000 })
+    .poll(() => store.listBatches(editor.workspaceId, editor.environmentId)[0]?.rows[0]?.state, { timeout: 30_000 })
     .toBe("active");
   const exited = new Promise((done) => child.once("exit", done));
   child.kill("SIGKILL");
@@ -458,8 +460,8 @@ test("explains a batch whose process was killed and never resubmits it (ST-14.2)
   await page.getByRole("button", { name: /^Open run from/ }).click();
   await expect(page.locator("#run-reason")).toContainText("Start a new run");
   expect(store.listRuns(slow)).toHaveLength(1);
-  expect(store.listBatches(editor.workspaceId)).toHaveLength(1);
-  expect(store.listBatches(other)).toHaveLength(0);
+  expect(store.listBatches(editor.workspaceId, editor.environmentId)).toHaveLength(1);
+  expect(store.listBatches(other, editor.environmentId)).toHaveLength(0);
 });
 
 for (const { name, order } of [
@@ -484,7 +486,7 @@ for (const { name, order } of [
     await editor.stop();
     editor = await startEditor({ store });
 
-    const batch = store.listBatches(editor.workspaceId)[0]!;
+    const batch = store.listBatches(editor.workspaceId, editor.environmentId)[0]!;
     expect([batch.status, batch.cancelledDispatch]).toEqual(["cancelled", true]);
     expect(batch.rows.map((row) => row.run?.outcome)).toEqual(order.map((kind) => ({ quick: "passed", slow: "cancelled", queued: "not-executed" })[kind]));
 
@@ -593,7 +595,7 @@ test.describe("the last run inside a case's accordion (ST-27.1, MVP-15)", () => 
     });
     const active = store.readActive(passing)!;
     store.saveSnapshot(passing, { ...active, revisionId: randomUUID(), sections: [{ ...active.sections[0]!, steps: [OPEN, SHOWN] }] });
-    for (const path of store.latestRun(passing)!.steps.flatMap((step) => step.evidencePath ?? [])) rmSync(path);
+    for (const path of store.latestRun(passing, editor.environmentId)!.steps.flatMap((step) => step.evidencePath ?? [])) rmSync(path);
     await page.reload();
     await expandCase(page, "A-FAIL");
     await expect(steps(page, "A-FAIL")).toHaveCount(8);
@@ -612,7 +614,7 @@ test.describe("the last run inside a case's accordion (ST-27.1, MVP-15)", () => 
       const runId = randomUUID();
       store.recordRun({
         runId, caseUuid: uuid, revisionId: store.getCase(uuid)!.activeRevisionId!, tcid, caseName: tcid,
-        environmentLabel: "Practice", baseUrl: VITE_URL, startedAt: new Date().toISOString(), durationMs: 1,
+        environmentId: editor.environmentId, environmentLabel: "LOCAL", baseUrl: VITE_URL, startedAt: new Date().toISOString(), durationMs: 1,
         outcome: "blocked", reason: `${tcid} could not start`, datasetRowId: null, profile: null, blockPins: [],
         steps: [{ stepId: "open", occurrence: `${tcid}/open`, instruction: `Open ${tcid}.`, status: "unexecuted", durationMs: 0 }],
       });

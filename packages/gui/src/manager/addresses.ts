@@ -12,6 +12,7 @@ const PROJECT_PAGES: Readonly<Partial<Record<Page, string>>> = {
   cases: "cases",
   blocks: "blocks",
   suites: "suites",
+  environments: "environments",
   details: "details",
   values: "saved-values",
   data: "datasets",

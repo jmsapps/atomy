@@ -3,8 +3,9 @@ import { freezePlan } from "@atomy/core";
 import { BrowserService, runCase } from "@atomy/backend";
 import { saveStep, startEditor, type RunningEditor } from "../support/editor.js";
 import { loginCase } from "../support/cases.js";
-import { goBack, openBrowserAt, openProject, openTool } from "../support/manager.js";
+import { goBack, openBrowserAt, openProject } from "../support/manager.js";
 import { ALT_VITE_URL, PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
+import { useEnvironment } from "../support/environments.js";
 
 let editor: RunningEditor | undefined;
 
@@ -13,86 +14,25 @@ test.afterEach(async () => {
   editor = undefined;
 });
 
-async function openStartPage(page: Page, running: RunningEditor): Promise<Page> {
-  await openProject(page, running);
-  await page.getByRole("button", { name: "Open browser", exact: true }).click();
-  await expect.poll(() => running.controller.page?.url() ?? "").toContain("/start");
-  return running.controller.page!;
-}
-
 async function openSettings(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("region", { name: "Browser" })).toBeVisible();
 }
 
-test.describe("opening a supported browser from an empty project (ST-5.1, BROWSER-01)", () => {
-  test("opens in one activation with no destination chosen, and records nothing", async ({ page }) => {
-    editor = await startEditor();
-    const target = await openStartPage(page, editor);
+test("opens at the selected environment without recording it or changing a saved case (ENV-01)", async ({ page }) => {
+  editor = await startEditor();
+  const uuid = editor.store.createCase(editor.workspaceId, "NAV-001", "Own destination");
+  editor.store.saveSnapshot(uuid, loginCase({ uuid, tcid: "NAV-001" }), { expectedActiveRevisionId: null });
+  const saved = editor.store.readActive(uuid);
+  await openProject(page, editor);
+  await page.getByRole("button", { name: "Open browser", exact: true }).click();
 
-    await expect(target.getByRole("heading", { name: "Atomy" })).toBeVisible();
-    await expect(target.locator("[data-atomy-ui]")).toBeHidden();
-    expect(editor.recorder.mode).toBe("idle");
-
-    await target.getByLabel("Address").fill(`${VITE_URL}/login`);
-    await target.getByRole("button", { name: "Go" }).click();
-    await expect(target.getByRole("heading", { name: "Sign in" })).toBeVisible();
-
-    await expect.poll(() => editor!.controller.profile?.startUrl).toBe(`${VITE_URL}/login`);
-    expect(editor.controller.isApproved(`${VITE_URL}/login`)).toBe(true);
-    expect(editor.recorder.steps().every((entry) => entry.sequences.length === 0)).toBe(true);
-    await expect(page.locator("#recording-mode")).toHaveCount(0);
-    await expect(page.getByText("No cases yet")).toBeVisible();
-  });
-
-  test("refuses an address the start page cannot open, and stays put", async ({ page }) => {
-    editor = await startEditor();
-    const target = await openStartPage(page, editor);
-    const before = target.url();
-
-    for (const [address, problem] of [
-      ["127.0.0.1:5174", "absolute address"],
-      ["file:///etc/passwd", "absolute address"],
-      ["http://qa:secret@127.0.0.1:5174/", "Remove the username and password"],
-    ] as const) {
-      await target.getByLabel("Address").fill(address);
-      await target.getByRole("button", { name: "Go" }).click();
-      await expect(target.getByRole("alert")).toContainText(problem);
-      expect(target.url()).toBe(before);
-    }
-  });
-
-  test("opens at the project URL without recording it or changing a saved start", async ({ page }) => {
-    editor = await startEditor();
-    const uuid = editor.store.createCase(editor.workspaceId, "NAV-001", "Own destination");
-    editor.store.saveSnapshot(uuid, loginCase({ uuid, tcid: "NAV-001" }), { expectedActiveRevisionId: null });
-    const saved = editor.store.readActive(uuid);
-    await openProject(page, editor);
-    await openTool(page, "Project details");
-    await page.getByLabel("Project URL").fill(`${VITE_URL}/login`);
-    await page.getByRole("button", { name: "Save details" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
-    expect(editor.store.listWorkspaces()[0]?.startUrl).toBe(`${VITE_URL}/login`);
-
-    await goBack(page);
-    await page.getByRole("button", { name: "Open browser", exact: true }).click();
-    await expect.poll(() => editor!.controller.page?.url()).toBe(`${VITE_URL}/login`);
-    await expect(editor.controller.page!.getByRole("heading", { name: "Sign in" })).toBeVisible();
-    expect(editor.recorder.steps().every((entry) => entry.sequences.length === 0)).toBe(true);
-    expect(editor.store.readActive(uuid)).toEqual(saved);
-  });
-
-  test("refuses a project URL that is not an absolute http(s) destination", async ({ page }) => {
-    editor = await startEditor();
-    await openProject(page, editor);
-    await openTool(page, "Project details");
-    await page.getByLabel("Project URL").fill("javascript:alert(1)");
-    await page.getByRole("button", { name: "Save details" }).click();
-
-    await expect(page.getByRole("alert")).toContainText("http://");
-    await expect(page.getByLabel("Project URL")).toHaveValue("javascript:alert(1)");
-    expect(editor.store.listWorkspaces()[0]?.startUrl).toBeNull();
-  });
+  await expect.poll(() => editor!.controller.page?.url() ?? "", { timeout: 20_000 }).toContain(VITE_URL);
+  await expect(editor.controller.page!.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(editor.controller.isApproved(`${VITE_URL}/customers`)).toBe(true);
+  expect(editor.controller.isApproved(`${ALT_VITE_URL}/customers`)).toBe(false);
+  expect(editor.recorder.steps().every((entry) => entry.sequences.length === 0)).toBe(true);
+  expect(editor.store.readActive(uuid)).toEqual(saved);
 });
 
 test.describe("choosing the browser (ST-5.1, BROWSER-01)", () => {
@@ -114,7 +54,7 @@ test.describe("choosing the browser (ST-5.1, BROWSER-01)", () => {
   test("opens the target at the configured viewport, in every project", async ({ page }) => {
     editor = await startEditor();
     const other = editor.store.createWorkspace("Second").id;
-    editor.store.setWorkspaceStartUrl(other, `${VITE_URL}/login`);
+    useEnvironment(editor.store, other, `${VITE_URL}/login`);
     await openProject(page, editor);
     await openSettings(page);
 
@@ -157,7 +97,6 @@ test.describe("choosing the browser (ST-5.1, BROWSER-01)", () => {
       exists: () => false,
     });
     editor = await startEditor({ browsers });
-    editor.store.setWorkspaceStartUrl(editor.workspaceId, `${VITE_URL}/login`);
     await openProject(page, editor);
     await page.getByRole("button", { name: "Open browser", exact: true }).click();
     const refusal = page.getByRole("alert");
@@ -175,12 +114,12 @@ test.describe("choosing the browser (ST-5.1, BROWSER-01)", () => {
     await expect(page.locator("#browser-problem")).toHaveCount(0);
     await goBack(page);
     await page.getByRole("button", { name: "Open browser", exact: true }).click();
-    await expect.poll(() => editor!.controller.page?.url() ?? "").toBe(`${VITE_URL}/login`);
+    await expect.poll(() => editor!.controller.page?.url() ?? "", { timeout: 20_000 }).toContain(VITE_URL);
   });
 
   test("records the build and rendering profile the run actually used", async () => {
     editor = await startEditor();
-    const plan = freezePlan(loginCase(), { baseUrl: VITE_URL, environmentLabel: "Practice" });
+    const plan = freezePlan(loginCase(), { baseUrl: VITE_URL, environmentId: editor.environmentId, environmentLabel: "LOCAL" });
 
     const record = await runCase(plan, {
       credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password },

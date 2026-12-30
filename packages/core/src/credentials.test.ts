@@ -14,6 +14,7 @@ import {
   parseConnectionSource,
   valueRequest,
   type CredentialEntry,
+  type SavedValueEntry,
   type CredentialReference,
 } from "./credentials.js";
 
@@ -129,13 +130,22 @@ describe("choosing a saved value for what is missing (T-26)", () => {
     referenceId: ADMIN, valueId: "one", localName: "Password", role: "password", site: SITE, field: "Password", stored: true, ...changes,
   });
 
+  const value = (changes: Partial<SavedValueEntry>): SavedValueEntry => ({
+    valueId: "one", localName: "Password", role: "password", field: "Password", stored: true, connected: false, usedIn: [], ...changes,
+  });
+
   it("offers stored values of the same kind and marks the ones saved for another site", () => {
-    const { choices } = valueRequest("0", needed!, [
-      entry({ valueId: "here", localName: "Mine" }),
-      entry({ valueId: "elsewhere", localName: "Theirs", site: "https://other.example.test" }),
-      entry({ valueId: "gone", stored: false }),
-      entry({ valueId: "email", role: "username" }),
-    ]);
+    const { choices } = valueRequest(
+      "0",
+      needed!,
+      [entry({ valueId: "here" }), entry({ valueId: "elsewhere", site: "https://other.example.test" })],
+      [
+        value({ valueId: "here", localName: "Mine" }),
+        value({ valueId: "elsewhere", localName: "Theirs" }),
+        value({ valueId: "gone", stored: false }),
+        value({ valueId: "email", role: "username" }),
+      ],
+    );
     expect(choices).toEqual([
       { valueId: "here", localName: "Mine", savedFor: null },
       { valueId: "elsewhere", localName: "Theirs", savedFor: "https://other.example.test" },
@@ -143,11 +153,21 @@ describe("choosing a saved value for what is missing (T-26)", () => {
   });
 
   it("lists a value once when it is connected in several places", () => {
-    const { choices } = valueRequest("0", needed!, [
-      entry({ site: "https://other.example.test" }),
-      entry({ referenceId: "qa.password" }),
-    ]);
+    const { choices } = valueRequest(
+      "0",
+      needed!,
+      [entry({ site: "https://other.example.test" }), entry({ referenceId: "qa.password" })],
+      [value({})],
+    );
     expect(choices).toEqual([{ valueId: "one", localName: "Password", savedFor: null }]);
+  });
+
+  it("names the environments that use a value this one hasn't connected", () => {
+    const { choices } = valueRequest("0", needed!, [], [value({ usedIn: ["LOCAL", "SIT"] }), value({ valueId: "two", localName: "Spare" })]);
+    expect(choices).toEqual([
+      { valueId: "one", localName: "Password", savedFor: "LOCAL, SIT" },
+      { valueId: "two", localName: "Spare", savedFor: null },
+    ]);
   });
 
   it("counts only the required reference at the required site as connected", () => {

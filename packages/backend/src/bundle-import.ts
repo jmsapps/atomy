@@ -9,7 +9,7 @@ import {
 } from "@atomy/core";
 import type { AssetVault } from "./asset-vault.js";
 import { evaluateBundle, type BundleSession, type Settlement } from "./bundle-review.js";
-import { UNGROUPED } from "./definition-workbook.js";
+import { UNGROUPED } from "./report-selection.js";
 import { projectBasis } from "./project-bundle.js";
 import type { WorkspaceStore } from "./workspace-store.js";
 
@@ -126,9 +126,12 @@ function writeBundle(
       }
     }
 
+    const environments = review.environments.filter(({ outcome }) => outcome === "added").map(({ incoming }) => incoming);
+    for (const environment of environments) store.createEnvironment(workspaceId, environment, { reviewed: false });
+
     const named = (outcome: Settlement["outcome"]): readonly string[] =>
       settlements.filter((settlement) => settlement.outcome === outcome).map((settlement) => settlement.name);
-    const receipt = { added: named("added"), updated: named("updated"), combined: named("combined"), kept: named("kept") };
+    const receipt = { environments: environments.map(({ name }) => name), added: named("added"), updated: named("updated"), combined: named("combined"), kept: named("kept") };
     store.saveImportReceipt(session.id, JSON.stringify(receipt));
     return receipt;
   });

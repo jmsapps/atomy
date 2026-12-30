@@ -20,7 +20,8 @@ The examples use fixed data. Form edits, credentials, navigation, captures and r
 
 ### Details that matter during implementation
 
-- **Recording.** Open browser starts on the optional project URL or the Atomy address page. [Idle](index.html#idle) shows the site after navigation. Record starts capture. Ctrl+click or keyboard picking offers relevant actions. Save and fill fills one field. The analyst submits the form. A screenshot is a tick box on a check. A check and a step boundary are independent actions. The illustrated five operations belong to one numbered step.
+- **Recording.** Open browser starts on the selected environment's base URL. [Idle](index.html#idle) shows the site after navigation. Record starts capture. Ctrl+click or keyboard picking offers relevant actions. Save and fill fills one field. The analyst submits the form. A screenshot is a tick box on a check. A check and a step boundary are independent actions. The illustrated five operations belong to one numbered step.
+- **Environments.** Keep the Environment dropdown, the selected base URL and Open browser together at the top of the project. Manage environments is the last item in the dropdown. With none selected, ask for a choice where the base URL would be. Lock the dropdown while a recording is unfinished. Results, readiness and history follow the selection. Cases, blocks, suites and drafts do not. Removing an environment archives it unless Permanently delete is ticked.
 - **Saving.** Save as Block starts unchecked on every case step. Each choice stages one linked occurrence. Confirming a continuous step resumes capture. A step finished from Stop returns to final review. Editor-initiated insertions and replacements use REC-04. The optional View in Cases link illustrates returning to the manager. The case is already saved and runnable.
 - **Last run.** Expanding the case shows the full result below the existing management actions. Keep the existing Run history links and pill tooltip. Only a screenshot opens a modal. Ready means runnable. Failed refers to a previous run. A new approved case can run directly. Opening a failed check preserves the saved expectation. An unexpected Guest option is a failure, never an instruction to accept Guest. The wording warning illustrates a separate deliberate edit.
 - **Collections.** Only checkboxes select cases. Review selection inspects members. Run selected applies RUN-01 to those members. Save as suite names and stores the selection. The first publication, populated library and later shared-block examples use different snapshots. Their counts are examples, never constants.
@@ -46,6 +47,12 @@ The examples use fixed data. Form edits, credentials, navigation, captures and r
 - Open [the expanded case](index.html#expanded) and scroll through the inline table. Open a screenshot and press Escape to return to the same row. Compare a [pass](index.html#lastPassed), [earlier revision](index.html#lastStale), [unrun case](index.html#readyExpanded) and [missing values](index.html#missingExpanded). The existing [run detail](index.html#result) keeps Export this run. The mockup shows a failure excerpt. Preserve the full result in the app.
 - In the [Project menu](index.html#menu), open [Export project bundle](index.html#bundle). The four-case export and the 500-follower import are separate examples. The latter starts after choosing a file.
 - Open the [import preview](index.html#exchange), choose a [Login version](index.html#conflict) and then an [expectation](index.html#caseConflict). Check the [summary](index.html#confirmImport), go back and change a choice. Compare a [stale review](index.html#staleImport). Confirmation and downloads are illustrative. No project is changed.
+
+## T-28 walkthrough
+
+- Start with an [empty project](index.html#start) and open the browser. The [first environment](index.html#environmentFirst) needs a name and a base URL.
+- [Switch environment](index.html#environmentMenu) from the project header. [Manage environments](index.html#environments) holds edit and [remove](index.html#environmentRemove). [Other sites](index.html#environmentSite) are listed below, each ticked for the environments that use it. Ticking Permanently delete changes the button to Delete permanently and explains the loss.
+- The [export](index.html#bundle) lists active environments. The [import preview](index.html#exchange) says which are added and which stay as they are here.
 
 ## Try the two-step example
 

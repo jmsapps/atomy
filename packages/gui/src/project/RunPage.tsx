@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { useResultsDownload } from "../manager/useResultsDownload.js";
-import type { CaseRun } from "../manager/useRuns.js";
+import type { CaseRun, RunEnvironment } from "../manager/useRuns.js";
 import { RunResultPanel } from "../workspace/RunResultPanel.js";
 import { ToolPage } from "./ToolPage.js";
 
-export function RunPage({ run, running, paused, busy, back, vaultNotice, missingValues, onBack, onCancel, onResume, onAgain, onEditStep }: {
+export function RunPage({ run, environment, running, paused, busy, back, vaultNotice, missingValues, onBack, onCancel, onResume, onAgain, onEditStep }: {
   run: CaseRun;
+  environment: RunEnvironment | null;
   running: boolean;
   paused: string | null;
   busy: boolean;
@@ -21,10 +22,12 @@ export function RunPage({ run, running, paused, busy, back, vaultNotice, missing
   const { summary, target } = run;
   const active = running && !run.past;
   const { exporting, refusal, exportResults } = useResultsDownload();
+  const destination = summary === null ? environment : { name: summary.environmentLabel, baseUrl: summary.baseUrl };
   const facts = [
     target.tcid,
     ...(run.revisionNumber === null ? [] : [`v${run.revisionNumber}`]),
     ...(summary === null ? [] : [new Date(summary.startedAt).toLocaleString()]),
+    ...(destination === null ? [] : [destination.name, destination.baseUrl]),
   ];
 
   return (

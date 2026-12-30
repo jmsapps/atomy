@@ -105,6 +105,8 @@ label.check { font-weight: 400; }
 label.inline select { width: auto; }
 .picture-options { padding-left: 27px; }
 fieldset { padding: 0; border: 0; }
+.site-environments legend { padding: 0 0 8px; font-size: 14px; font-weight: 600; }
+.other-sites { margin-top: 16px; }
 .field { display: grid; gap: 5px; }
 .field-label { font-size: 14px; font-weight: 600; }
 
@@ -238,6 +240,10 @@ ul.notice { padding-left: 32px; }
 .bundle-counts dd { margin: 0; text-align: right; }
 
 .project-head > .split { margin-top: 12px; }
+.environment-bar { font-size: 14px; }
+.environment-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.environment-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.environment-row small { overflow-wrap: anywhere; }
 .tabs { display: flex; margin: 15px 0 20px; border-bottom: 1px solid #cfd9df; }
 .tabs button {
   flex: 1;
@@ -259,6 +265,7 @@ ul.notice { padding-left: 32px; }
   z-index: 5;
   top: calc(100% + 6px);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: max-content;
   min-width: 190px;
   max-width: 320px;
@@ -284,6 +291,7 @@ ul.notice { padding-left: 32px; }
   white-space: normal;
   text-align: left;
 }
+.menu-list button small { flex: 0 1000 auto; min-width: 72px; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .menu-list button:hover:enabled, .menu-list button:focus-visible { background: var(--wash); outline: none; }
 .menu-list button.danger { color: var(--danger); }
 .menu-list button.divided { position: relative; margin-top: 11px; }

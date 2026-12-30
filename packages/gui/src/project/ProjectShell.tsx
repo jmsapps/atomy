@@ -1,11 +1,10 @@
 import type { ProjectRow } from "@atomy/core";
 import type { ReactNode } from "react";
-import { Icon } from "../recorder/Icon.js";
 import { BackLink } from "../ui/BackLink.js";
 import { Menu } from "../ui/Menu.js";
 
 export type Collection = "cases" | "blocks" | "suites";
-export type Tool = "details" | "values" | "data" | "runs" | "import" | "export";
+export type Tool = "environments" | "details" | "values" | "data" | "runs" | "import" | "export";
 
 const TABS: readonly { id: Collection; label: string }[] = [
   { id: "cases", label: "Cases" },
@@ -22,13 +21,12 @@ const TOOLS: readonly { id: Tool; label: string }[] = [
   { id: "export", label: "Export project bundle" },
 ];
 
-export function ProjectShell({ project, current, recording, canOpenBrowser, onBack, onOpenBrowser, onTool, onTab, children }: {
+export function ProjectShell({ project, current, recording, environment, onBack, onTool, onTab, children }: {
   project: ProjectRow;
   current: Collection;
   recording: string | null;
-  canOpenBrowser: boolean;
+  environment: ReactNode;
   onBack(): void;
-  onOpenBrowser(): void;
   onTool(tool: Tool): void;
   onTab(tab: Collection): void;
   children: ReactNode;
@@ -42,12 +40,9 @@ export function ProjectShell({ project, current, recording, canOpenBrowser, onBa
           <div className="flex">
             {recording !== null && <span className="badge recording" id="recording-mode">{recording}</span>}
             <Menu label="Project" items={TOOLS.map(({ id, label }) => ({ label, onSelect: () => onTool(id) }))} />
-            <button type="button" id="open-browser" disabled={!canOpenBrowser} onClick={onOpenBrowser}>
-              <Icon name="browser" />
-              Open browser
-            </button>
           </div>
         </div>
+        {environment}
         <div className="tabs" role="tablist" aria-label="Project collections">
           {TABS.map(({ id, label }) => (
             <button
