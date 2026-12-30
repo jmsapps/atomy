@@ -8,6 +8,7 @@ import { openAt, saveStep, startEditor, stopRecording, type RunningEditor } from
 import {
   caseRow,
   editCase,
+  expandBlock,
   insertStep,
   openProject,
   saveCase,
@@ -205,7 +206,7 @@ test.describe("reviewing and publishing in the browser (ST-23.4, REC-03, MVP-02)
     await page.getByRole("button", { name: "Back to cases" }).click();
 
     await showCollection(page, "Blocks");
-    await page.getByRole("button", { name: "Edit Recovery", exact: true }).click();
+    await (await expandBlock(page, "Recovery")).getByRole("button", { name: "Edit Recovery" }).click();
     await stepRows(page).first().click();
     await wording.fill("Edited in the block");
     await recordCase("Fourth case");

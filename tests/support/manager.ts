@@ -122,6 +122,12 @@ export async function expandCase(page: Page, tcid: string): Promise<Locator> {
   return caseRow(page, tcid);
 }
 
+export async function expandBlock(page: Page, name: string): Promise<Locator> {
+  const toggle = page.getByRole("button", { name: `Details for ${name}`, exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  return page.locator("[data-block]").filter({ has: toggle });
+}
+
 export async function editCase(page: Page, tcid: string): Promise<void> {
   await expandCase(page, tcid);
   await page.getByRole("button", { name: `Edit ${tcid}`, exact: true }).click();

@@ -341,8 +341,8 @@ html:has(#cases) { scroll-padding: 90px 0 110px; }
 .status .warn-text { color: #794b01; text-decoration: underline; text-underline-offset: 3px; }
 .result { width: 132px; }
 .expanded { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 4px 20px 14px 47px; }
-.case-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.case-actions .link { margin-left: 8px; font-size: 13px; }
+.entry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.entry-actions .link { margin-left: 8px; font-size: 13px; }
 .archived { justify-self: start; font-size: 13px; }
 .bar {
   position: fixed;

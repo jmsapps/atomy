@@ -9,7 +9,6 @@ import {
 import { useState, type ReactNode } from "react";
 import { currentBlockNames } from "../editor/currentBlockNames.js";
 import { Icon } from "../recorder/Icon.js";
-import { Menu } from "../ui/Menu.js";
 import { caseCount, type Refusal } from "./CasesPage.js";
 import { ConfirmDelete } from "./ConfirmDelete.js";
 import { NameDialog } from "./NameDialog.js";
@@ -89,32 +88,6 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
                 <small>{stepCount(block)} · {usedByWording(block.users)}</small>
                 <button
                   type="button"
-                  className="secondary compact"
-                  aria-label={`Edit ${block.name}`}
-                  disabled={busy}
-                  onClick={() => onEdit(block)}
-                >
-                  Edit
-                </button>
-                <Menu
-                  label="More"
-                  name={`More for ${block.name}`}
-                  className="ghost compact"
-                  disabled={busy}
-                  items={[
-                    { label: "Rename", onSelect: () => setAsking({ kind: "rename", block }) },
-                    {
-                      label: "Delete",
-                      danger: true,
-                      divided: true,
-                      disabled: block.users.length > 0,
-                      ...(block.users.length > 0 ? { hint: "In use" } : {}),
-                      onSelect: () => setAsking({ kind: "delete", block }),
-                    },
-                  ]}
-                />
-                <button
-                  type="button"
                   className="ghost compact"
                   aria-label={`Details for ${block.name}`}
                   aria-expanded={open}
@@ -130,6 +103,9 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
                   usage={usage[block.uuid] ?? []}
                   upgrade={upgrade?.blockUuid === block.uuid ? upgrade : null}
                   busy={busy}
+                  onEdit={() => onEdit(block)}
+                  onRename={() => setAsking({ kind: "rename", block })}
+                  onDelete={() => setAsking({ kind: "delete", block })}
                   onUpgrade={(caseUuids) => onUpgrade(block, caseUuids)}
                 />
               )}
@@ -161,12 +137,15 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
   );
 }
 
-function BlockDetails({ block, blocks, usage, upgrade, busy, onUpgrade }: {
+function BlockDetails({ block, blocks, usage, upgrade, busy, onEdit, onRename, onDelete, onUpgrade }: {
   block: BlockSummary;
   blocks: readonly BlockSummary[];
   usage: readonly BlockUsageEntry[];
   upgrade: BlockUpgradedEvent | null;
   busy: boolean;
+  onEdit(): void;
+  onRename(): void;
+  onDelete(): void;
   onUpgrade(caseUuids: readonly string[]): void;
 }): ReactNode {
   const [chosen, setChosen] = useState<readonly string[]>([]);
@@ -175,6 +154,22 @@ function BlockDetails({ block, blocks, usage, upgrade, busy, onUpgrade }: {
 
   return (
     <div className="block-details stack">
+      <div className="entry-actions">
+        <button type="button" className="compact" aria-label={`Edit ${block.name}`} disabled={busy} onClick={onEdit}>
+          Edit
+        </button>
+        <button type="button" className="ghost compact" disabled={busy} onClick={onRename}>
+          Rename
+        </button>
+        <button
+          type="button"
+          className="ghost compact danger"
+          disabled={busy || block.users.length > 0}
+          onClick={onDelete}
+        >
+          Delete
+        </button>
+      </div>
       <div className="cols">
         <div>
           <h3>What it does</h3>

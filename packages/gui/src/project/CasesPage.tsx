@@ -246,7 +246,7 @@ export function CasesPage(props: CasesPageProps): ReactNode {
         {open && (
           <div className="expanded">
             {!row.archived && props.valuesNotice(row.uuid)}
-            <div className="case-actions">
+            <div className="entry-actions">
               <button
                 type="button"
                 className="compact"

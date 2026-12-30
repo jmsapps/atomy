@@ -18,6 +18,7 @@ import { openAt, publishCase, reviewStep, startEditor, stopRecording, type Runni
 import {
   clickStep,
   editCase,
+  expandBlock,
   expandCase,
   expectOutcome,
   goBack,
@@ -114,7 +115,7 @@ test("discarding block changes restores the saved block and stays in the editor"
   });
   await openProject(page, editor);
   await showCollection(page, "Blocks");
-  await page.getByRole("button", { name: "Edit Recovery options" }).click();
+  await (await expandBlock(page, "Recovery options")).getByRole("button", { name: "Edit Recovery options" }).click();
   await expect(stepRows(page)).toHaveCount(2);
   await expect(page.locator("#discard-changes")).toHaveCount(0);
   await stepRows(page).first().click();
@@ -128,7 +129,7 @@ test("discarding block changes restores the saved block and stays in the editor"
   await expect(page.locator("#discard-changes")).toHaveCount(0);
   await goBack(page);
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Edit Recovery options" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Details for Recovery options" })).toBeVisible();
   expect(store.history(uuid)).toHaveLength(1);
 });
 

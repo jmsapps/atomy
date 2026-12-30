@@ -115,10 +115,12 @@ const SOURCE = String.raw`
     return ROLE_FOR_TAG[element.tagName] || undefined;
   };
 
+  const tidy = (text) => (text || "").replace(/\s+/g, " ").trim();
+
   const captionOf = (label) => {
     const copy = label.cloneNode(true);
     for (const control of copy.querySelectorAll("select, input, textarea, button, script, style")) control.remove();
-    return (copy.textContent || "").replace(/\\s+/g, " ").trim();
+    return tidy(copy.textContent);
   };
 
   const labelTextFor = (element) => {
@@ -138,14 +140,54 @@ const SOURCE = String.raw`
     return undefined;
   };
 
+  const drawnText = (element, position) => {
+    const drawn = /^"(.*)"$/.exec(getComputedStyle(element, position).content);
+    return drawn ? drawn[1] : "";
+  };
+
+  const contentText = (element) =>
+    drawnText(element, "::before") + [...element.childNodes].map(spokenPart).join("") + drawnText(element, "::after");
+
+  const spokenPart = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || "";
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const style = getComputedStyle(node);
+    if (node.getAttribute("aria-hidden") === "true" || style.display === "none" || style.visibility === "hidden") return "";
+    if (node.matches("select, input, textarea, script, style")) return "";
+    const replacement = node.getAttribute("aria-label") || node.getAttribute("alt") ||
+      (node.matches("svg") ? (node.querySelector("title") || {}).textContent : "");
+    const text = replacement || contentText(node);
+    return style.display === "inline" ? text : " " + text + " ";
+  };
+
+  const spokenText = (element) => tidy(element.getAttribute("aria-label") || contentText(element));
+
+  const spokenLabel = (element) => {
+    const owners = (element.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)).filter(Boolean);
+    if (owners.length > 0) return tidy(owners.map(spokenText).join(" "));
+    return tidy(element.getAttribute("aria-label")) || tidy([...(element.labels || [])].map(spokenText).join(" "));
+  };
+
+  const ROLES_NAMED_BY_CONTENT = [
+    "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox",
+    "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem",
+  ];
+  const FORM_ROLES = ["textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider"];
+
+  const isNamedByRole = (role) => ROLES_NAMED_BY_CONTENT.includes(role) || FORM_ROLES.includes(role);
+
   const nameFor = (element) => {
-    const label = labelTextFor(element);
+    const role = roleOf(element);
+    const label = role ? spokenLabel(element) : labelTextFor(element);
     if (label) return label;
     if (isButtonInput(element)) return captionOfButtonInput(element) || undefined;
-    const text = (element.textContent || "").trim();
+    const text = ROLES_NAMED_BY_CONTENT.includes(role)
+      ? spokenText(element)
+      : FORM_ROLES.includes(role) ? "" : (element.textContent || "").trim();
     if (text && text.length <= 120) return text;
-    const placeholder = element.getAttribute("placeholder");
-    return placeholder ? placeholder.trim() : undefined;
+    if (!isNamedByRole(role)) return undefined;
+    return tidy(element.getAttribute("title")) || tidy(element.getAttribute("placeholder")) || undefined;
   };
 
   // REC-02: report how many elements the proposed locator matches right now.
@@ -161,14 +203,8 @@ const SOURCE = String.raw`
     return count || 1;
   };
 
-  const ROLES_NAMED_BY_CONTENT = [
-    "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox",
-    "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem",
-  ];
-  const FORM_ROLES = ["textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider"];
-
-  const isFoundByText = (role, name, label) =>
-    !!role && !!name && !label && !ROLES_NAMED_BY_CONTENT.includes(role) && !FORM_ROLES.includes(role);
+  const isFoundByText = (element, role, name) =>
+    !!role && !!name && !isNamedByRole(role) && !spokenLabel(element);
 
   const describe = (element) => {
     if (!element || element.nodeType !== 1) return undefined;
@@ -180,7 +216,7 @@ const SOURCE = String.raw`
       tag: element.tagName.toLowerCase(),
       matchCount: countMatches(element, role, name),
     };
-    if (role && !isFoundByText(role, name, label)) description.role = role;
+    if (role && !isFoundByText(element, role, name)) description.role = role;
     if (name) description.name = name;
     if (label) description.label = label;
     if (element.tagName === "INPUT") description.inputType = (element.type || "text").toLowerCase();
@@ -209,8 +245,7 @@ const SOURCE = String.raw`
       const role = node.getAttribute("role") || CONTAINER_ROLES[node.tagName];
       if (!role) continue;
       const legend = node.tagName === "FIELDSET" ? node.querySelector("legend") : null;
-      const owner = document.getElementById(node.getAttribute("aria-labelledby") || "");
-      const name = (node.getAttribute("aria-label") || (owner || legend || {}).textContent || "").trim();
+      const name = spokenLabel(node) || (legend ? spokenText(legend) : "");
       if (name && name.length <= 120) found.push({ role: role, name: name });
     }
     return found;

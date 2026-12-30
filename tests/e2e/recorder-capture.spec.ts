@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { bridgeFor, instrumentationSource, runCase } from "@atomy/backend";
+import { bridgeFor, instrumentationSource, locatorFor, runCase } from "@atomy/backend";
 import { draftFromRecording, draftToDefinition, freezePlan, type CaseDefinition } from "@atomy/core";
 import { randomUUID } from "node:crypto";
 import { capturedSummaries, openRecorderTarget, stepSummaries, type RecorderHarness } from "../support/recorder.js";
@@ -161,6 +161,54 @@ test.describe("safe ordered capture (ST-5.1)", () => {
     for (const target of targets) {
       await expect(page.getByRole(target!.role as "button", { name: target!.name!, exact: true })).toHaveCount(1);
     }
+  });
+
+  test("names elements the way the browser does, so a hidden or drawn mark cannot break replay", async () => {
+    harness = await openRecorderTarget(`${VITE_URL}/login`);
+    const { page, session } = harness;
+    await page.evaluate(() => {
+      document.body.innerHTML = `
+        <style>.drawn::after { content: " *" } .gone { display: none }</style>
+        <form onsubmit="return false" style="padding: 240px 40px">
+          <label for="city">City <span aria-hidden="true">*</span></label><input id="city">
+          <label class="drawn" for="town">Town</label><input id="town">
+          <label>Region<span class="gone"> (required)</span> <input id="region"></label>
+          <span id="first">Post</span><span id="second">code <i aria-hidden="true">*</i></span>
+          <input id="code" aria-labelledby="first second" aria-label="Ignored">
+          <button type="button" id="save">Save <span aria-hidden="true">✓</span></button>
+          <button type="button" id="find"><img alt="Find" width="20" height="20"></button>
+          <button type="button" id="help" title="Help"></button>
+          <button type="button" id="card" style="padding: 20px"><div>Ada</div><div>Admin</div></button>
+          <button type="button" id="details" aria-label="Details"><i title="More" style="display: block; width: 20px; height: 20px"></i></button>
+          <input id="note" title="Note" placeholder="Write here">
+          <label for="branch">Branch <button type="button">Clear</button></label><input id="branch">
+          <p id="total">Total <span aria-hidden="true">*</span></p>
+        </form>`;
+    });
+    await session.start(page);
+    for (const id of ["city", "town", "region", "code", "note", "branch"]) await page.locator(`#${id}`).fill(`${id} value`);
+    for (const id of ["save", "find", "help", "details"]) await page.locator(`#${id}`).click();
+    await page.locator("#card").click({ position: { x: 5, y: 5 } });
+    await page.locator("#total").click();
+
+    const targetsSoFar = () => session.steps().flatMap(({ step }) => step.target ?? []);
+    await expect.poll(() => targetsSoFar().length).toBe(12);
+    const targets = targetsSoFar();
+    expect(targets.map(({ role, name }) => [role, name])).toEqual([
+      ["textbox", "City"],
+      ["textbox", "Town *"],
+      ["textbox", "Region"],
+      ["textbox", "Post code"],
+      ["textbox", "Note"],
+      ["textbox", "Branch Clear"],
+      ["button", "Save"],
+      ["button", "Find"],
+      ["button", "Help"],
+      ["button", "Details"],
+      ["button", "Ada Admin"],
+      [undefined, "Total *"],
+    ]);
+    for (const target of targets) await expect(locatorFor(page, target)).toHaveCount(1);
   });
 
   test("never carries a credential, a keystroke or pasted text in an event", async () => {
