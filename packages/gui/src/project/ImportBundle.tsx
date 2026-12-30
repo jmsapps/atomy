@@ -384,7 +384,7 @@ function tallies({ unchanged, changes, newerHere, archivedHere, keptSeparate }: 
     ["Updated", effects("updated")],
     ["Automatic combinations", effects("combined")],
     ["Already newer here", items(newerHere)],
-    ["Archived here", items(archivedHere)],
+    ["Archived or deleted here", items(archivedHere)],
     ["Kept separate earlier", items(keptSeparate)],
   ] as const).filter(([, value]) => value !== "");
 }

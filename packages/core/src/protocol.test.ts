@@ -39,6 +39,14 @@ describe("command parsing", () => {
     expect(parseCommand({ id: "5", body: { type: "delete-project" } })).toBeNull();
   });
 
+  it("requires a block to rename or delete one", () => {
+    const rename = { type: "rename-block", blockUuid: "b-1", name: "Log in" };
+    expect(parseCommand({ id: "5", body: rename })?.body).toEqual(rename);
+    expect(parseCommand({ id: "5", body: { type: "rename-block", blockUuid: "b-1" } })).toBeNull();
+    expect(parseCommand({ id: "5", body: { type: "delete-block", blockUuid: "b-1" } })?.body).toEqual({ type: "delete-block", blockUuid: "b-1" });
+    expect(parseCommand({ id: "5", body: { type: "delete-block" } })).toBeNull();
+  });
+
   it("accepts a site only with the environments that use it", () => {
     const body = { type: "save-site", site: "https://login.example.test", replaces: null, environmentIds: ["env-1", "env-2"] };
     expect(parseCommand({ id: "5", body: { ...body, evaluate: "x" } })?.body).toEqual(body);

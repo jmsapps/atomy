@@ -1,3 +1,4 @@
+import type { BlockDefinition } from "./blocks.js";
 import { manualSteps } from "./manual.js";
 import { describe, expect, it } from "vitest";
 import {
@@ -7,7 +8,7 @@ import {
   instructionFor,
   isOverrideStale,
   updateStep,
-  type CaseDraft, type NewStep,
+  type CaseDraft, type NewStep, type Step,
 } from "./case-draft.js";
 import {
   INCOMPLETE_REASONS,
@@ -53,6 +54,22 @@ describe("instruction rows", () => {
     const rows = manualSteps(updateStep(draft, "goto-step", { enabled: false }));
     expect(rows).toHaveLength(3);
     expect(rows[0]?.enabled).toBe(false);
+  });
+
+  it("names blocks as they are called now, at every level", () => {
+    const check = (id: string): Step =>
+      ({ id, kind: "assert", enabled: true, operator: "visible", target: { role: "heading", name: id } });
+    const use = (id: string): Step =>
+      ({ id: `use-${id}`, kind: "block", enabled: true, occurrenceId: `use-${id}`, blockRef: { uuid: id, revisionId: id, name: "Old name" } });
+    const block = (id: string, name: string, steps: readonly Step[]): BlockDefinition =>
+      ({ schemaVersion: 2, kind: "block", uuid: id, id, name, revisionId: id, inputs: [], steps });
+    const blocks = [block("inner", "Fill the form", [check("a"), check("b")]), block("outer", "Sign up", [use("inner"), check("c")])];
+    const draft = insertStep(createDraft("Join"), "steps", use("outer")).draft;
+    const rows = manualSteps(draft, (binding) => blocks.find(({ uuid }) => uuid === binding.uuid) ?? null);
+    expect(rows.map(({ instruction }) => instruction).filter((text) => text.startsWith("Run"))).toEqual([
+      "Run the block “Sign up”.",
+      "Run the block “Fill the form”.",
+    ]);
   });
 });
 

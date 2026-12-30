@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Icon } from "../recorder/Icon.js";
 import { Menu } from "../ui/Menu.js";
 import type { Workspace } from "../workspace/useWorkspace.js";
+import { currentBlockNames } from "./currentBlockNames.js";
 
 export interface BlockChild {
   readonly occurrenceId: string;
@@ -93,6 +94,8 @@ export function StepList(props: StepListProps): ReactNode {
     return { badge: count === undefined ? "Block" : `Block · ${count} ${count === 1 ? "step" : "steps"}` };
   };
 
+  const named = currentBlockNames(blocks);
+
   const operationRows = (step: NumberedStep, operation: Step, number: string, nested: boolean, enabled: boolean): readonly Row[] => {
     const occurrenceId = occurrenceOf(operation);
     const open = occurrenceId === null ? undefined : opened.includes(occurrenceId);
@@ -102,7 +105,7 @@ export function StepList(props: StepListProps): ReactNode {
     const row: Row = {
       key: operation.id,
       number,
-      text: nested ? instructionFor(operation) : instructionText(step.instruction, step.operations),
+      text: nested ? instructionFor(named(operation)) : instructionText(step.instruction, step.operations.map(named)),
       instructionId: step.instruction.id,
       operation,
       nested,
@@ -142,7 +145,7 @@ export function StepList(props: StepListProps): ReactNode {
         const parent: Row = {
           key: step.instruction.id,
           number: `${step.number}`,
-          text: instructionText(step.instruction, step.operations),
+          text: instructionText(step.instruction, step.operations.map(named)),
           instructionId: step.instruction.id,
           operation: null,
           nested: false,

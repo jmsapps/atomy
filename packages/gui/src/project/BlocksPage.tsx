@@ -1,7 +1,18 @@
-import { instructionFor, type BlockSummary, type BlockUpgradedEvent, type BlockUsageEntry, type Step } from "@atomy/core";
+import {
+  instructionFor,
+  type BlockSummary,
+  type BlockUpgradedEvent,
+  type BlockUsageEntry,
+  type BlockUser,
+  type Step,
+} from "@atomy/core";
 import { useState, type ReactNode } from "react";
+import { currentBlockNames } from "../editor/currentBlockNames.js";
 import { Icon } from "../recorder/Icon.js";
-import { caseCount } from "./CasesPage.js";
+import { Menu } from "../ui/Menu.js";
+import { caseCount, type Refusal } from "./CasesPage.js";
+import { ConfirmDelete } from "./ConfirmDelete.js";
+import { NameDialog } from "./NameDialog.js";
 
 const SEARCHABLE_FROM = 9;
 
@@ -10,7 +21,25 @@ function stepCount(block: BlockSummary): string {
   return `${count} ${count === 1 ? "step" : "steps"}`;
 }
 
-export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, onEdit, onUpgrade }: {
+function usedByWording(users: readonly BlockUser[]): string {
+  const cases = users.filter((user) => user.kind === "case" && !user.unsaved).length;
+  const blocks = users.filter((user) => user.kind === "block").length;
+  const drafts = users.filter((user) => user.unsaved).length;
+  const parts = [
+    ...(cases > 0 || users.length === 0 ? [caseCount(cases)] : []),
+    ...(blocks > 0 ? [`${blocks} ${blocks === 1 ? "block" : "blocks"}`] : []),
+    ...(drafts > 0 ? [`unsaved changes in ${caseCount(drafts)}`] : []),
+  ];
+  return `Used by ${parts.join(", ")}`;
+}
+
+function userNote({ kind, unsaved, archived }: BlockUser): string | null {
+  if (kind === "block") return "Block";
+  if (unsaved) return "Unsaved changes";
+  return archived ? "Archived" : null;
+}
+
+export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, onEdit, onUpgrade, onRename, onDelete }: {
   blocks: readonly BlockSummary[];
   usage: Readonly<Record<string, readonly BlockUsageEntry[]>>;
   upgrade: BlockUpgradedEvent | null;
@@ -19,8 +48,12 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
   onExpand(blockUuid: string | null): void;
   onEdit(block: BlockSummary): void;
   onUpgrade(block: BlockSummary, caseUuids: readonly string[]): void;
+  onRename(blockUuid: string, name: string): Promise<Refusal>;
+  onDelete(blockUuid: string): Promise<Refusal>;
 }): ReactNode {
   const [query, setQuery] = useState("");
+  const [asking, setAsking] = useState<{ readonly kind: "rename" | "delete"; readonly block: BlockSummary } | null>(null);
+  const stop = (): void => setAsking(null);
 
   if (blocks.length === 0) {
     return (
@@ -53,7 +86,7 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
             <li key={block.uuid} data-block={block.uuid}>
               <div className="row">
                 <strong className="grow">{block.name}</strong>
-                <small>{stepCount(block)} · Used by {caseCount(block.usedBy)}</small>
+                <small>{stepCount(block)} · {usedByWording(block.users)}</small>
                 <button
                   type="button"
                   className="secondary compact"
@@ -63,6 +96,23 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
                 >
                   Edit
                 </button>
+                <Menu
+                  label="More"
+                  name={`More for ${block.name}`}
+                  className="ghost compact"
+                  disabled={busy}
+                  items={[
+                    { label: "Rename", onSelect: () => setAsking({ kind: "rename", block }) },
+                    {
+                      label: "Delete",
+                      danger: true,
+                      divided: true,
+                      disabled: block.users.length > 0,
+                      ...(block.users.length > 0 ? { hint: "In use" } : {}),
+                      onSelect: () => setAsking({ kind: "delete", block }),
+                    },
+                  ]}
+                />
                 <button
                   type="button"
                   className="ghost compact"
@@ -76,6 +126,7 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
               {open && (
                 <BlockDetails
                   block={block}
+                  blocks={blocks}
                   usage={usage[block.uuid] ?? []}
                   upgrade={upgrade?.blockUuid === block.uuid ? upgrade : null}
                   busy={busy}
@@ -86,12 +137,33 @@ export function BlocksPage({ blocks, usage, upgrade, expanded, busy, onExpand, o
           );
         })}
       </ul>
+      {asking?.kind === "rename" && (
+        <NameDialog
+          title="Rename block"
+          label="Block name"
+          name={asking.block.name}
+          action="Rename"
+          onClose={stop}
+          onSave={(name) => onRename(asking.block.uuid, name)}
+        />
+      )}
+      {asking?.kind === "delete" && (
+        <ConfirmDelete
+          title="Delete block?"
+          action="Delete block"
+          onClose={stop}
+          onDelete={() => onDelete(asking.block.uuid)}
+        >
+          <p>Nothing uses “{asking.block.name}”. Past runs and earlier versions of cases that used it still work.</p>
+        </ConfirmDelete>
+      )}
     </div>
   );
 }
 
-function BlockDetails({ block, usage, upgrade, busy, onUpgrade }: {
+function BlockDetails({ block, blocks, usage, upgrade, busy, onUpgrade }: {
   block: BlockSummary;
+  blocks: readonly BlockSummary[];
   usage: readonly BlockUsageEntry[];
   upgrade: BlockUpgradedEvent | null;
   busy: boolean;
@@ -99,22 +171,26 @@ function BlockDetails({ block, usage, upgrade, busy, onUpgrade }: {
 }): ReactNode {
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const behind = usage.filter((entry) => entry.behind && entry.occurrences.some((use) => !use.follows));
+  const named = currentBlockNames(blocks);
 
   return (
     <div className="block-details stack">
       <div className="cols">
         <div>
           <h3>What it does</h3>
-          <ol>{(block.steps as readonly Step[]).map((step) => <li key={step.id}>{instructionFor(step)}</li>)}</ol>
+          <ol>{(block.steps as readonly Step[]).map((step) => <li key={step.id}>{instructionFor(named(step))}</li>)}</ol>
         </div>
         <div>
           <h3>Used by</h3>
-          {usage.length === 0 ? (
-            <small>No case uses this block yet.</small>
+          {block.users.length === 0 ? (
+            <small>Nothing uses this block yet.</small>
           ) : (
             <ul className="members">
-              {usage.map((entry) => (
-                <li key={entry.caseUuid}><span className="id">{entry.tcid}</span>{entry.name}</li>
+              {block.users.map((user) => (
+                <li key={user.uuid}>
+                  {user.kind === "case" && <span className="id">{user.id}</span>}
+                  {user.name} <small>{userNote(user)}</small>
+                </li>
               ))}
             </ul>
           )}

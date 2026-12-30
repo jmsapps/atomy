@@ -411,6 +411,27 @@ describe("importing into another project", () => {
     expect(theirs.steps("Orders")).toEqual(["a3"]);
   });
 
+  it("leaves a deleted block out of the export, asks before bringing it back, and restores it when a case needs it", async () => {
+    const login = mine.block("BLK-LOGIN", "Login", [sees("a")]);
+    await theirs.receive(mine);
+    const here = theirs.named("Login", "block").uuid;
+    theirs.case("C-1", "Other", [sees("other")]);
+    theirs.store.deleteBlock(here);
+    expect(bundleContents(theirs.source).blocks).toEqual([]);
+
+    mine.editBlock(login, [sees("a", "a2")]);
+    const session = await theirs.open((await mine.export()).bytes);
+    expect(theirs.review(session).decisions).toMatchObject([
+      { name: "Login", context: "You deleted this block, and it has changed in the bundle.", current: { action: "Keep it deleted" } },
+    ]);
+    theirs.import(session, theirs.answer(session, { Login: "current" }));
+    expect(theirs.store.getCase(here)!.archived).toBe(true);
+
+    mine.case("C-2", "Orders", [uses(mine, login)]);
+    await theirs.receive(mine);
+    expect(theirs.store.getCase(here)!.archived).toBe(false);
+  });
+
   it("binds ten cases to the login block here with one answer, and does not ask again", async () => {
     const login = mine.block("BLK-LOGIN", "Login", [sees("their-login")]);
     for (let index = 0; index < 10; index += 1) mine.case(`C-${index}`, `Case ${index}`, [uses(mine, login), sees(`check-${index}`)]);

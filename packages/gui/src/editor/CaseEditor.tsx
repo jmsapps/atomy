@@ -65,6 +65,7 @@ function unsavedBlock(block: BlockDefinition): BlockSummary {
     inputs: block.inputs,
     steps: block.steps,
     usedBy: 0,
+    users: [],
     definition: block,
     revisions: [],
   };
@@ -312,7 +313,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
         <ExtractionPane
           workspace={workspace}
           chosen={pane.stepIds}
-          blockNames={blocks.map((block) => block.name)}
+          blocks={blocks}
           busy={server.busy}
           onExtract={extract}
           onCancel={() => setPane(SELECTION)}
@@ -360,6 +361,7 @@ export function CaseEditor(props: CaseEditorProps): ReactNode {
         workspace={workspace}
         step={selectedStep}
         operation={selected}
+        blocks={blocks}
         values={values}
         blockDetails={
           reference?.kind === "block" && (

@@ -379,6 +379,8 @@ export interface FillFieldsCommand {
 
 export type CommandBody =
   | RenameCaseCommand
+  | RenameBlockCommand
+  | DeleteBlockCommand
   | DescribeProjectCommand
   | CloseTargetCommand
   | OpenBrowserCommand
@@ -706,6 +708,17 @@ export interface RenameCaseCommand {
   readonly name: string;
 }
 
+export interface RenameBlockCommand {
+  readonly type: "rename-block";
+  readonly blockUuid: string;
+  readonly name: string;
+}
+
+export interface DeleteBlockCommand {
+  readonly type: "delete-block";
+  readonly blockUuid: string;
+}
+
 export interface DescribeProjectCommand {
   readonly type: "describe-project";
   readonly projectId: string;
@@ -956,6 +969,15 @@ export interface BlockInputSummary {
   readonly default?: string;
 }
 
+export interface BlockUser {
+  readonly uuid: string;
+  readonly id: string;
+  readonly kind: "case" | "block";
+  readonly name: string;
+  readonly archived: boolean;
+  readonly unsaved: boolean;
+}
+
 export interface BlockSummary {
   readonly uuid: string;
   readonly id: string;
@@ -966,6 +988,7 @@ export interface BlockSummary {
   /** BLK-01: the steps, so the editor can preview them with values bound. */
   readonly steps: unknown;
   readonly usedBy: number;
+  readonly users: readonly BlockUser[];
   readonly definition: unknown;
   readonly revisions: readonly { readonly revisionId: string; readonly number: number }[];
 }
@@ -1361,6 +1384,16 @@ export function parseCommand(raw: unknown): Command | null {
   if (type === "rename-case" || type === "move-case-to-new-group") {
     if (typeof record["caseUuid"] !== "string" || typeof record["name"] !== "string") return null;
     return { id, body: { type, caseUuid: record["caseUuid"], name: record["name"] } };
+  }
+
+  if (type === "rename-block") {
+    if (typeof record["blockUuid"] !== "string" || typeof record["name"] !== "string") return null;
+    return { id, body: { type, blockUuid: record["blockUuid"], name: record["name"] } };
+  }
+
+  if (type === "delete-block") {
+    const blockUuid = record["blockUuid"];
+    return typeof blockUuid === "string" ? { id, body: { type, blockUuid } } : null;
   }
 
   if (type === "describe-project") {

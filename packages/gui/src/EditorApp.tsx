@@ -461,6 +461,8 @@ export function EditorApp(): ReactNode {
             caseUuids,
           })
         }
+        onRename={(blockUuid, name) => attempt({ type: "rename-block", blockUuid, name })}
+        onDelete={(blockUuid) => attempt({ type: "delete-block", blockUuid })}
       />
     );
   };

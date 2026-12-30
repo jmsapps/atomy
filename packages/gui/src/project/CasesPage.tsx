@@ -6,6 +6,8 @@ import { Icon } from "../recorder/Icon.js";
 import { VerdictBadge } from "../ui/Badge.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Menu } from "../ui/Menu.js";
+import { ConfirmDelete } from "./ConfirmDelete.js";
+import { NameDialog } from "./NameDialog.js";
 import { SuiteDialog } from "./SuitesPage.js";
 
 export interface CasesView {
@@ -578,86 +580,29 @@ function Readiness({ row, needs, vault, expanded, onFix, onShow }: {
   );
 }
 
-function NameDialog({ title, label, name, action, onClose, onSave }: {
-  title: string;
-  label: string;
-  name: string;
-  action: string;
-  onClose(): void;
-  onSave(name: string): Promise<Refusal>;
-}): ReactNode {
-  const [value, setValue] = useState(name);
-  const [error, setError] = useState<Refusal>(null);
-  return (
-    <Dialog title={title} onClose={onClose}>
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (value.trim() === "") return;
-          void onSave(value.trim()).then((refusal) => (refusal === null ? onClose() : setError(refusal)));
-        }}
-      >
-        <label>
-          {label}
-          <input name="new-name" type="text" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} />
-        </label>
-        {error !== null && <p className="error" role="alert">{error}</p>}
-        <div className="split">
-          <button type="button" className="ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={value.trim() === "" || value.trim() === name}>{action}</button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
 function DeleteDialog({ row, suites, onClose, onDelete }: {
   row: LibraryCaseRow;
   suites: CollectionsEvent["suites"];
   onClose(): void;
   onDelete(): Promise<Refusal>;
 }): ReactNode {
-  const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState<Refusal>(null);
   const holding = suites.filter((suite) => suite.entries.some((entry) => entry.caseUuid === row.uuid));
   const emptied = holding.filter((suite) => suite.entries.every((entry) => entry.caseUuid === row.uuid));
   const kept = holding.filter((suite) => !emptied.includes(suite));
   const names = (listed: CollectionsEvent["suites"]): string => listed.map((suite) => `“${suite.name}”`).join(", ");
   return (
-    <Dialog title={`Delete ${row.tcid}?`} onClose={onClose}>
-      <div className="stack">
+    <ConfirmDelete title={`Delete ${row.tcid}?`} action="Delete case" onClose={onClose} onDelete={onDelete}>
+      <p>
+        “{row.name}”, its revisions, run history and run screenshots will be deleted. This can’t be undone.
+      </p>
+      {kept.length > 0 && <p>It will be removed from {names(kept)}.</p>}
+      {emptied.length > 0 && (
         <p>
-          “{row.name}”, its revisions, run history and run screenshots will be deleted. This can’t be undone.
+          {names(emptied)} {emptied.length === 1 ? "has" : "have"} no other cases, so{" "}
+          {emptied.length === 1 ? "that suite" : "those suites"} will be deleted too.
         </p>
-        {kept.length > 0 && <p>It will be removed from {names(kept)}.</p>}
-        {emptied.length > 0 && (
-          <p>
-            {names(emptied)} {emptied.length === 1 ? "has" : "have"} no other cases, so{" "}
-            {emptied.length === 1 ? "that suite" : "those suites"} will be deleted too.
-          </p>
-        )}
-        {error !== null && <p className="error" role="alert">{error}</p>}
-        <div className="split">
-          <button type="button" className="ghost" data-autofocus onClick={onClose}>Cancel</button>
-          <button
-            type="button"
-            className="destructive"
-            disabled={deleting}
-            onClick={() => {
-              setDeleting(true);
-              void onDelete().then((refusal) => {
-                setDeleting(false);
-                if (refusal === null) onClose();
-                else setError(refusal);
-              });
-            }}
-          >
-            Delete case
-          </button>
-        </div>
-      </div>
-    </Dialog>
+      )}
+    </ConfirmDelete>
   );
 }
 

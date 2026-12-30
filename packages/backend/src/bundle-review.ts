@@ -535,11 +535,24 @@ class Evaluator {
 
   #unarchives(lead: Lead, local: VersionedDefinition): BundleSide | null {
     const lines = compareLines(local, lead.incoming);
+    const deleted = lead.item.kind === "block";
     const side = this.#pick({
       key: `archived:${this.#portable(lead.incoming.uuid)}`,
-      context: `This ${THING[lead.item.kind]} is archived here and has changed in the bundle.`,
-      current: { lines: lines.current, action: "Keep it archived", summary: "Stays archived", problem: null },
-      incoming: { lines: lines.incoming, action: "Bring it back and compare", summary: "Brought back from the archive", problem: null },
+      context: deleted
+        ? "You deleted this block, and it has changed in the bundle."
+        : `This ${THING[lead.item.kind]} is archived here and has changed in the bundle.`,
+      current: {
+        lines: lines.current,
+        action: deleted ? "Keep it deleted" : "Keep it archived",
+        summary: deleted ? "Stays deleted" : "Stays archived",
+        problem: null,
+      },
+      incoming: {
+        lines: lines.incoming,
+        action: "Bring it back and compare",
+        summary: deleted ? "Brought back" : "Brought back from the archive",
+        problem: null,
+      },
     }, lead);
     if (side === "current") {
       this.archivedHere += 1;

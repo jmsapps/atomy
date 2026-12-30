@@ -83,6 +83,27 @@ export function usedNewBlocks(
   return used.reverse();
 }
 
+export function reachedBlocks(steps: readonly Step[], resolve: BlockResolver): ReadonlySet<string> {
+  const reached = new Set<string>();
+  const opened = new Set<string>();
+  const visit = (step: Step): void => {
+    if (step.kind !== "block" || step.blockRef === undefined) return;
+    reached.add(step.blockRef.uuid);
+    const block = resolve(step.blockRef);
+    if (block === null || opened.has(block.revisionId)) return;
+    opened.add(block.revisionId);
+    block.steps.forEach(visit);
+  };
+  steps.forEach(visit);
+  return reached;
+}
+
+export function withCurrentBlockName(step: Step, nameOf: (blockUuid: string) => string | undefined): Step {
+  if (step.blockRef === undefined) return step;
+  const name = nameOf(step.blockRef.uuid);
+  return name === undefined || name === step.blockRef.name ? step : { ...step, blockRef: { ...step.blockRef, name } };
+}
+
 const INPUT_REFERENCE = /\{input:\s*([^}]+)\}/g;
 const SENSITIVE_INPUT = /pass|secret|token|otp/i;
 
@@ -675,7 +696,7 @@ export function detachOccurrence(
 }
 
 export interface RevisionChange {
-  readonly kind: "step-added" | "step-removed" | "step-changed" | "input-added" | "input-removed";
+  readonly kind: "renamed" | "step-added" | "step-removed" | "step-changed" | "input-added" | "input-removed";
   readonly detail: string;
 }
 
@@ -684,7 +705,8 @@ export function blockRevisionDiff(
   from: BlockDefinition,
   to: BlockDefinition,
 ): readonly RevisionChange[] {
-  const changes: RevisionChange[] = [];
+  const changes: RevisionChange[] =
+    from.name === to.name ? [] : [{ kind: "renamed", detail: `${from.name} → ${to.name}` }];
   const before = new Map(from.steps.map((step) => [step.id, step]));
   const after = new Map(to.steps.map((step) => [step.id, step]));
 

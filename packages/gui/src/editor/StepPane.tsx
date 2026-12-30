@@ -3,6 +3,7 @@ import {
   isInstructionStale,
   isOverrideStale,
   screenshotCaption,
+  type BlockSummary,
   type CredentialEntry,
   type NumberedStep,
   type Step,
@@ -11,12 +12,14 @@ import type { ReactNode } from "react";
 import type { Workspace } from "../workspace/useWorkspace.js";
 import { OperationFields } from "./OperationFields.js";
 import { WordingField } from "./WordingField.js";
+import { currentBlockNames } from "./currentBlockNames.js";
 import { stepLabel } from "./labels.js";
 
-export function StepPane({ workspace, step, operation, values, blockDetails }: {
+export function StepPane({ workspace, step, operation, blocks, values, blockDetails }: {
   workspace: Workspace;
   step: NumberedStep;
   operation: Step | undefined;
+  blocks: readonly BlockSummary[];
   values: readonly CredentialEntry[];
   blockDetails: ReactNode;
 }): ReactNode {
@@ -40,7 +43,7 @@ export function StepPane({ workspace, step, operation, values, blockDetails }: {
           (wholeStep ? (step.instruction.text ?? "") : "") ||
           (edited === undefined || (wholeStep && edited.kind === "block") ? "" : (edited.description ?? ""))
         }
-        suggested={(edited === undefined ? step.operations : [edited]).map(generatedInstruction).join(" ")}
+        suggested={(edited === undefined ? step.operations : [edited]).map(currentBlockNames(blocks)).map(generatedInstruction).join(" ")}
         stale={
           (wholeStep && isInstructionStale(step.instruction, step.operations)) ||
           (edited !== undefined && isOverrideStale(edited))

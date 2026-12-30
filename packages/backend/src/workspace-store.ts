@@ -2,6 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import {
   newUuid,
   blockUses,
+  reachedBlocks,
+  stepsIn,
+  withNewBlocks,
+  type BlockUser,
+  type CaseDraft,
   ExpansionError,
   type BlockResolver,
   expandCase,
@@ -118,6 +123,12 @@ export interface BlockOccurrenceRow {
   readonly direct: boolean;
   readonly pinnedRevisionId: string;
   readonly follows: boolean;
+}
+
+function blocksInDraft(payload: string | undefined, resolve: BlockResolver): ReadonlySet<string> {
+  if (payload === undefined) return new Set();
+  const { sections = [], newBlocks = [] } = JSON.parse(payload) as Partial<CaseDraft>;
+  return reachedBlocks(sections.flatMap((section) => section.steps), withNewBlocks(resolve, newBlocks));
 }
 
 /** BLK-04: one dependent case and the revisions of the block it pinned. */
@@ -1257,6 +1268,7 @@ export class WorkspaceStore {
       ).run(stored.revisionId, stored.uuid, Number(latest["highest"]) + 1, JSON.stringify(stored));
       this.#prepare("UPDATE cases SET active_revision_id = ?, name = ? WHERE uuid = ?")
         .run(stored.revisionId, stored.name, stored.uuid);
+      this.#restoreUsedBlocks(stored);
       this.#prepare("INSERT INTO imported_revisions (revision_id) VALUES (?)").run(stored.revisionId);
       return copy ? "copied" : match === null ? "added" : "replaced";
     });
@@ -1358,6 +1370,7 @@ export class WorkspaceStore {
           definition.name,
           definition.uuid,
         );
+        this.#restoreUsedBlocks(definition);
       }
     });
   }
@@ -1522,6 +1535,53 @@ export class WorkspaceStore {
       { ...definition, name, revisionId: newUuid() },
       { expectedActiveRevisionId: definition.revisionId, note: `Renamed from ${definition.name}` },
     );
+  }
+
+  renameBlock(uuid: string, name: string): void {
+    this.#transaction(() => {
+      const { workspaceId, block } = this.#presentBlock(uuid);
+      const wanted = name.trim();
+      if (wanted === "") throw new Error("Give the block a name.");
+      const taken = this.listCases(workspaceId, { kind: "block" }).some(
+        (row) => row.uuid !== uuid && row.name.toLowerCase() === wanted.toLowerCase(),
+      );
+      if (taken) throw new Error("A block already has that name.");
+      if (wanted === block.name) return;
+      this.saveBlock(
+        uuid,
+        { ...block, name: wanted },
+        { expectedActiveRevisionId: block.revisionId, note: `Renamed from ${block.name}` },
+      );
+    });
+  }
+
+  deleteBlock(uuid: string): void {
+    this.#transaction(() => {
+      const { workspaceId, block } = this.#presentBlock(uuid);
+      const users = this.blockUsers(workspaceId).get(uuid) ?? [];
+      if (users.length > 0) {
+        const names = users.map((user) => `“${user.name}”`).join(", ");
+        throw new Error(`“${block.name}” is still used by ${names}. Remove it there first.`);
+      }
+      this.setArchived(uuid, true);
+    });
+  }
+
+  #presentBlock(uuid: string): { readonly workspaceId: string; readonly block: BlockDefinition } {
+    const row = this.getCase(uuid);
+    const workspaceId = this.workspaceOf(uuid);
+    const block = this.readActiveBlock(uuid);
+    if (row === null || row.archived || workspaceId === null || block === null) {
+      throw new Error("That block is no longer here.");
+    }
+    return { workspaceId, block };
+  }
+
+  #restoreUsedBlocks(definition: VersionedDefinition | SuiteDefinition): void {
+    if (definition.kind === "suite") return;
+    for (const uuid of reachedBlocks(stepsIn(definition), this.blockResolver())) {
+      this.#prepare("UPDATE cases SET archived = 0 WHERE uuid = ? AND kind = 'block'").run(uuid);
+    }
   }
 
   setSourceSnapshot(uuid: string, snapshot: string | null): void {
@@ -1769,6 +1829,7 @@ export class WorkspaceStore {
       definition.name,
       uuid,
     );
+    this.#restoreUsedBlocks(stored);
     this.#prepare("INSERT OR IGNORE INTO imported_revisions (revision_id) VALUES (?)").run(revisionId);
 
     return { uuid, id: tcid, revisionId, outcome: copy ? "copied" : owner === null ? "added" : "replaced" };
@@ -1901,6 +1962,8 @@ export class WorkspaceStore {
         definition.name,
         caseUuid,
       );
+
+      this.#restoreUsedBlocks(stored);
 
       // Publishing clears the draft that produced it.
       this.#prepare("DELETE FROM drafts WHERE case_uuid = ?").run(caseUuid);
@@ -2143,10 +2206,30 @@ export class WorkspaceStore {
     return usage;
   }
 
+  blockUsers(workspaceId: string): ReadonlyMap<string, readonly BlockUser[]> {
+    const users = new Map<string, BlockUser[]>();
+    const resolve = this.blockResolver();
+    const drafts = new Map(this.listDrafts(workspaceId).map((draft) => [draft.caseUuid, draft.payload]));
+
+    for (const kind of ["case", "block"] as const) {
+      for (const { uuid, tcid, name, archived, activeRevisionId } of this.listCases(workspaceId, { kind, includeArchived: kind === "case" })) {
+        const saved = activeRevisionId === null ? null : (this.readRevision(activeRevisionId) as VersionedDefinition | null);
+        const inSaved = saved === null ? new Set<string>() : reachedBlocks(stepsIn(saved), resolve);
+        const inDraft = blocksInDraft(drafts.get(uuid), resolve);
+        for (const blockUuid of new Set([...inSaved, ...inDraft])) {
+          const user = { uuid, id: tcid, kind, name, archived, unsaved: !inSaved.has(blockUuid) };
+          users.set(blockUuid, [...(users.get(blockUuid) ?? []), user]);
+        }
+      }
+    }
+    return users;
+  }
+
   reviewBlock(workspaceId: string, candidate: BlockDefinition): BlockReview {
     const errors = validateBlock(candidate);
     if (errors.length > 0) throw new Error(`the block is not valid: ${errors[0]?.reason ?? "unknown"}`);
     if (this.workspaceOf(candidate.uuid) !== workspaceId) throw new ForeignToProjectError(workspaceId, candidate.uuid);
+    this.#presentBlock(candidate.uuid);
 
     const rows = this.blockUsage(workspaceId, candidate.uuid, candidate);
     const follows = (row: BlockUsageRow): boolean => row.occurrences.some((entry) => entry.follows);
@@ -2898,6 +2981,14 @@ export class ProjectView {
 
   duplicateCase(uuid: string, newTcid: string, newName?: string): string {
     return this.store.duplicateCase(this.#require(uuid), newTcid, newName);
+  }
+
+  renameBlock(uuid: string, name: string): void {
+    this.store.renameBlock(this.#require(uuid), name);
+  }
+
+  deleteBlock(uuid: string): void {
+    this.store.deleteBlock(this.#require(uuid));
   }
 
   setArchived(uuid: string, archived: boolean): void {

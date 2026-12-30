@@ -1209,6 +1209,17 @@ export class EditorServer {
           this.#publishLibrary({});
           return ok();
 
+        case "rename-block":
+          this.#project().renameBlock(command.body.blockUuid, command.body.name);
+          this.#publishLibrary({});
+          return ok();
+
+        case "delete-block":
+          this.#requireNotRecording("deleting a block");
+          this.#project().deleteBlock(command.body.blockUuid);
+          this.#publishLibrary({});
+          return ok();
+
         case "create-group":
           this.#project().createGroup(command.body.name);
           this.#publishLibrary({});
@@ -3020,6 +3031,7 @@ export class EditorServer {
     const store = this.#store();
     const workspaceId = this.#workspaceId();
     const rows = store.listCases(workspaceId, { ...filter, kind: "block" });
+    const users = store.blockUsers(workspaceId);
     this.#send(socket, {
       type: "blocks",
       blocks: rows.flatMap((row) => {
@@ -3035,6 +3047,7 @@ export class EditorServer {
             inputs: block.inputs,
             steps: block.steps,
             usedBy: store.blockUsage(workspaceId, row.uuid).length,
+            users: users.get(row.uuid) ?? [],
             definition: block,
             revisions: store.history(row.uuid).map(({ revisionId, number }) => ({ revisionId, number })),
           },

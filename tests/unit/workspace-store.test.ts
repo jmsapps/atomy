@@ -537,6 +537,94 @@ describe("shared blocks live beside cases (BLK-01, BLK-04)", () => {
     ]);
     expect(usage[1]?.occurrences[0]?.pinnedRevisionId).toBe(second.revisionId);
   });
+
+  function savedLogin(id = "BLK-LOGIN", name = "Sign in"): { uuid: string; revisionId: string } {
+    const uuid = store.createBlock(workspace, id, name);
+    const { revisionId } = store.saveBlock(uuid, { ...loginBlock(uuid), id, name });
+    return { uuid, revisionId };
+  }
+
+  function blockUsing(id: string, used: { uuid: string; revisionId: string }): { uuid: string; revisionId: string } {
+    const uuid = store.createBlock(workspace, id, id);
+    const [step] = caseReferencing(uuid, id, used).sections[0]!.steps;
+    const { revisionId } = store.saveBlock(uuid, {
+      ...loginBlock(uuid), id, name: id, inputs: [],
+      steps: [{ ...step!, bindings: { username: "{credential: qa.username}" } }],
+    });
+    return { uuid, revisionId };
+  }
+
+  const blockNames = () => store.listCases(workspace, { kind: "block" }).map((row) => row.name);
+  const usersOf = (uuid: string) =>
+    (store.blockUsers(workspace).get(uuid) ?? []).map(({ name, unsaved }) => (unsaved ? `${name} (unsaved)` : name));
+
+  it("hides an unused block and brings it back when an old case version needs it", () => {
+    const login = savedLogin();
+    const uuid = store.createCase(workspace, "CUST-001", "First");
+    const using = store.saveSnapshot(uuid, caseReferencing(uuid, "CUST-001", login));
+    expect(() => store.deleteBlock(login.uuid)).toThrow("“Sign in” is still used by “Successful login”");
+
+    store.saveSnapshot(uuid, definitionFor(uuid, "CUST-001"));
+    store.deleteBlock(login.uuid);
+    expect(blockNames()).toEqual([]);
+    expect(store.blockResolver()(login)?.name).toBe("Sign in");
+    expect(() => store.deleteBlock(login.uuid)).toThrow("no longer here");
+    expect(() => store.renameBlock(login.uuid, "Log in")).toThrow("no longer here");
+    expect(() => store.reviewBlock(workspace, store.readActiveBlock(login.uuid)!)).toThrow("no longer here");
+
+    store.restoreRevision(uuid, using.revisionId);
+    expect(blockNames()).toEqual(["Sign in"]);
+  });
+
+  it("counts archived cases, turned-off steps, other blocks and unsaved changes as uses", () => {
+    const login = savedLogin();
+    const journey = blockUsing("Journey", login);
+    expect(usersOf(login.uuid)).toEqual(["Journey"]);
+
+    const archived = store.createCase(workspace, "CUST-001", "First");
+    store.saveSnapshot(archived, { ...caseReferencing(archived, "CUST-001", journey), name: "Archived" });
+    store.setArchived(archived, true);
+    const off = store.createCase(workspace, "CUST-002", "Second");
+    const definition = { ...caseReferencing(off, "CUST-002", login), name: "Off" };
+    const [section] = definition.sections;
+    store.saveSnapshot(off, { ...definition, sections: [{ ...section!, steps: section!.steps.map((step) => ({ ...step, enabled: false })) }] });
+    const drafted = store.createCase(workspace, "CUST-003", "Drafted");
+    store.saveDraft(drafted, JSON.stringify({ sections: caseReferencing(drafted, "CUST-003", login).sections }), null);
+
+    expect(usersOf(login.uuid)).toEqual(["Archived", "Off", "Drafted (unsaved)", "Journey"]);
+    expect(usersOf(journey.uuid)).toEqual(["Archived"]);
+    expect(() => store.deleteBlock(login.uuid)).toThrow("Remove it there first");
+  });
+
+  it("restores a whole chain of deleted blocks", () => {
+    const login = savedLogin();
+    const journey = blockUsing("Journey", login);
+    store.deleteBlock(journey.uuid);
+    expect(usersOf(login.uuid)).toEqual([]);
+    store.deleteBlock(login.uuid);
+    const uuid = store.createCase(workspace, "CUST-001", "First");
+    store.saveSnapshot(uuid, caseReferencing(uuid, "CUST-001", journey));
+    expect(blockNames().sort()).toEqual(["Journey", "Sign in"]);
+  });
+
+  it("renames a block without touching the cases that use it", () => {
+    const login = savedLogin();
+    savedLogin("BLK-OTHER", "Sign out");
+    const uuid = store.createCase(workspace, "CUST-001", "First");
+    const { revisionId } = store.saveSnapshot(uuid, caseReferencing(uuid, "CUST-001", login));
+
+    expect(() => store.renameBlock(login.uuid, "  ")).toThrow("Give the block a name.");
+    expect(() => store.renameBlock(login.uuid, "sign OUT")).toThrow("already has that name");
+    expect(() => store.renameBlock(uuid, "Case")).toThrow("no longer here");
+    store.renameBlock(login.uuid, " Log in ");
+    store.renameBlock(login.uuid, "Log in");
+
+    expect(blockNames()).toEqual(["Log in", "Sign out"]);
+    expect(store.readActiveBlock(login.uuid)).toMatchObject({ name: "Log in", id: "BLK-LOGIN" });
+    expect(store.history(login.uuid).map(({ note }) => note)).toEqual([null, "Renamed from Sign in"]);
+    expect(store.getCase(uuid)?.activeRevisionId).toBe(revisionId);
+    expect(store.blockUsage(workspace, login.uuid)).toHaveLength(1);
+  });
 });
 
 describe("taking a pinned block into a workspace (IMP-05)", () => {

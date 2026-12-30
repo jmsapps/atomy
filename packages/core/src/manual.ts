@@ -1,4 +1,4 @@
-import { bindBlockSteps, type BlockDefinition, type BlockResolver } from "./blocks.js";
+import { bindBlockSteps, withCurrentBlockName, type BlockDefinition, type BlockResolver } from "./blocks.js";
 import { definitionToDraft, instructionText, numberedSteps, type CaseDraft, type Step } from "./case-draft.js";
 import { applyRow, selectedRows, type DatasetDefinition, type DatasetRow } from "./datasets.js";
 import type { CaseDefinition } from "./definition.js";
@@ -58,11 +58,16 @@ interface Context {
   readonly row: DatasetRow | null;
 }
 
+function named(step: Step, { resolve }: Context): Step {
+  return withCurrentBlockName(step, () => resolve?.(step.blockRef!)?.name);
+}
+
 function describe(entry: Numbered, context: Context): ManualStep[] {
   const operations = context.row === null ? entry.operations : entry.operations.map((step) => applyRow(step, context.row!));
   const enabled =
     entry.sectionEnabled && entry.instruction.enabled !== false && operations.some((step) => step.enabled !== false);
-  const live = enabled ? operations.filter((step) => step.enabled !== false) : operations;
+  const included = enabled ? operations.filter((step) => step.enabled !== false) : operations;
+  const live = included.map((step) => named(step, context));
 
   const expected = live.map(expectedText).filter((text) => text !== "");
   const evidence = live.flatMap((step) => (step.screenshot === undefined ? [] : [screenshotCaption(step)]));
@@ -113,7 +118,7 @@ function blockSteps(
 ): ManualStep[] {
   if (depth > MAX_DEPTH) return [];
   const steps = bindBlockSteps(block, reference);
-  const byId = new Map(steps.map((step) => [step.id, step]));
+  const byId = new Map(steps.map((step) => [step.id, named(step, context)]));
   return resolveInstructions(block).flatMap((instruction, index) => {
     const number = `${prefix}.${index + 1}`;
     const operations = instruction.operationIds.flatMap((id) => byId.get(id) ?? []);
