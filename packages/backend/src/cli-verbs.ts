@@ -1,7 +1,22 @@
-import { parseTargetUrl, planSuite, freezePlan, type RunPlan } from "@atomy/core";
-import { runCase, runSuite, type RunRecord } from "./runner.js";
-import { exportRunFolder } from "./report-export.js";
-import { WorkspaceStore } from "./workspace-store.js";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  destinationOf,
+  environmentKey,
+  previewCollection,
+  type CollectionSelection,
+  type Environment,
+  type RunPlan,
+  countVerdicts,
+  describeVerdictCounts,
+  verdictWording,
+} from "@atomy/core";
+import { runBatch } from "./batch.js";
+import { runCase, runSuite } from "./runner.js";
+import { runWorkbookName, writeRunWorkbook } from "./results-workbook.js";
+import { selectRun } from "./report-selection.js";
+import { DEFAULT_WORKSPACE } from "./store-format.js";
+import { WorkspaceStore, type WorkspaceRow } from "./workspace-store.js";
 
 /** RUN-04: zero only for a complete pass, 1 for failed checks, 2 for everything else. */
 export const EXIT_PASS = 0;
@@ -20,7 +35,6 @@ export interface CliDeps {
   readonly openStore: (file: string) => WorkspaceStore;
   readonly runCase: typeof runCase;
   readonly runSuite: typeof runSuite;
-  readonly exportRunFolder: typeof exportRunFolder;
 }
 
 export const USAGE = `Usage: atomy <command> [options]
@@ -30,14 +44,16 @@ Commands:
   validate                     Check definitions and their pinned graphs
   plan                         Freeze a run plan and print it
   run                          Execute a case or a suite
-  render                       Write a report folder for a recorded run
+  render                       Write a recorded run as an Excel workbook
 
 Options:
-  --workspace <file>           SQLite workspace to read
+  --workspace <file>           Read this library instead of ~/.atomy/workspace.sqlite
+  --project <name or id>       Which project in that workspace to use
   --case <TCID>                One case by its business ID
   --suite <ID>                 One suite by its business ID
-  --profile <url>              Destination origin for the run
-  --out <dir>                  Where to write reports
+  --environment <name>         Which of the project's environments to use,
+                               instead of the one selected in the editor
+  --out <dir>                  Where to write run evidence or the workbook
   --run <id>                   The recorded run to render
   --headed                     Show the browser while running
   --json                       Machine-readable output only
@@ -48,9 +64,10 @@ interactively; without a terminal it returns 2.`;
 export interface CliOptions {
   readonly command: string;
   readonly workspace?: string;
+  readonly project?: string;
   readonly case?: string;
   readonly suite?: string;
-  readonly profile?: string;
+  readonly environment?: string;
   readonly out?: string;
   readonly run?: string;
   readonly headed: boolean;
@@ -60,7 +77,7 @@ export interface CliOptions {
   readonly refused: readonly string[];
 }
 
-const VALUE_FLAGS = ["workspace", "case", "suite", "profile", "out", "run"] as const;
+const VALUE_FLAGS = ["workspace", "project", "case", "suite", "environment", "out", "run"] as const;
 const SECRET_FLAGS = ["password", "secret", "token", "credential", "pass"];
 
 export function parseCli(argv: readonly string[]): CliOptions {
@@ -97,9 +114,10 @@ export function parseCli(argv: readonly string[]): CliOptions {
   return {
     command,
     ...(values["workspace"] === undefined ? {} : { workspace: values["workspace"] }),
+    ...(values["project"] === undefined ? {} : { project: values["project"] }),
     ...(values["case"] === undefined ? {} : { case: values["case"] }),
     ...(values["suite"] === undefined ? {} : { suite: values["suite"] }),
-    ...(values["profile"] === undefined ? {} : { profile: values["profile"] }),
+    ...(values["environment"] === undefined ? {} : { environment: values["environment"] }),
     ...(values["out"] === undefined ? {} : { out: values["out"] }),
     ...(values["run"] === undefined ? {} : { run: values["run"] }),
     headed,
@@ -142,87 +160,159 @@ export async function runCli(
     io.err(USAGE);
     return EXIT_BLOCKED;
   }
-  if (options.workspace === undefined) {
-    io.err("--workspace is required.");
+
+  let store: WorkspaceStore;
+  try {
+    store = deps.openStore(options.workspace ?? DEFAULT_WORKSPACE);
+  } catch (cause) {
+    io.err(cause instanceof Error ? cause.message : String(cause));
     return EXIT_BLOCKED;
   }
-
-  const store = deps.openStore(options.workspace);
   try {
-    const workspaceId = store.listWorkspaces()[0]?.id;
-    if (workspaceId === undefined) {
-      io.err("That workspace has nothing in it.");
+    const chosen = selectProject(store.listWorkspaces(), options.project);
+    if (!chosen.ok) {
+      io.err(chosen.reason);
       return EXIT_BLOCKED;
     }
+    const workspaceId = chosen.id;
+    if (options.command === "render") return await render(store, options, io);
+
+    const target = chooseEnvironment(
+      store.listEnvironments(workspaceId),
+      store.selectedEnvironment(workspaceId),
+      options.environment,
+    );
+    if (!target.ok) {
+      report(io, options, { command: options.command, ok: false, problems: [target.reason] }, [`· ${target.reason}`]);
+      return EXIT_BLOCKED;
+    }
+    const launch = { workspaceId, environment: target.environment };
 
     switch (options.command) {
       case "validate":
-        return validate(store, workspaceId, options, io);
+        return validate(store, launch, options, io);
       case "plan":
-        return plan(store, workspaceId, options, io);
-      case "render":
-        return await render(store, options, io, deps);
+        return plan(store, launch, options, io);
       default:
-        return await execute(store, workspaceId, options, io, deps);
+        return await execute(store, launch, options, io, deps);
     }
   } finally {
     store.close();
   }
 }
 
-function selected(
-  store: WorkspaceStore,
-  workspaceId: string,
-  options: CliOptions,
-): { plans: readonly RunPlan[]; problems: readonly string[] } {
-  const problems: string[] = [];
-  const baseUrl = options.profile ?? "";
-  if (baseUrl !== "") {
-    const parsed = parseTargetUrl(baseUrl);
-    if (!parsed.ok) return { plans: [], problems: [`--profile ${parsed.message}`] };
+/**
+ * §8.2: a store with one project keeps working without naming it. A store with
+ * several has to be told which one, by name or id, and never guesses.
+ */
+export function selectProject(
+  projects: readonly WorkspaceRow[],
+  wanted: string | undefined,
+): { ok: true; id: string } | { ok: false; reason: string } {
+  if (projects.length === 0) return { ok: false, reason: "That workspace has nothing in it." };
+
+  if (wanted === undefined) {
+    if (projects.length === 1) return { ok: true, id: projects[0]!.id };
+    const names = projects.map((project) => project.name).join(", ");
+    return {
+      ok: false,
+      reason: `This workspace holds ${projects.length} projects. Name one with --project: ${names}`,
+    };
   }
 
+  const matches = projects.filter(
+    (project) => project.id === wanted || project.name === wanted,
+  );
+  if (matches.length === 1) return { ok: true, id: matches[0]!.id };
+  if (matches.length === 0) return { ok: false, reason: `No project ${wanted} in this workspace.` };
+  return {
+    ok: false,
+    reason: `${wanted} names ${matches.length} projects here. Use the project id instead.`,
+  };
+}
+
+const named = ({ environment: { name, baseUrl } }: Launch) => ({ name, baseUrl });
+const against = ({ environment: { name, baseUrl } }: Launch): string => `Environment: ${name} · ${baseUrl}`;
+
+interface Launch {
+  readonly workspaceId: string;
+  readonly environment: Environment;
+}
+
+function chooseEnvironment(
+  environments: readonly Environment[],
+  selected: Environment | null,
+  wanted: string | undefined,
+): { ok: true; environment: Environment } | { ok: false; reason: string } {
+  const active = environments.filter(({ archived }) => !archived).map(({ name }) => name);
+  const available = active.length === 0
+    ? "This project has no environments. Add one under Manage environments in the editor."
+    : `This project has: ${active.join(", ")}.`;
+  const environment = wanted === undefined
+    ? selected
+    : environments.find(({ name }) => environmentKey(name) === environmentKey(wanted)) ?? null;
+
+  if (environment === null) {
+    const problem = wanted === undefined ? "Name an environment with --environment." : `No environment ${wanted} in this project.`;
+    return { ok: false, reason: `${problem} ${available}` };
+  }
+  if (environment.archived) {
+    return { ok: false, reason: `${environment.name} is archived. Restore it in the editor first. ${available}` };
+  }
+  if (!environment.reviewed) {
+    return {
+      ok: false,
+      reason: `${environment.name} came from a project bundle. Review its addresses in the editor before running against it.`,
+    };
+  }
+  return { ok: true, environment };
+}
+
+function selected(
+  store: WorkspaceStore,
+  { workspaceId, environment }: Launch,
+  options: CliOptions,
+): { plans: readonly RunPlan[]; problems: readonly string[] } {
+  let selection: CollectionSelection;
   if (options.suite !== undefined) {
-    const row = store
-      .listCases(workspaceId, { kind: "suite" })
-      .find((entry) => entry.tcid === options.suite);
+    const row = store.listCases(workspaceId, { kind: "suite" }).find((entry) => entry.tcid === options.suite);
     if (row === undefined) return { plans: [], problems: [`No suite ${options.suite}.`] };
     const suite = store.readActiveSuite(row.uuid);
     if (suite === null) return { plans: [], problems: [`Suite ${options.suite} has no revision.`] };
-    const planned = planSuite(suite, store.suiteSources(), { baseUrl });
-    return {
-      plans: planned.members.map((member) => member.plan),
-      problems: planned.problems.map((problem) => problem.reason),
-    };
+    selection = { kind: "suite", entries: suite.entries.map(({ caseUuid, revisionId, follow, range }) => ({
+      caseUuid, ...(follow === true ? {} : { revisionId }), ...(range === undefined ? {} : { range }),
+    })) };
+  } else {
+    if (options.case === undefined) return { plans: [], problems: ["--case or --suite is required."] };
+    const row = store.listCases(workspaceId).find((entry) => entry.tcid === options.case);
+    if (row === undefined) return { plans: [], problems: [`No case ${options.case}.`] };
+    selection = { kind: "case", caseUuid: row.uuid };
   }
-
-  if (options.case === undefined) return { plans: [], problems: ["--case or --suite is required."] };
-  const row = store.listCases(workspaceId).find((entry) => entry.tcid === options.case);
-  if (row === undefined) return { plans: [], problems: [`No case ${options.case}.`] };
-  const definition = store.readActive(row.uuid);
-  if (definition === null) return { plans: [], problems: [`Case ${options.case} has no revision.`] };
-
-  try {
-    return {
-      plans: [freezePlan(definition, { baseUrl, resolveBlock: store.blockResolver() })],
-      problems,
-    };
-  } catch (cause) {
-    return { plans: [], problems: [cause instanceof Error ? cause.message : String(cause)] };
-  }
+  const preview = previewCollection(selection, {
+    cases: store.collectionCases(workspaceId),
+    readRevision: (id) => store.readRevision(id),
+    readDataset: (definition) => store.datasetFor(definition),
+    resolveBlock: store.blockResolver(),
+    destination: destinationOf(environment),
+    launchSettings: {},
+  });
+  return {
+    plans: preview.members.flatMap((member) => member.plans),
+    problems: [...preview.problems, ...preview.members.flatMap((member) => member.planningProblem === undefined ? [] : [member.planningProblem])],
+  };
 }
 
 function validate(
   store: WorkspaceStore,
-  workspaceId: string,
+  launch: Launch,
   options: CliOptions,
   io: CliIo,
 ): number {
-  const { plans, problems } = selected(store, workspaceId, options);
+  const { plans, problems } = selected(store, launch, options);
   report(
     io,
     options,
-    { command: "validate", ok: problems.length === 0, problems, plans: plans.length },
+    { command: "validate", ok: problems.length === 0, environment: named(launch), problems, plans: plans.length },
     problems.length === 0
       ? [`${plans.length} plan(s) resolved cleanly.`]
       : problems.map((problem) => `· ${problem}`),
@@ -230,8 +320,8 @@ function validate(
   return problems.length === 0 ? EXIT_PASS : EXIT_BLOCKED;
 }
 
-function plan(store: WorkspaceStore, workspaceId: string, options: CliOptions, io: CliIo): number {
-  const { plans, problems } = selected(store, workspaceId, options);
+function plan(store: WorkspaceStore, launch: Launch, options: CliOptions, io: CliIo): number {
+  const { plans, problems } = selected(store, launch, options);
   if (problems.length > 0 || plans.length === 0) {
     report(io, options, { command: "plan", ok: false, problems }, problems.map((p) => `· ${p}`));
     return EXIT_BLOCKED;
@@ -243,6 +333,7 @@ function plan(store: WorkspaceStore, workspaceId: string, options: CliOptions, i
     {
       command: "plan",
       ok: true,
+      environment: named(launch),
       plans: plans.map((entry) => ({
         tcid: entry.tcid,
         revisionId: entry.revisionId,
@@ -255,24 +346,25 @@ function plan(store: WorkspaceStore, workspaceId: string, options: CliOptions, i
         })),
       })),
     },
-    plans.map((entry) => `${entry.tcid}: ${entry.steps.length} step(s)`),
+    [against(launch), ...plans.map((entry) => `${entry.tcid}: ${entry.steps.length} step(s)`)],
   );
   return EXIT_PASS;
 }
 
 async function execute(
   store: WorkspaceStore,
-  workspaceId: string,
+  launch: Launch,
   options: CliOptions,
   io: CliIo,
   deps: CliDeps,
 ): Promise<number> {
-  const { plans, problems } = selected(store, workspaceId, options);
+  const { plans, problems } = selected(store, launch, options);
   if (problems.length > 0 || plans.length === 0) {
     report(io, options, { command: "run", ok: false, problems }, problems.map((p) => `· ${p}`));
     return EXIT_BLOCKED;
   }
 
+  const { workspaceId, environment } = launch;
   const needed = [...new Set(plans.flatMap((entry) => entry.requiredCredentials))];
   let credentials: { username: string; password: string } | undefined;
 
@@ -292,17 +384,23 @@ async function execute(
     };
   }
 
-  const records: RunRecord[] = [];
-  for (const entry of plans) {
-    records.push(
-      await deps.runCase(entry, {
+  const groupNames = new Map(
+    store.collectionCases(workspaceId).map((entry) => [entry.uuid, entry.groupName]),
+  );
+  const { records, outcome } = await runBatch({
+    store,
+    workspaceId,
+    environmentId: environment.id,
+    frozen: JSON.stringify({ plans }),
+    members: plans.map((plan) => ({ plan, groupName: groupNames.get(plan.caseUuid) ?? "" })),
+    ...(options.out === undefined ? {} : { artifactsRoot: options.out }),
+    run: (plan, artifactsRoot) =>
+      deps.runCase(plan, {
         ...(credentials === undefined ? {} : { credentials }),
         headless: !options.headed,
-        ...(options.out === undefined ? {} : { artifactsRoot: options.out }),
+        artifactsRoot,
       }),
-    );
-  }
-  for (const record of records) store.recordRun(record);
+  });
 
   const outcomes = records.map((record) => record.outcome);
   report(
@@ -311,6 +409,9 @@ async function execute(
     {
       command: "run",
       ok: outcomes.every((outcome) => outcome === "passed"),
+      outcome,
+      environment: named(launch),
+      counts: countVerdicts(outcomes),
       runs: records.map((record) => ({
         runId: record.runId,
         tcid: record.tcid,
@@ -319,7 +420,11 @@ async function execute(
         reason: record.reason,
       })),
     },
-    records.map((record) => `${record.tcid}: ${record.outcome}${record.reason === null ? "" : ` — ${record.reason}`}`),
+    [
+      against(launch),
+      ...records.map((record) => `${record.tcid}: ${record.outcome}${record.reason === null ? "" : ` — ${record.reason}`}`),
+      `${verdictWording(outcome)}: ${describeVerdictCounts(outcomes)}`,
+    ],
   );
   return exitFor(outcomes);
 }
@@ -328,7 +433,6 @@ async function render(
   store: WorkspaceStore,
   options: CliOptions,
   io: CliIo,
-  deps: CliDeps,
 ): Promise<number> {
   if (options.run === undefined || options.out === undefined) {
     io.err("render needs --run and --out.");
@@ -339,29 +443,20 @@ async function render(
     io.err(`No run ${options.run}.`);
     return EXIT_BLOCKED;
   }
-  const row = store.getCase(run.caseUuid);
-  const definition = store.readRevision(run.revisionId);
-  if (row === null || definition === null) {
+  const workspaceId = store.listWorkspaces().find((entry) =>
+    store.collectionCases(entry.id).some((member) => member.uuid === run.caseUuid))?.id;
+  if (workspaceId === undefined) {
     io.err("That run's case or revision is no longer here.");
     return EXIT_BLOCKED;
   }
 
-  let result;
+  let workbook;
   try {
-    result = await deps.exportRunFolder(
-      [
-        {
-          definition,
-          source: row.sourceSnapshot === null ? null : (JSON.parse(row.sourceSnapshot) as never),
-          run,
-          revisionNumber: row.activeNumber,
-        },
-      ],
-      { destination: options.out, runId: run.runId, environmentLabel: run.environmentLabel },
-    );
+    const source = selectRun(store, workspaceId, run.runId);
+    workbook = join(options.out, runWorkbookName(source));
+    await mkdir(options.out, { recursive: true });
+    await writeFile(workbook, await writeRunWorkbook(source));
   } catch (cause) {
-    // LIB-05 refuses an export with required metadata missing. That is an answer,
-    // not a crash: report it and return the blocked code.
     const message = cause instanceof Error ? cause.message : String(cause);
     report(io, options, { command: "render", ok: false, problem: message }, [message]);
     return EXIT_BLOCKED;
@@ -370,8 +465,8 @@ async function render(
   report(
     io,
     options,
-    { command: "render", ok: true, folder: result.folder, workbook: result.workbook },
-    [`Wrote ${result.folder}`],
+    { command: "render", ok: true, workbook },
+    [`Wrote ${workbook}`],
   );
   return run.outcome === "passed" ? EXIT_PASS : run.outcome === "failed" ? EXIT_FAILED : EXIT_BLOCKED;
 }

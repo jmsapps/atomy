@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AssetVault,
+  captureCheck,
   comparePngs,
   graphFor,
   importGraph,
   readGraphPackage,
-  restoreAndCapture,
   WorkspaceStore,
   writeGraphPackage,
   type AssetSource,
@@ -17,10 +17,9 @@ import {
 import {
   approveBaseline,
   checkBaseline,
-  defaultCheckpoint,
   type CaseDefinition,
   type RenderingFingerprint,
-  type ScreenshotCheckpoint,
+  type Step,
 } from "@atomy/core";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 import { openRecorderTarget, type RecorderHarness } from "../support/recorder.js";
@@ -39,19 +38,20 @@ const FINGERPRINT: RenderingFingerprint = {
   fonts: "system",
 };
 
-function visualCheckpoint(over: Partial<ScreenshotCheckpoint> = {}): ScreenshotCheckpoint {
-  return {
-    ...defaultCheckpoint("shot-1", "the overview card"),
-    purpose: "visual",
-    framing: "custom",
-    scope: "viewport",
-    required: [{ role: "heading", name: "Overview" }],
-    paddingPx: 16,
-    viewport: { width: 1280, height: 720 },
-    recordedScroll: { x: 0, y: 0 },
-    landmarks: [],
-    ...over,
-  } as ScreenshotCheckpoint;
+const OVERVIEW: Step = {
+  id: "overview",
+  kind: "assert",
+  enabled: true,
+  property: "visibility",
+  operator: "visible",
+  target: { role: "heading", name: "Overview" },
+  screenshot: { area: "viewport", caption: "the overview card" },
+};
+
+async function capture(name: string, check: Step = OVERVIEW): Promise<string> {
+  const path = join(root, name);
+  await captureCheck(harness.page, check, { path, echoes: [] });
+  return path;
 }
 
 async function dashboard(): Promise<RecorderHarness> {
@@ -79,44 +79,38 @@ test.afterEach(async () => {
 
 test("needs review, then passes, then fails with a diff (ST-16.5, AT-09)", async () => {
   await dashboard();
-  const checkpoint = visualCheckpoint();
 
   // --- 1. No baseline yet: Needs review, and the run does not invent one -------
-  expect(checkBaseline(checkpoint, FINGERPRINT).status).toBe("missing");
+  expect(checkBaseline(OVERVIEW, FINGERPRINT).status).toBe("missing");
 
-  const first = await restoreAndCapture(harness.page, checkpoint, {
-    path: join(root, "run-1.png"),
-    echoes: [],
-  });
-  expect(first.status).toBe("ok");
-  expect(checkBaseline(checkpoint, FINGERPRINT).status).toBe("missing");
+  const first = await capture("run-1.png");
+  expect(checkBaseline(OVERVIEW, FINGERPRINT).status).toBe("missing");
 
   // --- 2. Approve explicitly, from that run ------------------------------------
   const vault = new AssetVault(join(root, "vault"));
-  vault.stage("shot-1", readFileSync(first.path!), digest(first.path!));
+  vault.stage("shot-1", readFileSync(first), digest(first));
   vault.commitStaged();
 
-  const approved = approveBaseline(
-    checkpoint,
-    { assetId: "shot-1", sha256: digest(first.path!) },
-    {
-      reviewer: "QA",
-      approvedAt: new Date(0).toISOString(),
-      sourceRunId: "run-1",
-      actor: { origin: "user", name: "QA" },
-      revisionId: "rev-1",
-    },
-    FINGERPRINT,
-  );
+  const approved: Step = {
+    ...OVERVIEW,
+    screenshot: approveBaseline(
+      OVERVIEW,
+      { assetId: "shot-1", sha256: digest(first) },
+      {
+        reviewer: "QA",
+        approvedAt: new Date(0).toISOString(),
+        sourceRunId: "run-1",
+        actor: { origin: "user", name: "QA" },
+        revisionId: "rev-1",
+      },
+      FINGERPRINT,
+    ),
+  };
   expect(checkBaseline(approved, FINGERPRINT).status).toBe("ready");
 
   // --- 3. Rerun unchanged: the pixels match ------------------------------------
-  const second = await restoreAndCapture(harness.page, approved, {
-    path: join(root, "run-2.png"),
-    echoes: [],
-  });
-  expect(second.status).toBe("ok");
-  const match = await comparePngs(harness.page, vault.path("shot-1"), second.path!, {
+  const second = await capture("run-2.png", approved);
+  const match = await comparePngs(harness.page, vault.path("shot-1"), second, {
     diffPath: join(root, "diff-2.png"),
   });
   expect(match.incomparable).toBeNull();
@@ -134,12 +128,8 @@ test("needs review, then passes, then fails with a diff (ST-16.5, AT-09)", async
     overview.nextElementSibling!.textContent = "This copy changed in the new build.";
   });
 
-  const third = await restoreAndCapture(harness.page, approved, {
-    path: join(root, "run-3.png"),
-    echoes: [],
-  });
-  expect(third.status).toBe("ok");
-  const mismatch = await comparePngs(harness.page, vault.path("shot-1"), third.path!, {
+  const third = await capture("run-3.png", approved);
+  const mismatch = await comparePngs(harness.page, vault.path("shot-1"), third, {
     diffPath: join(root, "diff-3.png"),
   });
 
@@ -149,27 +139,18 @@ test("needs review, then passes, then fails with a diff (ST-16.5, AT-09)", async
 
   // SHOT-06: expected, actual and diff are all there to look at, and the approved
   // image is unchanged after the failure.
-  for (const file of [vault.path("shot-1"), third.path!, mismatch.diffPath!]) {
+  for (const file of [vault.path("shot-1"), third, mismatch.diffPath!]) {
     expect(existsSync(file)).toBe(true);
   }
-  expect(digest(vault.path("shot-1"))).toBe(approved.baseline!.sha256);
+  expect(digest(vault.path("shot-1"))).toBe(approved.screenshot!.baseline!.sha256);
 });
 
 test("images of different sizes are reported, not compared (SHOT-06)", async () => {
   await dashboard();
-  const element = await restoreAndCapture(
-    harness.page,
-    visualCheckpoint({ scope: "element", anchor: { role: "heading", name: "Overview" }, required: [] }),
-    { path: join(root, "element.png"), echoes: [] },
-  );
-  const viewport = await restoreAndCapture(harness.page, visualCheckpoint(), {
-    path: join(root, "viewport.png"),
-    echoes: [],
-  });
-  expect(element.status).toBe("ok");
-  expect(viewport.status).toBe("ok");
+  const fullPage = await capture("full-page.png", { ...OVERVIEW, screenshot: { area: "fullPage" } });
+  const viewport = await capture("viewport.png");
 
-  const comparison = await comparePngs(harness.page, element.path!, viewport.path!);
+  const comparison = await comparePngs(harness.page, fullPage, viewport);
   expect(comparison.matched).toBe(false);
   expect(comparison.incomparable).toContain("different sizes");
   expect(comparison.diffPath).toBeNull();
@@ -181,25 +162,25 @@ test("an approved image travels with its case and still matches (AT-11, ST-16.5)
   const workspace = store.createWorkspace("Author").id;
   const vault = new AssetVault(join(root, "vault"));
 
-  const captured = await restoreAndCapture(harness.page, visualCheckpoint(), {
-    path: join(root, "baseline.png"),
-    echoes: [],
-  });
-  vault.stage("shot-1", readFileSync(captured.path!), digest(captured.path!));
+  const captured = await capture("baseline.png");
+  vault.stage("shot-1", readFileSync(captured), digest(captured));
   vault.commitStaged();
 
-  const approved = approveBaseline(
-    visualCheckpoint(),
-    { assetId: "shot-1", sha256: digest(captured.path!) },
-    {
-      reviewer: "QA",
-      approvedAt: new Date(0).toISOString(),
-      sourceRunId: "run-1",
-      actor: { origin: "user", name: "QA" },
-      revisionId: "rev-1",
-    },
-    FINGERPRINT,
-  );
+  const approved: Step = {
+    ...OVERVIEW,
+    screenshot: approveBaseline(
+      OVERVIEW,
+      { assetId: "shot-1", sha256: digest(captured) },
+      {
+        reviewer: "QA",
+        approvedAt: new Date(0).toISOString(),
+        sourceRunId: "run-1",
+        actor: { origin: "user", name: "QA" },
+        revisionId: "rev-1",
+      },
+      FINGERPRINT,
+    ),
+  };
 
   const caseUuid = store.createCase(workspace, "VIS-001", "Overview looks right");
   const definition: CaseDefinition = {
@@ -214,7 +195,7 @@ test("an approved image travels with its case and still matches (AT-11, ST-16.5)
         id: "main",
         name: "Main",
         steps: [
-          { id: "evidence", kind: "screenshot", enabled: true, caption: "the overview card", checkpoint: approved },
+          approved,
         ],
       },
     ],
@@ -227,7 +208,7 @@ test("an approved image travels with its case and still matches (AT-11, ST-16.5)
   const pkg = await readGraphPackage(await writeGraphPackage(graph, assets));
   expect(pkg.assets).toHaveLength(1);
   expect(createHash("sha256").update(pkg.assets[0]!.bytes).digest("hex")).toBe(
-    approved.baseline!.sha256,
+    approved.screenshot!.baseline!.sha256,
   );
 
   // The recipient lands it and compares against the same bytes.
@@ -244,20 +225,17 @@ test("an approved image travels with its case and still matches (AT-11, ST-16.5)
 
   expect(recipientVault.has("shot-1")).toBe(true);
   const landed = recipient.readActive(caseUuid)!;
-  const landedCheckpoint = landed.sections[0]!.steps[0]!.checkpoint!;
-  expect(checkBaseline(landedCheckpoint, FINGERPRINT).status).toBe("ready");
+  const landedCheck = landed.sections[0]!.steps[0]!;
+  expect(checkBaseline(landedCheck, FINGERPRINT).status).toBe("ready");
 
-  const replay = await restoreAndCapture(harness.page, landedCheckpoint, {
-    path: join(root, "replay.png"),
-    echoes: [],
-  });
-  const comparison = await comparePngs(harness.page, recipientVault.path("shot-1"), replay.path!);
+  const replay = await capture("replay.png", landedCheck);
+  const comparison = await comparePngs(harness.page, recipientVault.path("shot-1"), replay);
   expect(comparison.differing).toBe(0);
   expect(comparison.matched).toBe(true);
 
   // An incompatible profile is Needs review, not a silent pass or failure.
   expect(
-    checkBaseline(landedCheckpoint, { ...FINGERPRINT, colourScheme: "dark" }).status,
+    checkBaseline(landedCheck, { ...FINGERPRINT, colourScheme: "dark" }).status,
   ).toBe("incompatible");
 
   store.close();
@@ -267,11 +245,8 @@ test("an approved image travels with its case and still matches (AT-11, ST-16.5)
 test("a failed run never rewrites the approved image (SHOT-06)", async () => {
   await dashboard();
   const vault = new AssetVault(join(root, "vault"));
-  const captured = await restoreAndCapture(harness.page, visualCheckpoint(), {
-    path: join(root, "baseline.png"),
-    echoes: [],
-  });
-  vault.stage("shot-1", readFileSync(captured.path!), digest(captured.path!));
+  const captured = await capture("baseline.png");
+  vault.stage("shot-1", readFileSync(captured), digest(captured));
   vault.commitStaged();
   const before = digest(vault.path("shot-1"));
 
@@ -282,17 +257,14 @@ test("a failed run never rewrites the approved image (SHOT-06)", async () => {
     )!;
     overview.nextElementSibling!.textContent = "Something else entirely.";
   });
-  const rerun = await restoreAndCapture(harness.page, visualCheckpoint(), {
-    path: join(root, "rerun.png"),
-    echoes: [],
-  });
-  const comparison = await comparePngs(harness.page, vault.path("shot-1"), rerun.path!, {
+  const rerun = await capture("rerun.png");
+  const comparison = await comparePngs(harness.page, vault.path("shot-1"), rerun, {
     diffPath: join(root, "diff.png"),
   });
   expect(comparison.matched).toBe(false);
 
   // The approved asset is byte-identical, and the run evidence is a separate file.
   expect(digest(vault.path("shot-1"))).toBe(before);
-  copyFileSync(rerun.path!, join(root, "evidence.png"));
+  copyFileSync(rerun, join(root, "evidence.png"));
   expect(digest(join(root, "evidence.png"))).not.toBe(before);
 });

@@ -6,20 +6,23 @@ import "./editor.css";
 const container = document.getElementById("root");
 if (container === null) throw new Error("missing #root");
 
-const token = new URL(location.href).searchParams.get("token");
-
 function Unauthorized(): ReactNode {
   return (
-    <main className="editor-body">
-      <h1>Atomy</h1>
+    <main className="container">
+      <h1>
+        <img className="brand" src="/atomy-logo.svg" alt="Atomy" />
+      </h1>
       <p className="error" role="alert">
-        This page needs the session token printed when the editor started. Reopen the editor using
-        the URL shown in the terminal.
+        This browser is not signed in to Atomy. Open the link shown in the terminal where Atomy is running.
       </p>
     </main>
   );
 }
 
-createRoot(container).render(
-  <StrictMode>{token === null || token === "" ? <Unauthorized /> : <EditorApp token={token} />}</StrictMode>,
+const root = createRoot(container);
+const show = (page: ReactNode): void => root.render(<StrictMode>{page}</StrictMode>);
+
+void fetch("/session").then(
+  (response) => show(response.ok ? <EditorApp /> : <Unauthorized />),
+  () => show(<Unauthorized />),
 );

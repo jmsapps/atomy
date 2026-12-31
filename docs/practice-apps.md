@@ -2,6 +2,8 @@
 
 Start the synthetic customer administration app with `npm run fixtures:vite` and open `http://127.0.0.1:5174/login`. Stop it with Ctrl+C. The app runs independently of Atomy. `node scripts/check-independent-start.mjs` verifies standalone startup.
 
+To practise with two environments, start a second copy with `npm run fixtures:vite:sit`. Each address keeps its own data and variations.
+
 ## Starting account
 
 | Field | Value |
@@ -9,7 +11,7 @@ Start the synthetic customer administration app with `npm run fixtures:vite` and
 | Email | `qa@example.test` |
 | Password | `practice-password` |
 
-A second synthetic account for case exchange is `reviewer@example.test` with password `reviewer-practice-password`. Other pairs are rejected: a blank field reports *Email and password are required.* and
+A second synthetic account for sharing with a teammate is `reviewer@example.test` with password `reviewer-practice-password`. Other pairs are rejected: a blank field reports *Email and password are required.* and
 a wrong password reports *Those credentials were not accepted.*
 
 The app seeds fourteen invented customers, `CUS-0001` to `CUS-0014`,
@@ -40,11 +42,11 @@ Use the practice app directly to set or clear its variations.
 | Control | Effect | Practise |
 |---|---|---|
 | Delayed content (ms) | How long the activity panel takes to arrive. Default 600. | Waiting for content instead of racing it. |
-| Extra spacing above the heading (px) | Pushes the page title down. | Re-framing a screenshot after the layout moves. |
+| Extra spacing above the heading (px) | Pushes the page title down. | A screenshot that still finds its element after the layout moves. |
 | Rename the save button | *Save changes* becomes *Save customer*. | A step that breaks when wording changes. |
 | Remove the account menu | The account menu disappears. | A missing control, and the failure it produces. |
 | Make saving fail | Saving reports *Saving failed. Try again.* and changes nothing. | Telling a real failure from a flaky one. |
-| Cover the dashboard heading | A notice sits exactly on top of the page title. | An obstructed capture. |
+| Cover the dashboard heading | A notice sits exactly on top of the page title. | A screenshot that fails because its element is covered. |
 
 ## Reset boundary
 

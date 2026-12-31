@@ -3,22 +3,27 @@
  *
  * Installs the packaged editor into a fresh directory with no checkout of the
  * practice application present, launches it from an empty working directory, then
- * walks the whole kit: a new TCID on the Vite React practice app, a check, a
- * capture, a run, a replay, a forced failure, an exchange package, a report folder
- * with working links, a reset, and a clean shutdown.
+ * walks the whole kit: a new project, a project bundle for the Vite React practice
+ * app, a check, a capture, a run, a forced failure and its fix, a downloaded result, the
+ * same case in a second environment, a returned bundle, a reset, and a clean shutdown.
  *
  *   npm run build:app && node scripts/check-practice-kit.mjs
  */
 import { spawn } from "node:child_process";
-import { access, cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import ExcelJS from "exceljs";
 import { chromium } from "playwright";
 
 const PRACTICE_PORT = 5186;
 const PRACTICE = `http://127.0.0.1:${PRACTICE_PORT}`;
+const SIT_PORT = 5187;
+const SIT = `http://127.0.0.1:${SIT_PORT}`;
 const ACCOUNT = { email: "reviewer@example.test", password: "reviewer-practice-password" };
 
 const owned = [];
@@ -96,6 +101,43 @@ async function startEditorFrom(installDir, cwd, extraArgs) {
   return { child, url };
 }
 
+async function writeSignInBundle(file) {
+  const { bundleContents, WorkspaceStore, writeProjectBundle } = await import(pathToFileURL(join(install, "server", "index.js")).href);
+  const store = new WorkspaceStore(":memory:");
+  const workspaceId = store.createWorkspace("Kit").id;
+  store.createEnvironment(workspaceId, { name: "LOCAL", baseUrl: PRACTICE, sites: [] });
+  const uuid = store.createCase(workspaceId, "KIT-001", "Sign in and see the dashboard");
+  const [email, password] = ["cred_00000000000000000000000000000001", "cred_00000000000000000000000000000002"];
+  const act = (id, action, rest) => ({ id, kind: "action", enabled: true, action, ...rest });
+  store.saveSnapshot(uuid, {
+    schemaVersion: 2,
+    kind: "case",
+    uuid,
+    id: "KIT-001",
+    name: "Sign in and see the dashboard",
+    revisionId: randomUUID(),
+    credentials: [
+      { id: email, role: "username", site: "/", field: "Email" },
+      { id: password, role: "password", site: "/", field: "Password" },
+    ],
+    sections: [{
+      id: "main",
+      name: "Main",
+      steps: [
+        act("open", "goto", { value: "/login" }),
+        act("email", "fill", { target: { label: "Email" }, value: `{credential: ${email}}` }),
+        act("password", "fill", { target: { label: "Password" }, value: `{credential: ${password}}` }),
+        act("submit", "click", { target: { role: "button", name: "Sign in" } }),
+      ],
+    }],
+  });
+  const source = { store, workspaceId, assets: { readAsset: () => null }, secrets: [] };
+  const { bytes } = await writeProjectBundle(source, bundleContents(source).basis);
+  store.close();
+  await writeFile(file, bytes);
+  return file;
+}
+
 let install;
 let workdir;
 let exchange;
@@ -119,11 +161,13 @@ try {
     const child = run("npm", ["install", "--no-audit", "--no-fund"], { cwd: practiceDir });
     child.once("exit", (code) => (code === 0 ? settled() : failed(new Error(`npm install exited ${code}`))));
   });
-  run("npm", ["run", "dev", "--", "--port", String(PRACTICE_PORT), "--strictPort", "--host", "127.0.0.1"], {
-    cwd: practiceDir,
-  });
-  await waitUntil(() => listening(PRACTICE_PORT), 120_000, "the Vite React practice app");
-  step(`started the kit's own practice application on ${PRACTICE}`);
+  for (const practicePort of [PRACTICE_PORT, SIT_PORT]) {
+    run("npm", ["run", "dev", "--", "--port", String(practicePort), "--strictPort", "--host", "127.0.0.1"], {
+      cwd: practiceDir,
+    });
+    await waitUntil(() => listening(practicePort), 120_000, `the Vite React practice app on ${practicePort}`);
+  }
+  step(`started the kit's own practice application on ${PRACTICE} and ${SIT}`);
 
   workdir = await mkdtemp(join(tmpdir(), "atomy-kit-workdir-"));
   if ((await readdir(workdir)).length !== 0) throw new Error("the working directory is not empty");
@@ -132,9 +176,9 @@ try {
   // An isolated library, so the kit check never touches the reader's own one.
   const library = join(exchange, "kit-workspace.sqlite");
   const editor = await startEditorFrom(install, workdir, [
-    "--url", `${PRACTICE}/login`,
     "--workspace", library,
-    "--reports", join(exchange, "reports"),
+    "--vault", join(exchange, "vault"),
+    "--key-file", join(exchange, "vault.key"),
   ]);
   const port = Number(new URL(editor.url).port);
   step(`launched from the empty directory ${workdir}`);
@@ -142,127 +186,175 @@ try {
   browser = await chromium.launch();
   const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
   await page.goto(editor.url);
-  await page.getByText("Connected").waitFor({ timeout: 20_000 });
 
-  // ---- a new TCID, authored offline -----------------------------------------
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByLabel("Case ID").fill("KIT-001");
-  await page.getByLabel("Title").fill("Sign in and see the dashboard");
-  await page.getByRole("button", { name: "Create case" }).click();
-  await page.getByRole("button", { name: "Open KIT-001" }).click();
+  async function chooseFromMenu(menu, item) {
+    await page.getByRole("button", { name: menu, exact: true }).click();
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
+  }
+  const goBack = () => page.getByRole("button", { name: /^Back to/ }).click();
+
+  await page.locator("#new-project:enabled").waitFor({ timeout: 20_000 });
+  await page.locator("#new-project").click();
+  await page.getByLabel("Project name").fill("Kit practice");
+  await page.getByRole("button", { name: "Create project" }).click();
+  await page.getByRole("heading", { name: "Kit practice", level: 1 }).waitFor({ timeout: 10_000 });
+  await chooseFromMenu("Project", "Import project bundle");
+  await page.getByLabel("Project bundle").setInputFiles(await writeSignInBundle(join(exchange, "kit-cases.atomy")));
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("button", { name: "Confirm import" }).click();
+  await page.getByText("1 added, 1 environment added.").waitFor({ timeout: 20_000 });
+  await goBack();
+  step("created a project in an empty library and imported KIT-001 and LOCAL from a project bundle");
+
+  await page.getByRole("button", { name: "Open browser", exact: true }).click();
+  await page.getByRole("dialog").getByLabel("LOCAL").check();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Use this environment" }).click();
+  await page.locator("#open-browser:enabled").waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Details for KIT-001" }).click();
+  await page.getByRole("button", { name: "Edit KIT-001" }).click();
+  await page.getByRole("button", { name: "Case details", exact: true }).click();
   await page.getByLabel("Req ID").fill("REQ-KIT-1");
-  step("created the TCID KIT-001 in an empty library and gave it a Req ID");
+  step("opened the browser and gave the case a Req ID");
 
-  await page.getByLabel("Username / Email").fill(ACCOUNT.email);
-  await page.getByLabel("Password", { exact: true }).fill(ACCOUNT.password);
-  await page.getByRole("button", { name: "Use these credentials" }).click();
-  await page.getByLabel("Target URL").fill(`${PRACTICE}/login`);
-  await page.getByRole("button", { name: "Open target" }).click();
-  await page.getByText("Target open", { exact: true }).waitFor({ timeout: 30_000 });
-  step("bound a practice account and opened the target");
-
-  // ---- author the case offline ----------------------------------------------
-  async function addAction(targetName, action, value, role = null) {
-    await page.getByRole("button", { name: "Add action" }).click();
-    await page.getByLabel("Action").selectOption(action);
-    if (targetName !== null) await page.getByLabel("Target element").fill(targetName);
-    if (role !== null) await page.getByLabel("Target role").selectOption(role);
-    if (value !== null) await page.getByLabel("Value", { exact: true }).fill(value);
+  const steps = page.getByRole("listbox", { name: "Steps" }).getByRole("option");
+  async function saveCase() {
+    await page.locator("#save-case").click();
+    await page.locator("#unsaved-state").waitFor({ state: "detached", timeout: 20_000 });
   }
 
-  await addAction(null, "goto", "/login");
-  await addAction("Email", "fill", "{credential: qa.username}");
-  await addAction("Password", "fill", "{credential: qa.password}");
-
-  // "Sign in" is both a heading and a button here: the role makes it unambiguous.
-  await addAction("Sign in", "click", null, "button");
-
+  await chooseFromMenu("Insert", "Add step at the end");
   await page.getByRole("button", { name: "Add check" }).click();
-  await page.getByLabel("Target element").fill("Dashboard");
-  await page.getByLabel("Target role").selectOption("heading");
-  step("authored a full sign-in and a visibility check with no network connection");
+  await page.getByLabel("Element", { exact: true }).fill("Dashboard");
+  await page.getByText("More options").click();
+  await page.getByLabel("Element type").selectOption("heading");
+  await page.getByRole("button", { name: "Save Step" }).click();
+  await expect_(steps.last(), "Dashboard");
+  await saveCase();
+  step("added a visibility check in the editor");
 
-  // A capture needs framing recorded against the live view it is meant to prove.
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByText("Unsaved changes").waitFor({ state: "hidden", timeout: 20_000 });
-
-  // The capture frames whatever the open target is showing, which is the sign-in
-  // page, so it becomes evidence of the starting view and moves to the front.
-  await page.getByRole("button", { name: "Screenshot", exact: true }).click();
-  await page.locator("#checkpoint-preview").waitFor({ timeout: 60_000 });
-  // Move it to the front with the keyboard alone (OPS-02).
-  const rows = page.locator("[data-step-id]");
-  await rows.last().focus();
-  // Second, not first: a capture frames a page, so the run has to reach one.
+  await chooseFromMenu("Insert", "Add after");
+  await page.getByRole("button", { name: "Add check" }).click();
+  await page.getByLabel("Element", { exact: true }).fill("Sign in");
+  await page.getByText("More options").click();
+  await page.getByLabel("Element type").selectOption("heading");
+  await page.getByRole("checkbox", { name: "Take a screenshot" }).check();
+  await page.getByLabel("Screenshot caption").fill("The sign-in page");
+  await page.getByRole("button", { name: "Save Step" }).click();
+  await expect_(steps.last(), "Sign in");
+  await steps.last().focus();
   for (let index = 0; index < 4; index += 1) await page.keyboard.press("Alt+ArrowUp");
-  await expect_(rows.nth(1), "Capture");
-
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByText("Unsaved changes").waitFor({ state: "hidden", timeout: 20_000 });
-  step("captured evidence of the starting view and reordered it with the keyboard");
+  await expect_(steps.nth(1), "Sign in");
+  await saveCase();
+  await goBack();
+  step("added a check that takes a screenshot of the sign-in page and reordered it with the keyboard");
 
   // ---- replay it -------------------------------------------------------------
-  async function runCase(expect = "Passed") {
-    await page.getByRole("button", { name: "Run", exact: true }).click();
-    await page.locator("#run-outcome").waitFor({ timeout: 120_000 });
-    await page.locator("#run-outcome").filter({ hasText: /Passed|Failed|Incomplete|Blocked/ })
-      .waitFor({ timeout: 120_000 });
-    const outcome = (await page.locator("#run-outcome").textContent()) ?? "";
-    if (!outcome.includes(expect)) {
+  const outcome = page.locator("#run-outcome");
+  async function runResult(expected) {
+    try {
+      await outcome.filter({ hasText: expected }).waitFor({ timeout: 60_000 });
+    } catch {
       const rows = await page.getByRole("table", { name: "Run results" }).locator("tbody tr").allTextContents();
       const reason = await page.locator("#run-reason").allTextContents();
-      console.error(`  run reported ${outcome.trim()}: ${reason.join(" | ")}\n    ${rows.join("\n    ")}`);
+      throw new Error(`${await outcome.innerText()}: ${reason.join(" | ")}\n    ${rows.join("\n    ")}`);
     }
-    return outcome;
+    return (await outcome.innerText()).trim();
   }
 
-  const passed = await runCase();
-  if (!passed.includes("Passed")) throw new Error(`the replay did not pass: ${passed}`);
-  step(`replayed the saved revision from a fresh context: ${passed.trim()}`);
+  await page.getByRole("button", { name: "Run KIT-001" }).click();
+  for (const [field, value] of Object.entries({ Email: ACCOUNT.email, Password: ACCOUNT.password })) {
+    const needed = page.getByRole("group", { name: field, exact: true });
+    await needed.getByLabel("Local name").fill(`Kit ${field}`);
+    await needed.getByLabel("New value").fill(value);
+  }
+  await page.getByRole("button", { name: "Continue run" }).click();
+  step(`saved the values it asked for and replayed it from a fresh context: ${await runResult("Passed")}`);
+  await goBack();
 
   // ---- force a failure, then put it back ------------------------------------
-  await page.locator("[data-step-id]").last().click();
-  await page.getByLabel("Target element").fill("A heading this build does not have");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByText("Unsaved changes").waitFor({ state: "hidden", timeout: 20_000 });
-  const failed = await runCase("Failed");
-  if (!failed.includes("Failed")) throw new Error(`the forced failure did not fail: ${failed}`);
-  step(`forced a failure and saw it reported: ${failed.trim()}`);
-
-  await page.locator("[data-step-id]").last().click();
-  await page.getByLabel("Target element").fill("Dashboard");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByText("Unsaved changes").waitFor({ state: "hidden", timeout: 20_000 });
-  await runCase();
-
-  // ---- exchange --------------------------------------------------------------
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await page.getByRole("button", { name: "Review case export" }).click();
-  const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download reviewed ZIP" }).click();
-  const zip = join(exchange, "KIT-001.zip");
-  await (await downloading).saveAs(zip);
-  await access(zip);
-  step(`exported an exchange package offline to ${zip}`);
-
-  // ---- the report folder, and its links --------------------------------------
-  await page.getByRole("button", { name: "Reports", exact: true }).click();
-  await page.getByRole("checkbox", { name: "Include KIT-001" }).check();
-  await page.getByRole("button", { name: "Export the report folder" }).click();
-  await page.locator("#export-folder").waitFor({ timeout: 60_000 });
-  const folder = (await page.locator("#export-folder").textContent())?.trim() ?? "";
-  const exported = page.getByRole("table", { name: "Exported cases" });
-  const relativeFolder = (await exported.locator("tbody tr code").first().textContent())?.trim() ?? "";
-  const results = join(folder, relativeFolder, "Results.md");
-  const document_ = await readFile(results, "utf8");
-  const links = [...document_.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]);
-  const relative = links.filter((link) => !link.startsWith("http"));
-  if (relative.length === 0) throw new Error("the report carried no evidence links");
-  for (const link of relative) {
-    await access(resolve(dirname(results), decodeURIComponent(link)));
+  async function expectHeading(name) {
+    await page.getByLabel("Element", { exact: true }).fill(name);
+    await saveCase();
+    await goBack();
   }
-  step(`exported a report folder whose ${relative.length} evidence link(s) all resolve`);
+
+  await page.getByRole("button", { name: "Edit KIT-001" }).click();
+  await steps.last().click();
+  await expectHeading("A heading this build does not have");
+  await page.getByRole("button", { name: "Run KIT-001" }).click();
+  step(`forced a failure and saw it reported: ${await runResult("Failed")}`);
+
+  await page.getByRole("button", { name: "Edit failing step" }).click();
+  await page.locator("#properties :focus").waitFor();
+  await expectHeading("Dashboard");
+  await page.getByRole("button", { name: "Run again" }).click();
+  await runResult("Passed");
+  step("went from the failure to its step, corrected it and passed again");
+
+  // ---- the downloaded result, and the bundle ----------------------------------
+  async function download(button, file) {
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: button }).click();
+    await (await downloading).saveAs(file);
+    return file;
+  }
+
+  const result = new ExcelJS.Workbook();
+  await result.xlsx.readFile(await download("Export this run", join(exchange, "result.xlsx")));
+  const pictures = result.worksheets.flatMap((sheet) => sheet.getImages()).length;
+  if (pictures === 0) throw new Error("the downloaded result carries no screenshot");
+  const cells = JSON.stringify(result.worksheets.map((sheet) => sheet.getSheetValues()));
+  if (Object.values(ACCOUNT).some((value) => cells.includes(value))) throw new Error("the downloaded result holds a saved value");
+  step(`downloaded the run as one Excel file with ${pictures} screenshot(s) inside and no saved value`);
+  await goBack();
+
+  await page.getByRole("button", { name: "Duplicate" }).first().click();
+  await page.getByRole("button", { name: "Run KIT-001-COPY" }).waitFor();
+  await page.getByRole("button", { name: "Run all" }).click();
+  await page.getByRole("button", { name: "Export results" }).waitFor({ timeout: 60_000 });
+  const combined = new ExcelJS.Workbook();
+  await combined.xlsx.readFile(await download("Export results", join(exchange, "all-results.xlsx")));
+  const exported = combined.worksheets.slice(0, -1).flatMap((sheet) => sheet.getColumn(1).values.slice(2));
+  if (exported.join() !== "KIT-001,KIT-001-COPY") throw new Error(`the combined results list ${exported.join()}`);
+  const combinedCells = JSON.stringify(combined.worksheets.map((sheet) => sheet.getSheetValues()));
+  if (Object.values(ACCOUNT).some((value) => combinedCells.includes(value))) throw new Error("the combined results hold a saved value");
+  step("ran two cases together and downloaded their results as one Excel file");
+  await goBack();
+
+  await page.getByRole("button", { name: "Environment: LOCAL" }).click();
+  await page.getByRole("menuitem", { name: "Manage environments" }).click();
+  await page.getByRole("button", { name: "Add environment" }).click();
+  const adding = page.getByRole("dialog");
+  await adding.getByLabel("Name").fill("SIT");
+  await adding.getByLabel("Base URL").fill(SIT);
+  await adding.getByRole("button", { name: "Add environment" }).click();
+  await adding.waitFor({ state: "detached" });
+  await goBack();
+  await page.getByRole("button", { name: "Environment: LOCAL" }).click();
+  await page.getByRole("menuitem", { name: /^SIT/ }).click();
+  await page.getByRole("button", { name: "Run KIT-001", exact: true }).click();
+  for (const field of ["Email", "Password"]) {
+    await page.getByLabel(`Saved value for ${field}`).selectOption({ label: `Use Kit ${field} · LOCAL` });
+  }
+  await page.getByRole("button", { name: "Continue run" }).click();
+  await runResult("Passed");
+  await page.getByText(`SIT · ${SIT}`).waitFor();
+  step(`ran the same case in SIT on ${SIT} with the values it already had`);
+  await goBack();
+
+  await chooseFromMenu("Project", "Export project bundle");
+  const bundle = await download("Download bundle", join(exchange, "Kit practice.atomy"));
+  await goBack();
+  await chooseFromMenu("Project", "Import project bundle");
+  await page.getByLabel("Project bundle").setInputFiles(join(exchange, "result.xlsx"));
+  await page.getByText(/Results downloaded from a run cannot be imported/).waitFor();
+  await page.getByLabel("Project bundle").setInputFiles(bundle);
+  await page.getByText("Everything in this bundle is already here.").waitFor();
+  await goBack();
+  step("exported the project, saw the result file refused and the unchanged bundle recognised");
 
   // ---- reset -----------------------------------------------------------------
   // The practice app keeps its state per browser profile, so the documented reset

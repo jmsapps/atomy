@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AssetVault, referencedAssets, WorkspaceStore } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
+import { useEnvironment } from "../support/environments.js";
 
 let root: string;
 let store: WorkspaceStore;
 let workspace: string;
+let environment: string;
 let vault: AssetVault;
 
 const IMAGE = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -29,24 +31,12 @@ function caseWithBaseline(uuid: string, assetId: string): CaseDefinition {
         steps: [
           {
             id: "evidence",
-            kind: "screenshot",
+            kind: "assert",
             enabled: true,
-            caption: "the overview card",
-            checkpoint: {
-              id: "shot-1",
-              caption: "the overview card",
-              purpose: "visual",
-              framing: "automatic",
-              scope: "viewport",
-              profile: "desktop",
-              viewport: { width: 1280, height: 720 },
-              landmarks: [],
-              required: [],
-              masks: [],
-              onFailure: "fail",
-              mustAlreadyBeInFrame: false,
-              timeoutMs: 10_000,
-              recordedScroll: { x: 0, y: 0 },
+            target: { role: "region", name: "Overview" },
+            operator: "visible",
+            screenshot: {
+              area: "viewport",
               baseline: { assetId, sha256: IMAGE_SHA, approved: true },
             },
           },
@@ -69,6 +59,7 @@ function recordRunWith(caseUuid: string, revisionId: string, startedAt: string):
     revisionId,
     tcid: "VIS-001",
     caseName: "Overview looks right",
+    environmentId: environment,
     environmentLabel: "Practice",
     baseUrl: "http://127.0.0.1:5174",
     startedAt,
@@ -82,7 +73,7 @@ function recordRunWith(caseUuid: string, revisionId: string, startedAt: string):
       {
         occurrence: `${caseUuid}/main/evidence`,
         stepId: "evidence",
-        instruction: "Capture the overview card.",
+        instruction: "Check that Overview is visible.",
         status: "passed",
         evidencePath: evidence,
         durationMs: 10,
@@ -96,6 +87,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "atomy-retain-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
   workspace = store.createWorkspace("Retention").id;
+  environment = useEnvironment(store, workspace);
   vault = new AssetVault(join(root, "vault"));
   vault.stage("shot-1", IMAGE, IMAGE_SHA);
   vault.commitStaged();
@@ -176,7 +168,7 @@ describe("deleting and expiring runs (REPORT-02, ST-17.3)", () => {
 
     expect(store.readRevision(revisionId)).not.toBeNull();
     expect(store.history(caseUuid)).toHaveLength(1);
-    expect(store.readActive(caseUuid)?.sections[0]?.steps[0]?.checkpoint?.baseline?.sha256).toBe(
+    expect(store.readActive(caseUuid)?.sections[0]?.steps[0]?.screenshot?.baseline?.sha256).toBe(
       IMAGE_SHA,
     );
     expect(vault.has("shot-1")).toBe(true);

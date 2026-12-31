@@ -1,31 +1,70 @@
-# Exchange a saved case
+# Share a project with a teammate
 
-1. Open a saved standalone case. Go to **Library** and choose **Review case export** under **Case packages**.
-2. Review the saved YAML for private text or values. Edit and save the case if anything needs removing. Choose **Download reviewed ZIP** when ready.
-3. In the recipient's Atomy workspace, choose the ZIP under **Import case ZIP**. Review the incoming definition and choose **Add case**.
-4. Open the imported case, enter the recipient's session credentials, and open the recipient's target. Click **Run** and confirm the target origin and credential mappings when prompted.
-5. The recipient can edit, save and export the case again. Import the returned ZIP in the original workspace. Review **Changed fields** for the old and new values and **Section moves** for reordering. You can also inspect both full YAML definitions. Then choose **Keep existing**, **Replace active revision** or **Import as copy**. Replacing preserves the previous revision in history.
+Everything a teammate needs to run your tests travels in one `.atomy` file.
 
-A package contains the saved definition, credential references and every shared block the case pins. Run artifacts and preview images remain local. Reports has a separate results-folder export.
+## Send it
 
-## Cases that use a shared block
+1. Open the project and choose **Project ▸ Export project bundle**.
+2. Check the names and counts. Open **Review sites and test data** and look for private text.
+3. Choose **Download bundle** and send the file.
 
-A case that references a block carries that block's **exact pinned revision** inside the ZIP, so the recipient runs the steps the case travelled with. The import review lists them under **Blocks this case pins**.
+The bundle holds your saved cases and blocks, the exact block versions they use, their
+tables, approved reference images, history and the names and addresses of your active
+environments. Saved values, personal suites, settings, run
+results and unfinished work stay with you. If a case has unsaved edits, the page says so and
+the last saved version is included.
 
-- If the recipient has never seen the block, it is added and becomes that block's active revision.
-- If the recipient already has the block, the pinned revision is added to its history and the recipient's **active revision does not change**. No case already in that workspace is upgraded by an import.
-- If the recipient already uses that revision identifier for something else, the incoming block is taken as a copy under a free block ID, and the imported case's references are pointed at the copy.
+## Receive it
 
-Export is refused if the case pins a block revision that is no longer in the workspace: fix the reference, or detach that occurrence, and save a new revision first.
+1. Open your project and choose **Project ▸ Import project bundle**. Choose the file.
+2. Read the summary, then choose **Review changes**.
+3. Answer each question by choosing the **Current** or **Incoming** card. You only see changes
+   that clash with yours. Blocks come before the cases that use them. **← Back** changes an
+   earlier answer.
+4. Check the list and choose **Confirm import**. Nothing is written before that.
 
-To move a block onto a newer revision, use **Blocks → Cases behind this revision** and choose the cases to publish to. Each chosen case gets a new revision; the rest keep the revision they pinned.
+New cases start in the sender's groups. Cases you already have stay where you put them.
+Cases, groups and suites that are not in the file are left alone.
 
-If an older case has an absolute address in its opening navigation, change the step value to a path such as `/login` and save a new revision before exporting. Use **Open target** to set the base URL at replay time.
+Environments you don't have are added. One with a name you already use keeps your address, and
+the review shows the difference. Your selected environment does not change. Atomy asks you to
+check an added environment's addresses before its first use.
 
+When you run an imported case, Atomy confirms the destination, then lists any missing values
+with their site, field and the cases that use them. Each value is asked for once.
 
-For automated verification, use a fresh pair of fixture ports if your practice apps are already running:
+## Send it back
+
+Edit and save, then export the project again. The first person sees only what changed.
+When both of you edited a case, separate edits are combined and competing edits become
+questions. Importing the same file twice changes nothing.
+
+## Practise both sides
+
+Use two libraries made from the same starting point.
 
 ```sh
-npm run build:gui
-ATOMY_TEST_ALT_VITE_URL=http://127.0.0.1:18752 ATOMY_TEST_VITE_URL=http://127.0.0.1:15175 npm run test:e2e -- tests/e2e/case-package.spec.ts tests/e2e/block-exchange.spec.ts
+node practice/m7/seed-practice-library.mjs ./alice.sqlite
+node server/cli.js --workspace ./alice.sqlite
 ```
+
+Export **Customer Portal**. Stop Atomy, start it with `--workspace ./bob.sqlite`, create a
+project and import the file. Change something in each library and swap bundles again.
+
+From a source checkout, use `fixtures/m7` instead of `practice/m7` and `npm start --`
+instead of `node server/cli.js`.
+
+To reset, stop Atomy and delete both libraries with their `.files` folders. Saved values stay
+in the vault until you remove them in [Saved values](saved-values.md).
+
+## When a file is refused
+
+| What is wrong | What happens |
+|---|---|
+| The file is damaged, was altered or is missing something it needs | It is refused and nothing is written. |
+| It is an Excel file downloaded from a run | It is refused. Results are for reading and cannot be imported. |
+| It is not from Atomy | It is refused. |
+| The project changed during the review | **Confirm import** stops. Choose **Refresh review**. |
+| Approved screenshots are missing | The review asks for the bundle that has them. |
+
+A bundle from an earlier version of Atomy cannot be opened. Ask for a new export.

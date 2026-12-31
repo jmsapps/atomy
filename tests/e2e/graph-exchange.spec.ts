@@ -11,15 +11,29 @@ import {
   runSuite,
   WorkspaceStore,
   writeGraphPackage,
+  bundleContents,
+  importBundle,
+  openBundle as openSession,
+  readBundleFile,
+  reviewBundle,
+  runCase,
+  writeProjectBundle,
   type AssetSource,
+  type BundleSession,
 } from "@atomy/backend";
 import {
+  freezePlan,
   planSuite,
+  selectedRows,
   type BlockDefinition,
+  type BundleAnswers,
+  type BundleSide,
   type CaseDefinition,
   type DatasetDefinition,
   type SuiteDefinition,
 } from "@atomy/core";
+import { startEditor, type RunningEditor } from "../support/editor.js";
+import { bundleFile, choice, confirmImport, openBundle, reviewChanges, seedCase, visibleStep } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL } from "../support/practice.js";
 
 let root: string;
@@ -361,4 +375,207 @@ test("a workspace reopened after each failure shows the original or the whole im
   // 4. The whole import, or none of it.
   importGraph(reviewer, reviewerWorkspace, pkg, { accept });
   expect(reopened()).toEqual({ cases: 1, blocks: 1, suites: 1 });
+});
+
+async function send(from: WorkspaceStore, workspaceId: string): Promise<Buffer> {
+  const source = { store: from, workspaceId, assets: noAssets, secrets: [] };
+  return (await writeProjectBundle(source, bundleContents(source).basis)).bytes;
+}
+
+async function receive(to: WorkspaceStore, workspaceId: string, bytes: Buffer): Promise<BundleSession> {
+  return openSession(to, workspaceId, { fileName: "Shared.atomy", ...(await readBundleFile(bytes)) });
+}
+
+function answering(to: WorkspaceStore, workspaceId: string, session: BundleSession, side: BundleSide): BundleAnswers {
+  const accepted = reviewBundle(to, workspaceId, session).changes.map((change) => change.key);
+  const { decisions } = reviewBundle(to, workspaceId, session, { picks: {}, accepted });
+  return { accepted, picks: Object.fromEntries(decisions.map(({ key, print }) => [key, { side, print }])) };
+}
+
+function commit(to: WorkspaceStore, workspaceId: string, session: BundleSession, answers: BundleAnswers = { picks: {}, accepted: [] }) {
+  return importBundle(to, workspaceId, session, answers, reviewBundle(to, workspaceId, session, answers).basis);
+}
+
+const heading = (id: string, name: string) => ({
+  id, kind: "assert" as const, enabled: true, property: "visibility" as const, operator: "visible" as const,
+  target: { role: "heading", name },
+});
+
+type Steps = CaseDefinition["sections"][number]["steps"];
+
+function editSteps(store: WorkspaceStore, uuid: string, edit: (steps: Steps) => Steps, extra: Partial<CaseDefinition> = {}): string {
+  const current = store.readActive(uuid)!;
+  return store.saveSnapshot(uuid, {
+    ...current, ...extra, revisionId: randomUUID(),
+    sections: [{ ...current.sections[0]!, steps: edit(current.sections[0]!.steps) }],
+  }).revisionId;
+}
+
+test("a bundle out and back reaches the same combined project, which runs (ST-18.2, MVP-20)", async () => {
+  const blockUuid = author.createBlock(authorWorkspace, "BLK-LOGIN", "Sign in");
+  const block = author.saveBlock(blockUuid, { ...loginBlock(blockUuid), revisionId: randomUUID() });
+  const datasetUuid = author.createDataset(authorWorkspace, "DATA-CUSTOMERS", "Practice customers");
+  const dataset = author.saveDataset(datasetUuid, { ...customers(datasetUuid), revisionId: randomUUID() });
+  const create = (tcid: string): string => {
+    const uuid = author.createCase(authorWorkspace, tcid, tcid);
+    const seeded = searchCase(uuid, {
+      block: { uuid: blockUuid, revisionId: block.revisionId },
+      dataset: { uuid: datasetUuid, revisionId: dataset.revisionId },
+    });
+    author.saveSnapshot(uuid, {
+      ...seeded, id: tcid, name: tcid,
+      dataset: { ...seeded.dataset!, rows: ["ada"] },
+      sections: [{ ...seeded.sections[0]!, steps: seeded.sections[0]!.steps.map((step) =>
+        step.blockRef === undefined ? step : { ...step, blockRef: { ...step.blockRef, follow: "latest" as const } }) }],
+    });
+    return uuid;
+  };
+  const first = create("CUST-001");
+  const second = create("CUST-002");
+  commit(reviewer, reviewerWorkspace, await receive(reviewer, reviewerWorkspace, await send(author, authorWorkspace)));
+  const older = await send(reviewer, reviewerWorkspace);
+
+  const mine = editSteps(author, first, (steps) => [
+    ...steps, { ...heading("shot", "Customers"), screenshot: { area: "viewport", caption: "Filtered list" } },
+  ]);
+  const theirs = editSteps(reviewer, first, (steps) => [...steps, heading("check", "Customers")]);
+  const theirBlock = reviewer.saveBlock(blockUuid, {
+    ...reviewer.readActiveBlock(blockUuid)!, name: "Sign in and land", revisionId: randomUUID(),
+  });
+  const theirDataset = reviewer.saveDataset(datasetUuid, {
+    ...reviewer.readDatasetRevision(dataset.revisionId)!, name: "Customers, renamed", revisionId: randomUUID(),
+  });
+  const theirSecond = editSteps(reviewer, second, (steps) => steps, {
+    dataset: { ...reviewer.readActive(second)!.dataset!, revisionId: theirDataset.revisionId },
+  });
+  const returned = await send(reviewer, reviewerWorkspace);
+
+  const session = await receive(author, authorWorkspace, returned);
+  const before = JSON.stringify(author.importBasis(authorWorkspace));
+  const answers = answering(author, authorWorkspace, session, "incoming");
+  const review = reviewBundle(author, authorWorkspace, session, answers);
+  expect(review.changes.map((change) => `${change.effect} ${change.id}`).sort()).toEqual([
+    "updated BLK-LOGIN", "updated CUST-002", "updated DATA-CUSTOMERS",
+  ]);
+  expect(review.decisions.map((decision) => decision.name)).toEqual(["CUST-001"]);
+  expect(review.ready).toBe(true);
+  expect(JSON.stringify(author.importBasis(authorWorkspace))).toBe(before);
+
+  author.saveDraft(second, "{}", author.readActive(second)!.revisionId);
+  expect(() => importBundle(author, authorWorkspace, session, answers, review.basis)).toThrow("changed");
+  expect(author.readActive(first)!.revisionId).toBe(mine);
+  commit(author, authorWorkspace, session, answers);
+
+  const combined = author.readActive(first)!;
+  expect(combined.sections[0]!.steps.slice(-2).map((step) => step.id)).toEqual(["check", "shot"]);
+  expect(author.lineage(combined.revisionId)!.parentRevisionIds).toEqual([mine, theirs]);
+  expect(author.readActive(second)!.revisionId).toBe(theirSecond);
+  expect(author.readActiveBlock(blockUuid)!.revisionId).toBe(theirBlock.revisionId);
+  expect(author.readDatasetRevision(theirDataset.revisionId)!.name).toBe("Customers, renamed");
+  expect(author.readDatasetRevision(dataset.revisionId)!.name).toBe("Practice customers");
+
+  for (const repeated of [returned, older]) {
+    const again = await receive(author, authorWorkspace, repeated);
+    expect(commit(author, authorWorkspace, again)).toEqual({ environments: [], added: [], updated: [], combined: [], kept: [] });
+  }
+
+  const [row] = selectedRows(combined.dataset, author.datasetFor(combined));
+  const record = await runCase(
+    freezePlan(combined, {
+      baseUrl: VITE_URL, environmentLabel: "Practice", resolveBlock: author.blockResolver(), row: row!,
+    }),
+    {
+      credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password },
+      headless: true,
+      artifactsRoot: join(root, "artifacts"),
+    },
+  );
+  expect(record.outcome, JSON.stringify(record)).toBe("passed");
+  for (const stepId of ["check", "shot"]) {
+    expect(record.steps.filter((step) => step.stepId === stepId)).toHaveLength(1);
+  }
+});
+
+test.describe("reviewing a bundle page by page (ST-27.4)", () => {
+  let editor: RunningEditor;
+  let orders: string;
+
+  const useBlock = (store: WorkspaceStore, blockUuid: string) => {
+    const { revisionId, id } = store.readActiveBlock(blockUuid)!;
+    return { id: "use", kind: "block" as const, enabled: true, occurrenceId: "use", blockRef: { uuid: blockUuid, revisionId, id, follow: "latest" as const } };
+  };
+
+  const addBlock = (store: WorkspaceStore, workspaceId: string, name: string): string => {
+    const uuid = store.createBlock(workspaceId, "BLK-LOGIN", name);
+    store.saveBlock(uuid, { schemaVersion: 2, kind: "block", uuid, id: "BLK-LOGIN", name, revisionId: randomUUID(), inputs: [], steps: [heading("form", name)] });
+    return uuid;
+  };
+
+  test.beforeEach(async () => {
+    editor = await startEditor();
+    orders = seedCase(editor, { tcid: "ORD-001", name: "Orders", steps: [visibleStep("total", "Total")] });
+    commit(reviewer, reviewerWorkspace, await receive(reviewer, reviewerWorkspace, await send(editor.store, editor.workspaceId)));
+  });
+
+  test.afterEach(() => editor.stop());
+
+  test("going back changes an answer, asks again only where it matters and never runs a case", async ({ page }) => {
+    const ours = addBlock(editor.store, editor.workspaceId, "Our login");
+    const login = addBlock(reviewer, reviewerWorkspace, "Their login");
+    editSteps(editor.store, orders, () => [heading("total", "Total here")]);
+    editSteps(reviewer, orders, () => [useBlock(reviewer, login), heading("total", "Total there")]);
+
+    await openBundle(page, editor, bundleFile(await send(reviewer, reviewerWorkspace)));
+    await expect(page.getByRole("region", { name: "Bundle summary" })).toContainText("2 changes need your decision.");
+    await reviewChanges(page);
+    await expect(page.getByRole("heading", { name: "Their login · Block" })).toBeFocused();
+    await expect(page.getByText("Decision 1 of 2")).toBeVisible();
+    await choice(page, "Incoming").dblclick();
+    await expect(page.getByRole("heading", { name: "Orders · Case" })).toBeFocused();
+    await expect(page.getByText("Decision 2 of 2")).toBeVisible();
+    await choice(page, "Incoming").click();
+    await expect(page.getByRole("heading", { name: "Review import" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+
+    const back = page.getByRole("button", { name: "← Back" });
+    await back.click();
+    await expect(choice(page, "Incoming")).toHaveAttribute("aria-pressed", "true");
+    await back.click();
+    await choice(page, "Current").click();
+    await expect(page.getByRole("heading", { name: "Orders · Case" })).toBeFocused();
+    await expect(choice(page, "Incoming")).toHaveAttribute("aria-pressed", "false");
+    await choice(page, "Incoming").click();
+    await confirmImport(page, "1 updated.");
+
+    const steps = editor.store.readActive(orders)!.sections[0]!.steps;
+    expect(steps.map((step) => step.blockRef?.uuid ?? step.target?.name)).toEqual([ours, "Total there"]);
+    expect(editor.store.listCases(editor.workspaceId, { kind: "block" }).map((entry) => entry.name)).toEqual(["Our login"]);
+    expect(editor.store.latestRun(orders, editor.environmentId)).toBeNull();
+    expect(editor.controller.page ?? null).toBeNull();
+  });
+
+  test("a change made during the review stops the import until it is refreshed, and a reload writes nothing", async ({ page }) => {
+    editSteps(reviewer, orders, () => [heading("total", "Total there")]);
+    const file = bundleFile(await send(reviewer, reviewerWorkspace));
+    await openBundle(page, editor, file);
+    await reviewChanges(page);
+    await expect(page.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+    await page.reload();
+    expect(editor.store.readActive(orders)!.sections[0]!.steps[0]!.target!.name).toBe("Total");
+
+    await openBundle(page, editor, file);
+    await reviewChanges(page);
+    const local = editSteps(editor.store, orders, () => [heading("total", "Total here")]);
+    await page.getByRole("button", { name: "Confirm import" }).click();
+    await expect(page.getByRole("heading", { name: "The project changed during review" })).toBeFocused();
+    await expect(page.getByText("Nothing was imported.")).toBeVisible();
+    expect(editor.store.readActive(orders)!.revisionId).toBe(local);
+
+    await page.getByRole("button", { name: "Refresh review" }).click();
+    await expect(page.getByRole("region", { name: "Bundle summary" })).toContainText("One change needs your decision.");
+    await reviewChanges(page);
+    await choice(page, "Current").click();
+    await confirmImport(page, "1 kept as they were.");
+    expect(editor.store.readActive(orders)!.sections[0]!.steps[0]!.target!.name).toBe("Total here");
+  });
 });

@@ -5,17 +5,26 @@
  * directory with no checkout of the practice application present (GUI-01).
  */
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 
 const OUT = "dist/atomy";
 
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 
-await cp("packages/backend/dist", join(OUT, "server"), { recursive: true });
+function compiledFrom(sources) {
+  return (path) => {
+    if (statSync(path).isDirectory()) return true;
+    const name = basename(path).replace(/(\.d\.ts|\.js)(\.map)?$/, "");
+    return !name.endsWith(".test") && existsSync(join(sources, `${name}.ts`));
+  };
+}
+
+await cp("packages/backend/dist", join(OUT, "server"), { recursive: true, filter: compiledFrom("packages/backend/src") });
 // @atomy/core ships inside the install as a local package, declared as a file:
 // dependency so it survives `npm install` in the install directory.
-await cp("packages/core/dist", join(OUT, "core", "dist"), { recursive: true });
+await cp("packages/core/dist", join(OUT, "core", "dist"), { recursive: true, filter: compiledFrom("packages/core/src") });
 await writeFile(
   join(OUT, "core", "package.json"),
   `${JSON.stringify(
@@ -66,8 +75,10 @@ await cp("fixtures/shared", join(OUT, "practice", "shared"), { recursive: true }
 await cp("fixtures/vite-react-app", join(OUT, "practice", "vite-react-app"), {
   recursive: true,
   filter: (path) =>
-    !path.includes("node_modules") && !path.includes("/dist") && !path.endsWith(".test.ts"),
+    !path.includes("node_modules") && basename(path) !== "dist" && !path.endsWith(".test.ts"),
 });
+
+await cp("fixtures/m7/seed-practice-library.mjs", join(OUT, "practice", "m7", "seed-practice-library.mjs"));
 
 // Its tsconfig extends one that only exists in the checkout, so the kit carries a
 // self-contained copy with the same compiler settings.
@@ -117,7 +128,7 @@ await writeFile(
 await writeFile(
   join(OUT, "README.md"),
   [
-    "# Atomy practice kit (early build)",
+    "# Atomy practice kit",
     "",
     "Everything the editor serves is in this folder. Nothing here depends on a",
     "checkout of the application under test.",
@@ -138,16 +149,17 @@ await writeFile(
     "",
     "## Launch",
     "",
-    "    node ./server/cli.js --url http://127.0.0.1:5174/login",
+    "    node ./server/cli.js",
+    "",
+    "No address or file is needed. Atomy asks where the project runs the first time you open",
+    "the browser or run a case.",
     "",
     "The editor prints its own address, including the session token for this run.",
     "It serves on loopback only and mints a new token every time it starts.",
     "",
     "Options:",
     "",
-    "    --url <address>      prefill the target field",
     "    --workspace <file>   open this library (default ~/.atomy/workspace.sqlite)",
-    "    --reports <folder>   write report folders here (default ~/.atomy/reports)",
     "    --port <number>      serve on this port instead of a free one",
     "    --headless           open the target without a visible window",
     "",
@@ -165,12 +177,15 @@ await writeFile(
     "",
     "Sign in with the documented practice account. It holds synthetic data only.",
     "",
+    "To practise with two environments, start the same app a second time with",
+    "`--port 5175` and add it to your project as SIT.",
+    "",
     "## Reset",
     "",
     "- **The practice application** keeps its state in the browser profile that",
     "  opened it. Open `/fixtures` in that window and choose *Reset practice data*.",
-    "- **Your library** is the single SQLite file named by `--workspace`. To start",
-    "  from an empty one, launch with `--workspace ./practice-library.sqlite`.",
+    "- **Your library** is `~/.atomy/workspace.sqlite`. To practise in a separate,",
+    "  empty one, launch with `--workspace ./practice-library.sqlite`.",
     "- **Evidence** is the `artifacts` folder next to where you launched.",
     "",
     "## Stop",
@@ -180,11 +195,12 @@ await writeFile(
     "",
     "## Guides",
     "",
+    "- `docs/mvp-practice.md` — the acceptance walkthrough, practice data and resets",
     "- `docs/practice-apps.md` — the practice application and what it is for",
     "- `docs/quickstart-login-001.md` — the first case, start to finish",
-    "- `docs/walkthrough-customer-evidence.md` — recording, framing and evidence",
-    "- `docs/practice-workbook-guide.md` — importing a workbook",
-    "- `docs/case-exchange.md` — sending a case to a colleague and getting it back",
+    "- `docs/walkthrough-customer-evidence.md` — recording, screenshots and evidence",
+    "- `docs/practice-results-guide.md` — reading a result and taking it offline",
+    "- `docs/case-exchange.md` — sharing a project with a teammate and getting it back",
     "",
     "After installing, authoring, reviewing and exchanging all work offline.",
     "",

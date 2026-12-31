@@ -1,6 +1,7 @@
 import type { Step } from "./case-draft.js";
 import type { CaseDefinition, ValidationError } from "./definition.js";
-import { CREDENTIAL_ALIASES, SCHEMA_VERSION } from "./definition.js";
+import { SUPPORTED_SCHEMA_VERSIONS } from "./definition.js";
+import { isCredentialId } from "./credentials.js";
 
 export const DATASET_COLUMN_TYPES = ["text", "number", "boolean", "credential"] as const;
 export type DatasetColumnType = (typeof DATASET_COLUMN_TYPES)[number];
@@ -66,7 +67,7 @@ export function datasetColumnsUsedBy(step: Step): readonly string[] {
 function isCredentialAlias(value: string): boolean {
   const match = CREDENTIAL_LITERAL.exec(value);
   if (match === null) return false;
-  return (CREDENTIAL_ALIASES as readonly string[]).includes(match[1]?.trim() ?? "");
+  return isCredentialId(match[1]?.trim() ?? "");
 }
 
 /** DATA-01 / DATA-03: a table is only usable if every row fits its own columns. */
@@ -75,7 +76,7 @@ export function validateDataset(dataset: DatasetDefinition): readonly Validation
   const entity = `dataset ${dataset.id}`;
   const columns = new Map<string, DatasetColumn>();
 
-  if (dataset.schemaVersion !== SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(dataset.schemaVersion)) {
     errors.push({
       entity,
       path: "schemaVersion",

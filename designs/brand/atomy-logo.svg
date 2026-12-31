@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 336 96" width="336" height="96">
+  <title>Atomy</title>
+  <defs>
+    <g id="block" stroke-width="2.6" stroke-linejoin="round">
+      <path fill="#009885" stroke="#009885" d="M0-23 17-13.2 0-3.4-17-13.2Z"/>
+      <path fill="#006e60" stroke="#006e60" d="M-20-8.1-3 1.7V21.3L-20 11.5Z"/>
+      <path fill="#004e49" stroke="#004e49" d="M20-8.1 3 1.7V21.3L20 11.5Z"/>
+    </g>
+  </defs>
+  <use href="#block" x="48" y="29"/>
+  <use href="#block" x="25" y="68.84"/>
+  <use href="#block" x="71" y="68.84"/>
+  <!-- Outlined wordmark keeps the lettering consistent offline. -->
+  <g fill="#142f38" fill-rule="evenodd">
+    <path d="M114 70 132 22H144L162 70H151L147.8 60H128L124.7 70ZM131 51.4H144.8L138 31.7Z"/>
+    <path d="M166 25H176V34H187V42H176V57Q176 62 181 62Q184 62 187 61V69Q183 71 178 71Q166 71 166 58V42H160V34H166Z"/>
+    <path d="M210 33C235.5 33 235.5 71 210 71C184.5 71 184.5 33 210 33ZM210 41.5C197.8 41.5 197.8 62.5 210 62.5C222.2 62.5 222.2 41.5 210 41.5Z"/>
+    <path d="M234 34H243.5V39Q247 33 254.5 33Q262 33 265 39.5Q269.5 33 277.5 33Q290 33 290 47V70H280V49Q280 41.5 273.8 41.5Q267 41.5 267 50V70H257V49Q257 41.5 250.8 41.5Q244 41.5 244 50V70H234Z"/>
+    <path d="M293 34H304L313 59 321.5 34H332L317 72Q312.5 84 302 84H296V75.5H301Q306 75.5 308 70Z"/>
+  </g>
+</svg>

@@ -1,3 +1,5 @@
+import type { BlockDefinition } from "./blocks.js";
+import { manualSteps } from "./manual.js";
 import { describe, expect, it } from "vitest";
 import {
   createDraft,
@@ -6,9 +8,18 @@ import {
   instructionFor,
   isOverrideStale,
   updateStep,
-  type CaseDraft,
+  type CaseDraft, type NewStep, type Step,
 } from "./case-draft.js";
-import { firstFailure, instructionRows, summarize, type RunResult } from "./run-results.js";
+import {
+  INCOMPLETE_REASONS,
+  countVerdicts,
+  explainOutcome,
+  firstFailure,
+  rollUpVerdicts,
+  summarize,
+  VERDICTS,
+  type RunResult,
+} from "./run-results.js";
 
 function loginDraft(): CaseDraft {
   let draft = createDraft("Login");
@@ -18,25 +29,47 @@ function loginDraft(): CaseDraft {
     target: { role: "heading", name: "Dashboard" },
     operator: "visible",
   }).draft;
-  draft = insertStep(draft, "steps", { kind: "screenshot", caption: "the dashboard" }).draft;
+  draft = insertStep(draft, "steps", {
+    kind: "assert",
+    target: { role: "button", name: "Account menu" },
+    operator: "visible",
+    screenshot: { area: "viewport", caption: "The dashboard" },
+  }).draft;
   return draft;
 }
 
 describe("instruction rows", () => {
   it("numbers every step in runner order and carries expectations and evidence", () => {
-    const rows = instructionRows(loginDraft());
-    expect(rows.map((row) => row.number)).toEqual([1, 2, 3]);
+    const rows = manualSteps(loginDraft());
+    expect(rows.map((row) => row.number)).toEqual(["1", "2", "3"]);
     expect(rows[0]?.instruction).toBe("Open /login.");
-    expect(rows[1]?.expected).toBe("The element is visible.");
-    expect(rows[2]?.evidence).toBe("the dashboard");
+    expect(rows[1]?.expected).toEqual(["The element is visible."]);
+    expect(rows[1]?.evidence).toEqual([]);
+    expect(rows[2]?.evidence).toEqual(["The dashboard"]);
     expect(rows.every((row) => row.enabled)).toBe(true);
   });
 
   it("marks a disabled step rather than dropping it", () => {
     const draft = loginDraft();
-    const rows = instructionRows(updateStep(draft, "goto-step", { enabled: false }));
+    const rows = manualSteps(updateStep(draft, "goto-step", { enabled: false }));
     expect(rows).toHaveLength(3);
     expect(rows[0]?.enabled).toBe(false);
+  });
+
+  it("names blocks as they are called now, at every level", () => {
+    const check = (id: string): Step =>
+      ({ id, kind: "assert", enabled: true, operator: "visible", target: { role: "heading", name: id } });
+    const use = (id: string): Step =>
+      ({ id: `use-${id}`, kind: "block", enabled: true, occurrenceId: `use-${id}`, blockRef: { uuid: id, revisionId: id, name: "Old name" } });
+    const block = (id: string, name: string, steps: readonly Step[]): BlockDefinition =>
+      ({ schemaVersion: 2, kind: "block", uuid: id, id, name, revisionId: id, inputs: [], steps });
+    const blocks = [block("inner", "Fill the form", [check("a"), check("b")]), block("outer", "Sign up", [use("inner"), check("c")])];
+    const draft = insertStep(createDraft("Join"), "steps", use("outer")).draft;
+    const rows = manualSteps(draft, (binding) => blocks.find(({ uuid }) => uuid === binding.uuid) ?? null);
+    expect(rows.map(({ instruction }) => instruction).filter((text) => text.startsWith("Run"))).toEqual([
+      "Run the block “Sign up”.",
+      "Run the block “Fill the form”.",
+    ]);
   });
 });
 
@@ -65,13 +98,13 @@ describe("run summary (RUN-05)", () => {
     expect(summarize(draft, run(["passed", "skipped", "passed"]))).toBe("failed");
   });
 
-  it("cannot pass on evidence alone, without a behavioural check", () => {
-    let evidenceOnly = createDraft("Evidence");
-    evidenceOnly = insertStep(evidenceOnly, "steps", { kind: "action", action: "goto", value: "/" }).draft;
-    evidenceOnly = insertStep(evidenceOnly, "steps", { kind: "screenshot", caption: "the page" }).draft;
-    const outcome = summarize(evidenceOnly, {
+  it("cannot pass without a behavioural check", () => {
+    let actionsOnly = createDraft("Actions");
+    actionsOnly = insertStep(actionsOnly, "steps", { kind: "action", action: "goto", value: "/" }).draft;
+    actionsOnly = insertStep(actionsOnly, "steps", { kind: "action", action: "press", value: "Enter" }).draft;
+    const outcome = summarize(actionsOnly, {
       state: "passed",
-      steps: evidenceOnly.sections[0]!.steps.map((step) => ({ stepId: step.id, outcome: "passed" as const })),
+      steps: actionsOnly.sections[0]!.steps.map((step) => ({ stepId: step.id, outcome: "passed" as const })),
     });
     expect(outcome).toBe("failed");
   });
@@ -90,23 +123,13 @@ describe("run summary (RUN-05)", () => {
 });
 
 describe("instruction preview details (ST-10.5)", () => {
-  it("links a checkpoint's evidence to the check it follows", () => {
-    let draft = createDraft("Login");
-    draft = insertStep(draft, "steps", {
-      kind: "assert",
-      target: { role: "heading", name: "Dashboard" },
-      property: "visibility",
-      operator: "visible",
-    }).draft;
-    draft = insertStep(draft, "steps", {
-      kind: "screenshot",
-      caption: "the dashboard",
-      after: "check-dashboard",
-    }).draft;
+  it("names a check's screenshot after what it shows", () => {
+    const captionOf = (step: NewStep) =>
+      manualSteps(insertStep(createDraft("Login"), "steps", { ...step, screenshot: { area: "viewport" } }).draft)[0]?.evidence;
 
-    const rows = instructionRows(draft);
-    expect(rows.find((row) => row.stepId === "check-dashboard")?.evidence).toBe("the dashboard");
-    expect(rows.find((row) => row.stepId === "shot-the-dashboard")?.evidence).toBe("the dashboard");
+    expect(captionOf({ kind: "assert", target: { role: "heading", name: "Dashboard" }, operator: "visible" })).toEqual(["Dashboard"]);
+    expect(captionOf({ kind: "assert", property: "url", operator: "contains", expected: "/home" })).toEqual(["Current view"]);
+    expect(captionOf({ kind: "assert", target: { name: "Error" }, operator: "hidden" })).toEqual(["Current view"]);
   });
 
   it("marks every step of a disabled section as disabled", () => {
@@ -116,7 +139,7 @@ describe("instruction preview details (ST-10.5)", () => {
       ...draft,
       sections: draft.sections.map((section) => ({ ...section, enabled: false })),
     };
-    expect(instructionRows(disabled).every((row) => row.enabled)).toBe(false);
+    expect(manualSteps(disabled).every((row) => row.enabled)).toBe(false);
   });
 });
 
@@ -150,5 +173,54 @@ describe("reviewed wording (EDIT-03)", () => {
     const reset = { ...changed, description: "", descriptionBasis: "" };
     expect(isOverrideStale(reset)).toBe(false);
     expect(instructionFor(reset)).toBe(generatedInstruction(reset));
+  });
+});
+
+describe("RUN-03 batch verdicts", () => {
+  it("takes the first present verdict in the specified order", () => {
+    expect(rollUpVerdicts([...VERDICTS].reverse())).toBe("failed");
+    for (const [index, verdict] of VERDICTS.entries()) {
+      expect(rollUpVerdicts(VERDICTS.slice(index))).toBe(verdict);
+    }
+    expect(rollUpVerdicts(["passed", "blocked"])).toBe("blocked");
+  });
+
+  it("passes only a nonempty selection that entirely passed", () => {
+    expect(rollUpVerdicts([])).toBe("not-executed");
+    expect(rollUpVerdicts(["passed", "passed"])).toBe("passed");
+  });
+
+  it("counts a cancellation that stopped dispatch between rows", () => {
+    expect(rollUpVerdicts(["passed", "not-executed"], { cancelledDispatch: true })).toBe("cancelled");
+    expect(countVerdicts(["passed", "passed", "failed"])).toMatchObject({ passed: 2, failed: 1, blocked: 0 });
+  });
+});
+
+describe("explaining a result (RUN-03)", () => {
+  const ran = (status: string, reason?: string) => ({
+    status,
+    instruction: "Select Sign in.",
+    ...(reason === undefined ? {} : { reason }),
+  });
+  const incomplete = (reason: string | null, steps: ReturnType<typeof ran>[]) =>
+    explainOutcome({ outcome: "incomplete", reason, steps });
+
+  it("gives each cause of Incomplete its own explanation", () => {
+    const two = [ran("passed"), ran("passed")];
+    expect(incomplete(INCOMPLETE_REASONS.noChecks, two)).toContain("All 2 steps ran, but this case doesn’t check anything yet.");
+    expect(incomplete(INCOMPLETE_REASONS.partialRun, two)).toContain("only some of the steps");
+    expect(incomplete(INCOMPLETE_REASONS.disabledCheck, two)).toContain("turned off");
+    expect(incomplete("click was skipped", [ran("passed"), ran("skipped")])).toContain("1 of 2 steps did not run");
+    expect(incomplete("1 manual step must be performed by hand", [ran("manual-gap")])).toContain("1 step has to be done by hand");
+  });
+
+  it("names the failed step and why it failed", () => {
+    expect(explainOutcome({ outcome: "failed", reason: "x", steps: [ran("passed"), ran("failed", "Not found.")] })).toBe(
+      "Failed at step 2: Select Sign in.\nNot found.",
+    );
+  });
+
+  it("leaves a pass alone", () => {
+    expect(explainOutcome({ outcome: "passed", reason: null, steps: [ran("passed")] })).toBeNull();
   });
 });

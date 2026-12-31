@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorkspaceStore, type RunRecord } from "@atomy/backend";
+import { isBatchAlive, WorkspaceStore, type RunRecord } from "@atomy/backend";
 import { newUuid, type CaseDefinition } from "@atomy/core";
+import { useEnvironment } from "../support/environments.js";
 
 let root: string;
 let file: string;
 let store: WorkspaceStore;
 let workspace: string;
+let environment: string;
 let caseUuid: string;
 
 function definitionFor(uuid: string, name: string): CaseDefinition {
@@ -45,6 +48,7 @@ function runFor(revisionId: string, outcome: RunRecord["outcome"], startedAt: st
     tcid: "LOGIN-001",
     caseName: "Successful login",
     revisionId,
+    environmentId: environment,
     environmentLabel: "Practice",
     baseUrl: "http://127.0.0.1:5174",
     startedAt,
@@ -78,6 +82,7 @@ beforeEach(() => {
   file = join(root, "workspace.sqlite");
   store = new WorkspaceStore(file);
   workspace = store.createWorkspace("Practice").id;
+  environment = useEnvironment(store, workspace);
   caseUuid = store.createCase(workspace, "LOGIN-001", "Successful login");
 });
 
@@ -103,12 +108,12 @@ describe("run history (ST-7.4)", () => {
     // A failing run against v4.
     const run = runFor(v4, "failed", "2026-12-16T10:00:00.000Z");
     store.recordRun(run);
-    expect(store.latestRun(caseUuid)?.stale).toBe(false);
+    expect(store.latestRun(caseUuid, environment)?.stale).toBe(false);
 
     // Restoring v2 as v5 makes the old result stale.
     store.restoreRevision(caseUuid, revisions[1]!);
     expect(store.getCase(caseUuid)?.activeNumber).toBe(5);
-    expect(store.latestRun(caseUuid)?.stale).toBe(true);
+    expect(store.latestRun(caseUuid, environment)?.stale).toBe(true);
 
     // The record survives a restart unchanged.
     store.close();
@@ -140,7 +145,7 @@ describe("run history (ST-7.4)", () => {
     const runs = store.listRuns(caseUuid);
     expect(runs).toHaveLength(2);
     expect(runs[0]?.outcome).toBe("passed");
-    expect(store.latestRun(caseUuid)?.outcome).toBe("passed");
+    expect(store.latestRun(caseUuid, environment)?.outcome).toBe("passed");
     expect(runs.every((entry) => entry.stale === false)).toBe(true);
   });
 
@@ -161,9 +166,39 @@ describe("run history (ST-7.4)", () => {
     expect(reopened.stale).toBe(true);
   });
 
+  it("groups the rows of the latest batch and leaves out other cases and earlier runs", () => {
+    const { revisionId } = store.saveSnapshot(caseUuid, definitionFor(caseUuid, "v1"), { expectedActiveRevisionId: null });
+    const other = store.createCase(workspace, "OTHER", "Other");
+    store.recordRun(runFor(revisionId, "passed", "2026-12-16T09:00:00.000Z"));
+    const row = (id: string, outcome: RunRecord["outcome"], minute: number, uuid = caseUuid) => ({
+      ...runFor(revisionId, outcome, `2026-12-16T10:0${minute}:00.000Z`),
+      caseUuid: uuid,
+      datasetRowId: id,
+    });
+    const runs = [row("first", "failed", 1), row("second", "passed", 2), row("elsewhere", "passed", 3, other)];
+    store.createBatch({
+      batchId: "batch",
+      workspaceId: workspace,
+      environmentId: environment,
+      startedAt: "2026-12-16T10:00:00.000Z",
+      ownerPid: process.pid,
+      frozen: "{}",
+      rows: runs.map((planned) => ({ planned, groupName: "Ungrouped" })),
+    });
+    store.completeBatchRow("batch", 0, runs[0]!);
+    expect(store.latestRunRows(caseUuid, environment).map((run) => run.datasetRowId)).toEqual(["first"]);
+    store.completeBatchRow("batch", 1, runs[1]!);
+    store.completeBatchRow("batch", 2, runs[2]!);
+    expect(store.latestRunRows(caseUuid, environment).map((run) => run.datasetRowId)).toEqual(["first", "second"]);
+
+    store.recordRun(runFor(revisionId, "passed", "2026-12-16T11:00:00.000Z"));
+    expect(store.latestRunRows(caseUuid, environment)).toHaveLength(1);
+  });
+
   it("returns nothing for an unknown run", () => {
     expect(store.readRun(newUuid())).toBeNull();
-    expect(store.latestRun(caseUuid)).toBeNull();
+    expect(store.latestRunRows(caseUuid, environment)).toEqual([]);
+    expect(store.latestRun(caseUuid, environment)).toBeNull();
   });
 });
 
@@ -173,6 +208,7 @@ describe("finding earlier results (REPORT-02, ST-17.2)", () => {
       runId: newUuid(),
       tcid: "CUST-001",
       caseName: "Customer search",
+      environmentId: environment,
       environmentLabel: "Practice",
       baseUrl: "http://127.0.0.1:5174",
       startedAt: "2026-12-10T10:00:00.000Z",
@@ -260,5 +296,55 @@ describe("finding earlier results (REPORT-02, ST-17.2)", () => {
     const other = store.createWorkspace("Other").id;
     expect(store.findRuns(other)).toEqual([]);
     expect(store.findRuns(workspace)).toHaveLength(1);
+  });
+});
+
+describe("interrupted batches (ST-14.2, MVP-15)", () => {
+  const exitedPid = (): number => spawnSync(process.execPath, ["-e", ""]).pid!;
+
+  function startBatch(ownerPid: number): string {
+    const batchId = newUuid();
+    const revisionId = newUuid();
+    const planned = () => ({ ...runFor(revisionId, "not-executed", "2026-12-20T09:00:00.000Z") });
+    store.createBatch({
+      batchId,
+      workspaceId: workspace,
+      environmentId: environment,
+      startedAt: "2026-12-20T09:00:00.000Z",
+      ownerPid,
+      frozen: "{}",
+      rows: [planned(), planned(), planned()].map((row) => ({ groupName: "Smoke", planned: row })),
+    });
+    store.completeBatchRow(batchId, 0, { ...store.listBatches(workspace, environment)[0]!.rows[0]!.planned, outcome: "passed" });
+    store.activateBatchRow(batchId, 1);
+    return batchId;
+  }
+
+  it("removes a deleted case's runs and a batch that held nothing else", () => {
+    startBatch(exitedPid());
+    store.deleteCase(caseUuid);
+    expect(store.listRuns(caseUuid)).toHaveLength(0);
+    expect(store.listBatches(workspace, environment)).toHaveLength(0);
+  });
+
+  it("keeps completed rows and explains the unfinished ones after a restart", () => {
+    startBatch(exitedPid());
+    store.close();
+    store = new WorkspaceStore(file);
+
+    expect(store.recoverInterruptedBatches(isBatchAlive)).toBe(1);
+
+    const [batch] = store.listBatches(workspace, environment);
+    expect(batch!.status).toBe("interrupted");
+    expect(batch!.rows.map((row) => row.run?.outcome)).toEqual(["passed", "blocked", "not-executed"]);
+    expect(batch!.rows[1]!.run!.reason).toContain("Start a new run");
+    expect(store.recoverInterruptedBatches(isBatchAlive)).toBe(0);
+    expect(store.listRuns(caseUuid)).toHaveLength(3);
+  });
+
+  it("leaves a batch another live process owns alone", () => {
+    startBatch(process.ppid);
+    expect(store.recoverInterruptedBatches(isBatchAlive)).toBe(0);
+    expect(store.listBatches(workspace, environment)[0]!.status).toBe("running");
   });
 });

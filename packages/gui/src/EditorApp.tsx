@@ -1,1211 +1,814 @@
-import { CasePackagePanel } from "./workspace/CasePackagePanel.js";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type {
-  BlockSummary,
-  BlockUpgradedEvent,
-  BlockUsageEntry,
-  DatasetSummary,
-  OccurrenceExpandedEvent,
-  CaseDefinition,
-  FieldCandidateMessage,
-  LibraryCaseRow,
-  RecorderStep,
-  RevisionSummary,
-  RunStepMessage,
-  RunSummaryMessage,
-  ServerEvent,
-  TargetState,
-} from "@atomy/core";
-import { createDraft, definitionToDraft, draftToDefinition, freezePlan, newUuid } from "@atomy/core";
-import { connect, type Connection, type ConnectionState } from "./connection.js";
-import { useWorkspace, type RecordingMode } from "./workspace/useWorkspace.js";
-import { StepList } from "./workspace/StepList.js";
-import { PropertiesPanel } from "./workspace/PropertiesPanel.js";
-import { InstructionsPanel } from "./workspace/InstructionsPanel.js";
-import { ResultsPanel } from "./workspace/ResultsPanel.js";
-import { RecordingPanel } from "./workspace/RecordingPanel.js";
-import { LibraryPanel, type ImportPreviewMessage } from "./workspace/LibraryPanel.js";
-import { ReportsPanel } from "./workspace/ReportsPanel.js";
-import { BlocksPanel } from "./workspace/BlocksPanel.js";
+import type { CommandBody, LibraryCaseRow, MissingBinding, ValueConnection } from "@atomy/core";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { EnvironmentBar } from "./environments/EnvironmentBar.js";
+import { EnvironmentSetup } from "./environments/EnvironmentSetup.js";
+import { EnvironmentsPage } from "./environments/EnvironmentsPage.js";
+import { BaseUrl, selectedEnvironment } from "./environments/selection.js";
+import { useEnvironmentGate } from "./environments/useEnvironmentGate.js";
+import { CaseEditor, type EditorFocus } from "./editor/CaseEditor.js";
+import type { Address } from "./manager/addresses.js";
+import { useAddress } from "./manager/useAddress.js";
+import { useCaseEditing } from "./manager/useCaseEditing.js";
+import { useCaseReveal } from "./manager/useCaseReveal.js";
+import { useNavigation, type Place } from "./manager/useNavigation.js";
+import { useProject } from "./manager/useProject.js";
+import { useRuns } from "./manager/useRuns.js";
+import { refusalOf, useServer, useServerEvents } from "./manager/useServer.js";
+import { BatchPage } from "./project/BatchPage.js";
+import { BlocksPage } from "./project/BlocksPage.js";
+import { BrowserSettings } from "./project/BrowserSettings.js";
+import { CasesPage, type Refusal } from "./project/CasesPage.js";
+import { ExportBundle } from "./project/ExportBundle.js";
+import { ImportBundle } from "./project/ImportBundle.js";
+import { LastRun } from "./project/LastRun.js";
+import { ProjectDetails } from "./project/ProjectDetails.js";
+import { ProjectShell, type Collection } from "./project/ProjectShell.js";
+import { ProjectsPage } from "./project/ProjectsPage.js";
+import { RevisionsPage } from "./project/RevisionsPage.js";
+import { RunPage } from "./project/RunPage.js";
+import { ImportedRunReview, RunReview } from "./project/RunReview.js";
+import { BatchList, CaseRuns } from "./project/RunsPage.js";
+import { SuitesPage } from "./project/SuitesPage.js";
+import { ToolPage } from "./project/ToolPage.js";
+import { Icon } from "./recorder/Icon.js";
 import { DataPanel } from "./workspace/DataPanel.js";
+import { ConnectValuesDialog, RunValuesPanel, ValuesNotice } from "./workspace/ConnectValues.js";
+import { SavedValuesPage } from "./workspace/SavedValuesPage.js";
+import { VaultNotice } from "./workspace/VaultNotice.js";
+import { useWorkspace } from "./workspace/useWorkspace.js";
 
-interface SessionInfo {
-  readonly editorUrl: string;
-  readonly prefillUrl: string | null;
-}
-
-const TARGET_WORDING: Record<TargetState, string> = {
-  closed: "No target open",
-  opening: "Opening the target",
-  open: "Target open",
-  failed: "The target could not be opened",
+const BACK_TO: Record<Place, string> = {
+  projects: "Back to projects",
+  settings: "Back to settings",
+  cases: "Back to cases",
+  blocks: "Back to blocks",
+  suites: "Back to suites",
+  environments: "Back to environments",
+  details: "Back to project details",
+  values: "Back to saved values",
+  data: "Back to datasets",
+  runs: "Back to run history",
+  import: "Back to the import",
+  export: "Back to the export",
+  history: "Back to run history",
+  revisions: "Back to revisions",
+  run: "Back to the result",
+  batch: "Back to all results",
+  editor: "Back to the case",
 };
 
-const MODE_WORDING: Record<RecordingMode, string> = {
-  idle: "Not recording",
-  recording: "Recording",
-  paused: "Paused",
-  stopped: "Recording finished",
-  disconnected: "Disconnected — capture paused",
-};
+const COLLECTIONS: ReadonlySet<Place> = new Set(["cases", "blocks", "suites"]);
 
-/** Reserved for later milestones. Each one explains itself rather than going nowhere. */
-const RESERVED = [
-  { id: "library", label: "Library", note: "Saved cases arrive with local storage." },
-  { id: "settings", label: "Settings", note: "Profiles and retention arrive with settings." },
-] as const;
-
-type Place = "case" | "reports" | "blocks" | "data" | (typeof RESERVED)[number]["id"];
-type Tab = "instructions" | "results";
-
-function instructionOf(workspace: ReturnType<typeof useWorkspace>, stepId: string): string {
-  const step = workspace.draft.sections
-    .flatMap((section) => section.steps)
-    .find((entry) => entry.id === stepId);
-  return step === undefined ? "" : (step.description ?? step.id);
+function isCollection(place: Place): place is Collection {
+  return COLLECTIONS.has(place);
 }
 
-export function EditorApp({ token }: { token: string }): ReactNode {
+export function EditorApp(): ReactNode {
+  const server = useServer();
+  const project = useProject(server);
   const workspace = useWorkspace();
-  const [session, setSession] = useState<SessionInfo | null>(null);
-  const [connection, setConnection] = useState<ConnectionState>("connecting");
-  const [targetState, setTargetState] = useState<TargetState>("closed");
-  const [openUrl, setOpenUrl] = useState<string | null>(null);
-  const [detail, setDetail] = useState("");
-  const [error, setError] = useState("");
-  const [draftUrl, setDraftUrl] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [place, setPlace] = useState<Place>("case");
-  const [recorderSteps, setRecorderSteps] = useState<readonly RecorderStep[]>([]);
-  const [gapFlagged, setGapFlagged] = useState(false);
-  const [pauseReason, setPauseReason] = useState<string | null>(null);
-  const [credentialsSet, setCredentialsSet] = useState(false);
-  const [candidates, setCandidates] = useState<readonly FieldCandidateMessage[]>([]);
-  // GUI-05: inspection is a mode of its own; Record returns from it.
-  const [inspecting, setInspecting] = useState(false);
-  const [library, setLibrary] = useState<readonly LibraryCaseRow[]>([]);
-  const [blocks, setBlocks] = useState<readonly BlockSummary[]>([]);
-  const [blockUsage, setBlockUsage] = useState<Record<string, readonly BlockUsageEntry[]>>({});
-  const [sourceBlockUuid, setSourceBlockUuid] = useState<string | null>(null);
-  const [expansion, setExpansion] = useState<OccurrenceExpandedEvent | null>(null);
-  const [datasets, setDatasets] = useState<readonly DatasetSummary[]>([]);
-  const [upgradeResult, setUpgradeResult] = useState<BlockUpgradedEvent | null>(null);
-  const [openCaseUuid, setOpenCaseUuid] = useState<string | null>(null);
-  const [openTcid, setOpenTcid] = useState<string>("");
-  const [activeRevisionId, setActiveRevisionId] = useState<string | null>(null);
-  const [history, setHistory] = useState<readonly RevisionSummary[]>([]);
-  const [draftPayload, setDraftPayload] = useState<string | null>(null);
-  const [runSteps, setRunSteps] = useState<readonly RunStepMessage[]>([]);
-  const [runSummary, setRunSummary] = useState<RunSummaryMessage | null>(null);
-  const [runHistory, setRunHistory] = useState<readonly RunSummaryMessage[]>([]);
-  const [running, setRunning] = useState(false);
-  const [runProgress, setRunProgress] = useState<{ index: number; total: number } | null>(null);
-  const [viewingPastRun, setViewingPastRun] = useState(false);
-  const [diagnostic, setDiagnostic] = useState(false);
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
-  const [importPreview, setImportPreview] = useState<ImportPreviewMessage | null>(null);
-  const [importError, setImportError] = useState("");
-  const [exportProgress, setExportProgress] = useState<{ done: number; total: number; tcid: string } | null>(null);
-  const [exportResult, setExportResult] = useState<{
-    folder: string;
-    workbook: string;
-    cases: readonly { tcid: string; folder: string; images: number }[];
-  } | null>(null);
-  // EDIT-02: the step being replaced by the current recording, if any.
-  const [replacingStepId, setReplacingStepId] = useState<string | null>(null);
-  const [brokenLinks, setBrokenLinks] = useState<readonly { id: string }[]>([]);
-  const [rangePreview, setRangePreview] = useState<{
-    throughStepId: string;
-    setup: readonly string[];
-    warnings: readonly string[];
-  } | null>(null);
-  const [tab, setTab] = useState<Tab>("instructions");
-  const channel = useRef<Connection | null>(null);
-  const prefilled = useRef(false);
+  const { place, previous, main, wanted, seek, go, back } = useNavigation();
+  const projectId = project.current?.id ?? null;
+  const editing = useCaseEditing(server, workspace, projectId, back);
+  const cases = useCaseReveal(projectId, project.cases, project.loaded);
+  const [selected, setSelected] = useState<readonly string[]>([]);
+  const [block, setBlock] = useState<string | null>(null);
+  const [subject, setSubject] = useState<string | null>(null);
+  const [focus, setFocus] = useState<EditorFocus | null>(null);
+  const [offered, setOffered] = useState<{ uuid: string; name: string } | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [shownOutcome, setShownOutcome] = useState("");
+  const lastBatch = useRef<string | null>(null);
+
+  const { send, sendQuietly, setError, connected, busy } = server;
+  const attempt = async (body: CommandBody): Promise<Refusal> => refusalOf(await sendQuietly(body));
+
+  const navigate = async (next: Place, options?: Parameters<typeof go>[1]): Promise<void> => {
+    if (place === "editor" && !(await editing.keepDraft())) return;
+    setError("");
+    go(next, options);
+  };
+
+  const goBack = async (): Promise<void> => {
+    if (place === "editor" && !(await editing.keepDraft())) return;
+    setError("");
+    if (previous === "batch" && lastBatch.current !== null) runs.returnToBatch(lastBatch.current);
+    back();
+  };
+
+  const environment = selectedEnvironment(project.current);
+  const runs = useRuns(server, {
+    projectId,
+    environment,
+    showing: place,
+    cases: project.cases,
+    onShow: (next, instead) => void navigate(next, instead === undefined ? undefined : { without: instead }),
+    onRefused: () => void server.sendQuietly({ type: "list-credentials" }),
+  });
+  const gate = useEnvironmentGate(project.current, attempt);
+  const { whenReady } = gate;
+  const { view: run } = runs;
+  const batchId = run?.kind === "batch" ? run.batchId : null;
 
   useEffect(() => {
-    let cancelled = false;
-    void fetch(`/session?token=${encodeURIComponent(token)}`)
-      .then(async (response) => (response.ok ? ((await response.json()) as SessionInfo) : null))
-      .then((info) => {
-        if (cancelled || info === null) return;
-        setSession(info);
-        if (!prefilled.current && info.prefillUrl !== null) {
-          prefilled.current = true;
-          setDraftUrl((current) => (current === "" ? (info.prefillUrl ?? "") : current));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
-
-  const { setMode } = workspace;
-  useEffect(() => {
-    const handleEvent = (event: ServerEvent): void => {
-      if (event.type === "status") {
-        setTargetState(event.target);
-        setOpenUrl(event.targetUrl);
-        setDetail(event.detail ?? "");
-        return;
-      }
-      if (event.type === "fields") {
-        setCandidates(event.candidates);
-        return;
-      }
-      if (event.type === "library") {
-        setLibrary(event.cases);
-        return;
-      }
-      if (event.type === "blocks") {
-        setBlocks(event.blocks);
-        return;
-      }
-      if (event.type === "block-usage") {
-        setBlockUsage((current) => ({ ...current, [event.blockUuid]: event.entries }));
-        return;
-      }
-      if (event.type === "runs-found") {
-        setRunHistory(event.runs);
-        return;
-      }
-      if (event.type === "datasets") {
-        setDatasets(event.datasets);
-        return;
-      }
-      if (event.type === "occurrence-expanded") {
-        setExpansion(event);
-        return;
-      }
-      if (event.type === "block-upgraded") {
-        setUpgradeResult(event);
-        return;
-      }
-      if (event.type === "block-extracted") {
-        // BLK-01 to BLK-03: the draft now holds the reference, the copy it became,
-        // or the block that replaced it.
-        workspace.replace(definitionToDraft(event.definition as CaseDefinition));
-        // Only a new block is worth leaving the case for.
-        if (event.reason === "extracted") setPlace("blocks");
-        return;
-      }
-      if (event.type === "case-opened") {
-        setOpenCaseUuid(event.caseUuid);
-        setOpenTcid(event.tcid);
-        setActiveRevisionId(event.activeRevisionId);
-        setHistory(event.history);
-        setDraftPayload(event.draftPayload);
-        setRunHistory(event.runs);
-        if (event.reason === "opened") {
-          setRunSteps([]);
-          setRunSummary(null);
-          setViewingPastRun(false);
-        }
-        if (event.reason === "opened") {
-          const definition = event.definition as CaseDefinition | null;
-          // A case with no saved revision yet still opens as its own named draft.
-          workspace.replace(
-            definition === null ? createDraft(event.name) : definitionToDraft(definition),
-          );
-        }
-        return;
-      }
-      if (event.type === "export-progress") {
-        setExportProgress({ done: event.done, total: event.total, tcid: event.tcid });
-        return;
-      }
-      if (event.type === "export-finished") {
-        setExportProgress(null);
-        setExportResult({ folder: event.folder, workbook: event.workbook, cases: event.cases });
-        return;
-      }
-      if (event.type === "import-committed") {
-        setImportPreview(null);
-        setImportError("");
-        return;
-      }
-      if (event.type === "checkpoint") {
-        const checkpoint = event.checkpoint as { id: string; caption: string };
-        setPreviewUrls((current) => ({ ...current, [checkpoint.id]: event.previewUrl }));
-        if (event.reason === "captured") {
-          workspace.add({
-            kind: "screenshot",
-            caption: checkpoint.caption,
-            checkpoint: event.checkpoint as never,
-          });
-        } else {
-          const stepId = workspace.draft.sections
-            .flatMap((section) => section.steps)
-            .find((step) => step.checkpoint?.id === checkpoint.id)?.id;
-          if (stepId !== undefined) {
-            workspace.update(stepId, { checkpoint: event.checkpoint as never });
-          }
-        }
-        return;
-      }
-      if (event.type === "run-progress") {
-        setRunning(true);
-        setViewingPastRun(false);
-        setRunProgress({ index: event.index, total: event.total });
-        setRunSteps((current) => [...current.filter((step) => step.stepId !== event.step.stepId), event.step]);
-        return;
-      }
-      if (event.type === "run-finished") {
-        setDiagnostic(event.diagnostic);
-        setRunning(false);
-        setRunProgress(null);
-        setRunSummary(event.summary);
-        setRunSteps(event.steps);
-        setViewingPastRun(false);
-        return;
-      }
-      if (event.type === "run-opened") {
-        setRunning(false);
-        setRunProgress(null);
-        setTab("results");
-        setRunSummary(event.summary);
-        setRunSteps(event.steps);
-        setViewingPastRun(true);
-        return;
-      }
-      if (event.type === "recorder") {
-        setRecorderSteps(event.steps);
-        setGapFlagged(event.gapFlagged);
-        setPauseReason(event.pauseReason);
-        setCredentialsSet(event.credentialsSet);
-        setMode(event.mode === "idle" ? "idle" : event.mode);
-      }
-    };
-    const live = connect(token, {
-      onEvent: handleEvent,
-      onState: (state) => {
-        setConnection(state);
-        // GUI-06: losing the connection pauses capture rather than dropping it.
-        if (state === "closed") setMode("disconnected");
-      },
-    });
-    channel.current = live;
-    return () => {
-      channel.current = null;
-      live.close();
-    };
-  }, [token, setMode]);
-
-  const openTarget = useCallback(async (): Promise<void> => {
-    setBusy(true);
-    setError("");
-    const result = await channel.current?.send({ type: "open-target", url: draftUrl });
-    if (result !== undefined && !result.ok) setError(result.error ?? "The target could not be opened.");
-    setBusy(false);
-  }, [draftUrl]);
-
-  const closeTarget = useCallback(async (): Promise<void> => {
-    setBusy(true);
-    setError("");
-    await channel.current?.send({ type: "close-target" });
-    setBusy(false);
-  }, []);
-
-  const goToStep = useCallback(
-    (stepId: string): void => {
-      workspace.select(stepId);
-      setTab("results");
-      window.requestAnimationFrame(() => {
-        const field =
-          document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
-          document.querySelector<HTMLElement>("#step-target") ??
-          document.querySelector<HTMLElement>("#step-description");
-        field?.focus();
-      });
-    },
-    [workspace],
-  );
-
-  /**
-   * OPS-02: a save that cannot succeed says why in words and puts the caret in the
-   * first field that has to change, so the keyboard alone is enough to recover.
-   */
-  const focusFirstInvalid = useCallback((): boolean => {
-    const steps = workspace.draft.sections.flatMap((section) => section.steps);
-    const firstInvalid = steps.find((step) => (workspace.errors.get(step.id)?.length ?? 0) > 0);
-    if (firstInvalid === undefined) return false;
-    const problem = workspace.errors.get(firstInvalid.id)![0]!;
-    workspace.select(firstInvalid.id);
-    setError(`${firstInvalid.id}: ${problem.message}`);
-    window.requestAnimationFrame(() => {
-      const field =
-        document.querySelector<HTMLElement>("#properties [aria-invalid='true']") ??
-        document.querySelector<HTMLElement>(`#step-${problem.field}`);
-      field?.focus();
-    });
-    return true;
-  }, [workspace]);
-
-  const send = useCallback(async (body: Parameters<NonNullable<typeof channel.current>["send"]>[0]) => {
-    setBusy(true);
-    setError("");
-    const result = await channel.current?.send(body);
-    if (result !== undefined && !result.ok) setError(result.error ?? "That command did not succeed.");
-    setBusy(false);
-    return result;
-  }, []);
-
-  const connected = connection === "open";
-
-  const selectedOccurrence =
-    workspace.selected?.kind === "block"
-      ? (workspace.selected.occurrenceId ?? workspace.selected.id)
-      : null;
-  const draftRef = useRef(workspace.draft);
-  draftRef.current = workspace.draft;
+    if (batchId === null || batchId === lastBatch.current) return;
+    lastBatch.current = batchId;
+    setShownOutcome("");
+  }, [batchId]);
 
   useEffect(() => {
-    if (!connected || selectedOccurrence === null) return;
-    void send({
-      type: "expand-occurrence",
-      occurrenceId: selectedOccurrence,
-      definition: draftToDefinition(draftRef.current, {
-        uuid: draftRef.current.uuid,
-        id: draftRef.current.uuid,
-        revisionId: newUuid(),
-      }),
-    });
-  }, [connected, selectedOccurrence, send]);
+    setSelected([]);
+    setBlock(null);
+    setSubject(null);
+    setOffered(null);
+    setConnecting(null);
+  }, [projectId]);
+
+  const showCase = async (caseUuid: string): Promise<void> => {
+    setOffered(null);
+    if (!(await editing.keepDraft())) return;
+    cases.reveal(caseUuid);
+    go("cases", { from: ["projects"] });
+  };
+
+  useServerEvents(server, (event) => {
+    if (event.type !== "show-case") return;
+    if (editing.shared !== null && workspace.draft.dirty) setOffered({ uuid: event.caseUuid, name: event.name });
+    else void showCase(event.caseUuid);
+  });
 
   useEffect(() => {
     if (!connected) return;
-    if (place === "blocks") {
-      void send({ type: "list-blocks" });
+    const address = new URL(location.href);
+    const linked = address.searchParams.get("case");
+    if (linked === null) return;
+    address.searchParams.delete("case");
+    window.history.replaceState(null, "", address);
+    void showCase(linked);
+  }, [connected]);
+
+  const openEditor = async (caseUuid: string, at?: EditorFocus): Promise<void> => {
+    if (!(await editing.open(caseUuid))) return;
+    setFocus(at ?? null);
+    await navigate("editor");
+  };
+
+  const enterProject = async (body: CommandBody): Promise<Refusal> => {
+    const refusal = await attempt(body);
+    if (refusal === null) go("cases", { from: ["projects"] });
+    return refusal;
+  };
+
+  const vaultNotice = (
+    <VaultNotice
+      vault={project.vault}
+      busy={busy}
+      onUnlock={() => void send({ type: "unlock-vault" })}
+      onCheckAgain={() => void send({ type: "list-credentials" })}
+    />
+  );
+
+  const connection = {
+    environmentName: environment?.name ?? "",
+    entries: project.entries,
+    values: project.values,
+    vault: project.vault,
+    vaultNotice,
+    busy,
+    onConnect: (values: readonly ValueConnection[]) => attempt({ type: "connect-values", values }),
+  };
+
+  const missingValues = (missing: readonly MissingBinding[], onRun: () => void, onCancel: () => void): ReactNode => (
+    <RunValuesPanel {...connection} needs={missing} onRun={onRun} onCancel={onCancel} />
+  );
+
+  const needsOf = (caseUuid: string): readonly MissingBinding[] =>
+    project.needs.filter((need) => need.caseUuids.includes(caseUuid));
+
+  const valuesNotice = (caseUuid: string): ReactNode => (
+    <ValuesNotice
+      needs={needsOf(caseUuid)}
+      usesValues={project.usingValues.includes(caseUuid)}
+      vaultNotice={project.vault.state === "ready" ? null : vaultNotice}
+      busy={busy}
+      onConnect={() => setConnecting(caseUuid)}
+    />
+  );
+
+  const closeConnecting = (caseUuid: string, connected: boolean): void => {
+    setConnecting(null);
+    window.requestAnimationFrame(() => {
+      const holdsFocus = document.activeElement !== document.body && document.activeElement !== null;
+      if (!connected && holdsFocus) return;
+      const next =
+        document.getElementById(`details-${caseUuid}`) ??
+        document.querySelector<HTMLElement>("#case-editor [role='option'][aria-selected='true']") ??
+        document.querySelector<HTMLElement>("#case-editor [role='option']");
+      next?.focus({ preventScroll: true });
+    });
+  };
+
+  const showing = (): Address => {
+    if (place === "settings") return { page: "settings", projectId: previous === "projects" ? null : projectId, id: null };
+    if (place === "projects") return { page: "projects", projectId: null, id: null };
+    if (place === "editor" && editing.openCase === null) {
+      return { page: "block", projectId, id: editing.shared?.block.uuid ?? null };
+    }
+    const ids: Partial<Record<Place, string | null>> = {
+      editor: editing.openCase?.uuid ?? null,
+      history: subject,
+      revisions: subject,
+      run: run?.kind === "case" ? (run.summary?.runId ?? null) : null,
+      batch: batchId,
+    };
+    return { page: place, projectId, id: ids[place] ?? null };
+  };
+
+  useAddress(showing(), wanted, seek, async () => {
+    if (place === "editor") {
+      if (editing.shared !== null && workspace.draft.dirty) {
+        setError("Save or discard your changes to this block before leaving it.");
+        return false;
+      }
+      if (!(await editing.keepDraft())) return false;
+      if (editing.shared !== null) editing.closeBlock();
+    }
+    setError("");
+    return true;
+  });
+
+  const showItem = async (page: Address["page"], id: string): Promise<boolean> => {
+    const underCases = { from: ["projects", "cases"] } as const;
+    const listed = project.cases.some((row) => row.uuid === id);
+    switch (page) {
+      case "editor":
+        if (!listed || !(await editing.open(id))) return false;
+        setFocus(null);
+        go("editor", underCases);
+        return true;
+      case "block": {
+        const summary = project.blocks.find((entry) => entry.uuid === id);
+        if (summary === undefined) return false;
+        editing.editBlock(summary, null);
+        go("editor", { from: ["projects", "blocks"] });
+        return true;
+      }
+      case "history":
+      case "revisions":
+        if (!listed) return false;
+        setSubject(id);
+        if (page === "revisions") void send({ type: "list-history", caseUuid: id });
+        go(page, underCases);
+        return true;
+      case "run":
+        if ((run?.kind !== "case" || run.summary?.runId !== id) && !(await sendQuietly({ type: "open-run", runId: id })).ok) {
+          return false;
+        }
+        go("run", underCases);
+        return true;
+      case "batch":
+        if (!project.batches.some((batch) => batch.batchId === id)) return false;
+        runs.returnToBatch(id);
+        go("batch", underCases);
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const showAddress = async ({ page, id }: Address): Promise<void> => {
+    if (id !== null) {
+      if (await showItem(page, id)) return;
+      setError("That page is no longer in this project.");
+      go("cases", { from: ["projects"] });
+    } else if (page !== "block") {
+      go(page, { from: isCollection(page) ? ["projects"] : ["projects", "cases"] });
+    }
+  };
+
+  const switchingFor = useRef<Address | null>(null);
+  const showingFor = useRef<Address | null>(null);
+
+  useEffect(() => {
+    if (wanted === null || !connected || project.projects === null) return;
+    if (wanted.projectId === null) {
+      go(wanted.page === "settings" ? "settings" : "projects", { from: wanted.page === "settings" ? ["projects"] : [] });
       return;
     }
-    if (place === "data") {
-      void send({ type: "list-datasets" });
+    if (wanted.projectId !== projectId) {
+      if (switchingFor.current === wanted) return;
+      switchingFor.current = wanted;
+      void attempt({ type: "switch-project", projectId: wanted.projectId }).then((refusal) => {
+        if (refusal === null) return;
+        setError(refusal);
+        go("projects", { from: [] });
+      });
       return;
     }
-    if (place !== "library" && place !== "reports") return;
-    void send({ type: "list-cases" });
-  }, [connected, place, send]);
-  const recordable = connected && targetState === "open";
-  const mode = workspace.mode;
+    if (!project.complete || showingFor.current === wanted) return;
+    showingFor.current = wanted;
+    void showAddress(wanted);
+  }, [wanted, connected, project.projects, projectId, project.complete]);
+
+  const { current } = project;
+  const subjectRow = project.cases.find((row) => row.uuid === subject);
+  const about = (row: LibraryCaseRow, next: "history" | "revisions"): void => {
+    setSubject(row.uuid);
+    if (next === "revisions") void send({ type: "list-history", caseUuid: row.uuid });
+    void navigate(next);
+  };
+  const recorderMode = editing.recorder?.mode;
+  const environmentLocked = recorderMode !== undefined && recorderMode !== "idle";
+  const environmentNamed = (id: string): string =>
+    project.current?.environments.find((entry) => entry.id === id)?.name ?? "another environment";
+  const interruptedEdits = project.recordings.flatMap((recording) => {
+    const row = project.cases.find((entry) => entry.uuid === recording.caseUuid);
+    return row === undefined ? [] : [{ ...recording, row }];
+  });
+
+  const casesPage = (): ReactNode => (
+    <>
+      {interruptedEdits.map(({ sessionId, environmentId, row }) => (
+        <div className="notice warn split interrupted" role="status" key={sessionId}>
+          <span>
+            A recording for {row.tcid} was interrupted.
+            {environmentId !== environment?.id && ` Switch to ${environmentNamed(environmentId)} to review it.`}
+          </span>
+          <span className="flex">
+            <button
+              type="button"
+              className="ghost compact"
+              disabled={busy}
+              onClick={() => void send({ type: "discard-recording", sessionId })}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              className="compact"
+              disabled={busy || environmentId !== environment?.id}
+              onClick={() => void openEditor(row.uuid).then(() => editing.recoverEdit(sessionId))}
+            >
+              Review
+            </button>
+          </span>
+        </div>
+      ))}
+      <CasesPage
+        cases={project.cases}
+        groups={project.groups}
+        suites={project.suites}
+        loaded={project.loaded}
+        needs={project.needs}
+        usingValues={project.usingValues}
+        vault={project.vault.state}
+        valuesNotice={valuesNotice}
+        lastRun={(row) => <LastRun key={(row.lastRun?.runIds ?? []).join()} server={server} row={row} />}
+        view={cases.view}
+        selected={selected}
+        busy={busy}
+        running={runs.running}
+        onView={cases.change}
+        onSelect={setSelected}
+        onRun={(row) => whenReady(() => runs.runCase(row))}
+        onRunMany={(selection) => whenReady(() => runs.runMany(selection))}
+        onReview={(selection) => whenReady(() => runs.reviewMany(selection))}
+        onSaveSuite={(name, caseUuids) => attempt({ type: "save-selection-suite", name, caseUuids })}
+        onEdit={(caseUuid, stepId) => void openEditor(caseUuid, stepId === undefined ? undefined : { stepId })}
+        onRename={(caseUuid, name) => attempt({ type: "rename-case", caseUuid, name })}
+        onMove={(caseUuid, groupId) => attempt({ type: "move-case", caseUuid, groupId })}
+        onMoveToNewGroup={(caseUuid, name) => attempt({ type: "move-case-to-new-group", caseUuid, name })}
+        onDuplicate={(row, tcid) =>
+          void send({ type: "duplicate-case", caseUuid: row.uuid, tcid, name: `${row.name} (copy)` })
+        }
+        onArchive={(row) => {
+          setSelected((held) => held.filter((uuid) => uuid !== row.uuid));
+          void send({ type: "archive-case", caseUuid: row.uuid, archived: !row.archived });
+        }}
+        onDelete={async (row) => {
+          const refusal = await attempt({ type: "delete-case", caseUuid: row.uuid });
+          if (refusal === null) {
+            setSelected((held) => held.filter((uuid) => uuid !== row.uuid));
+            editing.forget(row.uuid);
+          }
+          return refusal;
+        }}
+        onRevisions={(row) => about(row, "revisions")}
+        onHistory={(row) => about(row, "history")}
+        onCreateGroup={(name) => attempt({ type: "create-group", name })}
+        onRenameGroup={(groupId, name) => attempt({ type: "rename-group", groupId, name })}
+        onReorderGroups={(groupIds) => void send({ type: "reorder-groups", groupIds })}
+        onReorderCases={(caseUuids) => void send({ type: "reorder-cases", caseUuids })}
+        onRemoveGroup={(groupId, destinationGroupId) =>
+          attempt({ type: "remove-group", groupId, destinationGroupId })
+        }
+      />
+    </>
+  );
+
+  const collectionPage = (collection: Collection): ReactNode => {
+    if (collection === "cases") return casesPage();
+    if (collection === "suites") {
+      return (
+        <SuitesPage
+          suites={project.suites}
+          cases={project.cases}
+          busy={busy}
+          running={runs.running}
+          onRun={(suite) =>
+            whenReady(() =>
+              runs.runMany({
+                kind: "suite",
+                suiteUuid: suite.uuid,
+                entries: suite.entries.map(({ caseUuid, revisionId, follow }) =>
+                  follow === true ? { caseUuid } : { caseUuid, revisionId },
+                ),
+              }),
+            )
+          }
+          onSave={(suite, name, caseUuids) =>
+            attempt({
+              type: "save-selection-suite",
+              name,
+              caseUuids,
+              suiteUuid: suite.uuid,
+              expectedRevisionId: suite.revisionId,
+            })
+          }
+        />
+      );
+    }
+    return (
+      <BlocksPage
+        blocks={project.blocks}
+        usage={project.usage}
+        upgrade={project.upgrade}
+        expanded={block}
+        busy={busy}
+        onExpand={(blockUuid) => {
+          setBlock(blockUuid);
+          if (blockUuid !== null) void sendQuietly({ type: "block-usage", blockUuid });
+        }}
+        onEdit={(summary) => {
+          editing.editBlock(summary, null);
+          void navigate("editor");
+        }}
+        onUpgrade={(summary, caseUuids) =>
+          void send({
+            type: "upgrade-block",
+            blockUuid: summary.uuid,
+            toRevisionId: summary.activeRevisionId,
+            caseUuids,
+          })
+        }
+        onRename={(blockUuid, name) => attempt({ type: "rename-block", blockUuid, name })}
+        onDelete={(blockUuid) => attempt({ type: "delete-block", blockUuid })}
+      />
+    );
+  };
+
+  const tool = (page: Omit<Parameters<typeof ToolPage>[0], "back" | "onBack">): ReactNode => (
+    <ToolPage back={BACK_TO[previous]} onBack={() => void goBack()} {...page} />
+  );
+
+  const screen = (): ReactNode => {
+    if (place === "settings") {
+      return tool({
+        title: "Settings",
+        children: (
+          <BrowserSettings
+            installations={project.browsers?.installations ?? []}
+            settings={project.browsers?.settings ?? null}
+            problem={project.browsers?.problem ?? null}
+            windowOpen={project.windowOpen}
+            busy={busy}
+            onRefresh={() => void send({ type: "refresh-browsers" })}
+            onSave={(choice) => attempt({ type: "select-browser", ...choice })}
+          />
+        ),
+      });
+    }
+    if (place === "projects" && wanted !== null) return <p className="container" role="status">Opening…</p>;
+    if (place === "projects" || current === null) {
+      return (
+        <ProjectsPage
+          projects={project.projects}
+          busy={busy || !connected}
+          onCreate={(name) => enterProject({ type: "create-project", name })}
+          onOpen={(id) =>
+            void enterProject({ type: "switch-project", projectId: id }).then((refusal) => setError(refusal ?? ""))
+          }
+        />
+      );
+    }
+    if (isCollection(place)) {
+      return (
+        <ProjectShell
+          project={current}
+          current={place}
+          recording={recorderMode === "recording" ? "Recording" : recorderMode === "paused" ? "Paused" : null}
+          environment={
+            <EnvironmentBar
+              project={current}
+              locked={environmentLocked}
+              connected={connected}
+              canOpenBrowser={connected && !busy && !runs.running}
+              onSelect={(environmentId) => void send({ type: "select-environment", environmentId })}
+              onManage={() => void navigate("environments")}
+              onOpenBrowser={() => whenReady(() => void send({ type: "open-browser" }))}
+            />
+          }
+          onBack={() => void goBack()}
+          onTool={(next) => void navigate(next)}
+          onTab={(tab) => go(tab, { from: ["projects"] })}
+          onDelete={async () => {
+            const refusal = await attempt({ type: "delete-project", projectId: current.id });
+            if (refusal === null) go("projects", { from: [] });
+            setError(refusal ?? "");
+          }}
+        >
+          {runs.live !== null && (
+            <div className="notice split" role="status" id="run-underway">
+              <span>
+                {runs.live.projectId !== projectId
+                  ? "A run in another project is still going."
+                  : `${runs.live.target?.tcid ?? "A run"} is ${runs.paused === null ? "still running" : "paused"} in ${runs.live.environment?.name ?? "this project"}.`}
+              </span>
+              <span className="flex">
+                {runs.live.projectId === projectId && (
+                  <button type="button" className="ghost compact" onClick={runs.showLive}>Show run</button>
+                )}
+                <button type="button" className="secondary compact" onClick={runs.cancel}>Cancel run</button>
+              </span>
+            </div>
+          )}
+          {collectionPage(place)}
+        </ProjectShell>
+      );
+    }
+    switch (place) {
+      case "environments":
+        return tool({
+          title: "Environments",
+          subtitle: current.name,
+          children: <EnvironmentsPage key={current.id} project={current} server={server} attempt={attempt} onOpenRun={runs.openRun} />,
+        });
+      case "details":
+        return tool({
+          title: "Project details",
+          children: (
+            <ProjectDetails
+              key={current.id}
+              project={current}
+              onSave={async ({ name, description }) =>
+                (name === current.name ? null : await attempt({ type: "rename-project", projectId: current.id, name })) ??
+                (description === current.description
+                  ? null
+                  : await attempt({ type: "describe-project", projectId: current.id, description }))
+              }
+            />
+          ),
+        });
+      case "values":
+        return tool({
+          children: (
+            <SavedValuesPage
+              projectName={current.name}
+              environmentName={environment?.name ?? null}
+              entries={project.entries}
+              values={project.values}
+              ready={project.vault.state === "ready"}
+              authenticates={project.authenticates}
+              notice={vaultNotice}
+              revealed={project.revealed}
+              onHide={project.hideRevealed}
+              send={sendQuietly}
+            />
+          ),
+        });
+      case "data":
+        return tool({
+          title: "Datasets",
+          narrow: false,
+          children: (
+            <DataPanel
+              datasets={project.datasets}
+              binding={previous === "editor" ? workspace.draft.dataset : undefined}
+              canBind={previous === "editor"}
+              onSearch={(query) => void sendQuietly({ type: "list-datasets", query })}
+              onBind={({ uuid, activeRevisionId, id, name }, rows) => {
+                workspace.bindDataset({ uuid, revisionId: activeRevisionId, id, name, rows });
+                back();
+              }}
+              onUnbind={() => {
+                workspace.bindDataset(null);
+                back();
+              }}
+            />
+          ),
+        });
+      case "runs":
+        return tool({
+          title: "Run history",
+          subtitle: environment?.name,
+          children: (
+            <BatchList
+              batches={project.batches.filter((batch) => new Set(batch.rows.map((row) => row.caseUuid)).size > 1)}
+              onOpen={runs.openBatch}
+            />
+          ),
+        });
+      case "import":
+        return tool({
+          title: "Import project bundle",
+          children: <ImportBundle onCancel={() => void goBack()} onImported={() => void sendQuietly({ type: "list-cases" })} />,
+        });
+      case "export":
+        return tool({ title: "Export project bundle", children: <ExportBundle onCancel={() => void goBack()} /> });
+      case "history":
+        return subjectRow === undefined
+          ? null
+          : tool({
+              title: "Run history",
+              subtitle: [subjectRow.tcid, subjectRow.name, ...(environment === null ? [] : [environment.name])].join(" · "),
+              children: (
+                <CaseRuns
+                  key={environment?.id}
+                  row={subjectRow}
+                  runs={project.runs}
+                  busy={busy}
+                  onFind={({ outcome, from }) =>
+                    void sendQuietly({
+                      type: "find-runs",
+                      caseUuid: subjectRow.uuid,
+                      ...(outcome === "" ? {} : { outcome }),
+                      ...(from === "" ? {} : { from }),
+                    })
+                  }
+                  onOpen={runs.openRun}
+                />
+              ),
+            });
+      case "revisions":
+        return subjectRow === undefined
+          ? null
+          : tool({
+              title: "Revisions",
+              subtitle: `${subjectRow.tcid} · ${subjectRow.name}`,
+              children: (
+                <RevisionsPage
+                  history={project.revisions?.caseUuid === subject ? project.revisions.history : []}
+                  busy={busy}
+                  onRestore={(revisionId) => {
+                    editing.forget(subjectRow.uuid);
+                    void send({ type: "restore-revision", caseUuid: subjectRow.uuid, revisionId }).then(() =>
+                      sendQuietly({ type: "list-history", caseUuid: subjectRow.uuid }),
+                    );
+                  }}
+                />
+              ),
+            });
+      case "batch": {
+        if (run === null) return null;
+        const openBatchId = run.kind === "batch" ? run.batchId : lastBatch.current;
+        const batch = project.batches.find((entry) => entry.batchId === openBatchId) ?? null;
+        const live = project.progress !== null && project.progress.batchId === openBatchId;
+        return (
+          <BatchPage
+            key={openBatchId}
+            batch={batch}
+            environment={run.kind === "batch" ? run.environment : null}
+            running={runs.running}
+            progress={live ? project.progress : null}
+            shown={shownOutcome}
+            back={BACK_TO[previous]}
+            onBack={() => void goBack()}
+            onShow={setShownOutcome}
+            onOpenRun={runs.openRun}
+            onCancel={runs.cancel}
+          />
+        );
+      }
+      case "run":
+        return run?.kind !== "case" ? null : (
+          <RunPage
+            run={run}
+            environment={runs.live?.environment ?? null}
+            running={runs.running}
+            paused={runs.paused}
+            busy={busy}
+            back={BACK_TO[previous]}
+            vaultNotice={project.vault.state === "ready" ? null : vaultNotice}
+            missingValues={missingValues(run.missing, runs.runAgain, () => void goBack())}
+            onBack={() => void goBack()}
+            onCancel={runs.cancel}
+            onResume={runs.resume}
+            onAgain={runs.runAgain}
+            onEditStep={(stepId, occurrence) => void openEditor(run.target.caseUuid, { stepId, occurrence })}
+          />
+        );
+      case "editor": {
+        const row = project.cases.find((entry) => entry.uuid === editing.openCase?.uuid);
+        return (
+          <CaseEditor
+            key={editing.shared?.block.uuid ?? editing.openCase?.uuid ?? "case"}
+            server={server}
+            editing={{ ...editing, recordAt: (at) => whenReady(() => editing.recordAt(at)) }}
+            blocks={project.blocks}
+            values={project.entries}
+            groupName={project.groups.find((group) => group.id === row?.groupId)?.name ?? "Ungrouped"}
+            back={BACK_TO[previous]}
+            running={runs.running}
+            valuesNotice={editing.openCase === null ? null : valuesNotice(editing.openCase.uuid)}
+            focus={focus}
+            onFocused={() => setFocus(null)}
+            onBack={() => void goBack()}
+            onChooseData={() => void navigate("data")}
+            onRunThrough={(stepId) => {
+              const { openCase } = editing;
+              if (openCase === null) return;
+              const target = { caseUuid: openCase.uuid, tcid: openCase.tcid, name: workspace.draft.title };
+              whenReady(() => runs.runThrough(target, stepId));
+            }}
+          />
+        );
+      }
+    }
+  };
 
   return (
-    <div className="editor">
-      <header className="editor-header">
-        <h1>Atomy</h1>
-        <p className="muted" id="editor-url">
-          Editor at <code>{session?.editorUrl ?? "…"}</code>
-        </p>
-        <p className="muted" id="connection-state">
-          {connected ? "Connected" : connection === "connecting" ? "Connecting" : "Disconnected"}
-        </p>
-        <p id="recording-mode" className={mode === "recording" && !inspecting ? "status-recording" : "muted"}>
-          {inspecting ? "Inspecting" : MODE_WORDING[mode]}
-        </p>
-        {workspace.draft.dirty && (
-          <p className="muted" id="unsaved-state">
-            Unsaved changes
-          </p>
+    <>
+      <header className="app-header">
+        <img className="brand" src="/atomy-logo.svg" alt="Atomy" />
+        <span className="grow" />
+        {server.state !== "open" && (
+          <span className="badge warn" role="status" id="connection-state">
+            {server.state === "connecting" ? "Connecting…" : "Disconnected. Restart Atomy, then reload this page."}
+          </span>
         )}
-        {error !== "" && (
-          <p className="error" role="alert" id="editor-error">
-            {error}
-          </p>
+        {place !== "settings" && (
+          <button type="button" className="ghost" onClick={() => void navigate("settings")}>
+            <img src="/settings.svg" alt="" width="19" height="19" />
+            Settings
+          </button>
         )}
       </header>
-
-      <div className="editor-main">
-        <nav className="rail" aria-label="Workspace">
-          <button
-            type="button"
-            className={`rail-item${place === "case" ? " current" : ""}`}
-            aria-current={place === "case" ? "page" : undefined}
-            onClick={() => setPlace("case")}
-          >
-            Case
-          </button>
-          <button
-            type="button"
-            className={`rail-item${place === "blocks" ? " current" : ""}`}
-            aria-current={place === "blocks" ? "page" : undefined}
-            onClick={() => setPlace("blocks")}
-          >
-            Blocks
-          </button>
-          <button
-            type="button"
-            className={`rail-item${place === "data" ? " current" : ""}`}
-            aria-current={place === "data" ? "page" : undefined}
-            onClick={() => setPlace("data")}
-          >
-            Data
-          </button>
-          <button
-            type="button"
-            className={`rail-item${place === "reports" ? " current" : ""}`}
-            aria-current={place === "reports" ? "page" : undefined}
-            onClick={() => setPlace("reports")}
-          >
-            Reports
-          </button>
-          {RESERVED.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`rail-item${place === item.id ? " current" : ""}`}
-              aria-current={place === item.id ? "page" : undefined}
-              onClick={() => setPlace(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        <main className="editor-body">
-          {place !== "case" ? (
-            place === "reports" ? (
-              <ReportsPanel
-                cases={library}
-                busy={busy}
-                progress={exportProgress}
-                result={exportResult}
-                onExport={(caseUuids) => {
-                  setExportResult(null);
-                  void send({ type: "export-report", caseUuids });
-                }}
-              />
-            ) : place === "data" ? (
-              <DataPanel
-                datasets={datasets}
-                binding={workspace.draft.dataset}
-                canBind={openCaseUuid !== null}
-                onSearch={(query) => void send({ type: "list-datasets", query })}
-                onBind={(dataset, rows) => {
-                  workspace.bindDataset({
-                    uuid: dataset.uuid,
-                    revisionId: dataset.activeRevisionId,
-                    id: dataset.id,
-                    name: dataset.name,
-                    rows,
-                  });
-                  setPlace("case");
-                }}
-                onUnbind={() => workspace.bindDataset(null)}
-              />
-            ) : place === "blocks" ? (
-              <BlocksPanel
-                blocks={blocks}
-                usage={blockUsage}
-                openBlockUuid={sourceBlockUuid}
-                upgrade={upgradeResult}
-                canInsert={openCaseUuid !== null}
-                onUpgrade={(blockUuid, toRevisionId, caseUuids) => {
-                  setUpgradeResult(null);
-                  void send({ type: "upgrade-block", blockUuid, toRevisionId, caseUuids });
-                }}
-                onSearch={(query) => void send({ type: "list-blocks", query })}
-                onShowUsage={(blockUuid) => void send({ type: "block-usage", blockUuid })}
-                onInsert={(block, bindings) => {
-                  workspace.insertBlock(block, bindings);
-                  setPlace("case");
-                }}
-              />
-            ) : place === "library" ? (
-              <>
-              <LibraryPanel
-                cases={library}
-                openCaseUuid={openCaseUuid}
-                history={history}
-                runs={runHistory}
-                onFindRuns={(filter) =>
-                  void send({
-                    type: "find-runs",
-                    ...(openCaseUuid === null ? {} : { caseUuid: openCaseUuid }),
-                    ...(filter.outcome === "" ? {} : { outcome: filter.outcome }),
-                    ...(filter.from === "" ? {} : { from: `${filter.from}T00:00:00.000Z` }),
-                    ...(filter.scope === "active" && activeRevisionId !== null
-                      ? { revisionId: activeRevisionId }
-                      : {}),
-                  })
-                }
-                busy={busy}
-                importPreview={importPreview}
-                importError={importError}
-                onUploadWorkbook={(file) => {
-                  setImportError("");
-                  void file.arrayBuffer().then(async (bytes) => {
-                    const response = await fetch(`/workbook?token=${encodeURIComponent(token)}`, {
-                      method: "POST",
-                      body: bytes,
-                    });
-                    const payload = (await response.json()) as ImportPreviewMessage & { error?: string };
-                    if (!response.ok) {
-                      setImportPreview(null);
-                      setImportError(payload.error ?? "That workbook could not be read.");
-                      return;
-                    }
-                    setImportPreview(payload);
-                  });
-                }}
-                onCommitImport={(tcids) => void send({ type: "commit-import", tcids })}
-                onCancelImport={() => {
-                  setImportPreview(null);
-                  setImportError("");
-                  void send({ type: "cancel-import" });
-                }}
-                onOpenRun={(runId) => {
-                  void send({ type: "open-run", runId }).then(() => setPlace("case"));
-                }}
-                onSearch={(query, includeArchived) =>
-                  void send({ type: "list-cases", query, includeArchived })
-                }
-                onCreate={(tcid, name) => void send({ type: "create-case", tcid, name })}
-                onOpen={(caseUuid) => {
-                  void send({ type: "open-case", caseUuid }).then(() => setPlace("case"));
-                }}
-                onArchive={(caseUuid, archived) => void send({ type: "archive-case", caseUuid, archived })}
-                onDuplicate={(caseUuid, tcid) => {
-                  const source = library.find((row) => row.uuid === caseUuid);
-                  void send({
-                    type: "duplicate-case",
-                    caseUuid,
-                    tcid,
-                    name: `${source?.name ?? tcid} (copy)`,
-                  });
-                }}
-                onRestore={(revisionId) => {
-                  if (openCaseUuid !== null) void send({ type: "restore-revision", caseUuid: openCaseUuid, revisionId });
-                }}
-              />
-              <CasePackagePanel token={token} caseUuid={openCaseUuid} dirty={workspace.draft.dirty}
-                onImported={() => void send({ type: "list-cases" })} />
-              </>
-            ) : (
-            <section className="panel" aria-labelledby="reserved-heading">
-              <h2 id="reserved-heading">{RESERVED.find((item) => item.id === place)?.label}</h2>
-              <p className="muted" id="reserved-note">
-                {RESERVED.find((item) => item.id === place)?.note}
-              </p>
-              <div className="actions">
-                <button type="button" onClick={() => setPlace("case")}>
-                  Back to the case
-                </button>
-              </div>
-            </section>
-            )
-          ) : (
-            <>
-              <section className="panel" aria-labelledby="target-setup-heading">
-                <div className="panel-head">
-                  <h2 id="target-setup-heading">Target</h2>
-                  <span
-                    id="target-state"
-                    className={targetState === "open" ? "status-open" : "muted"}
-                  >
-                    {TARGET_WORDING[targetState]}
-                  </span>
-                </div>
-                <p className="muted">
-                  Atomy opens this destination in a separate browser window. Opening it does not
-                  start recording.
-                </p>
-
-                <div className="field">
-                  <label htmlFor="target-url">Target URL</label>
-                  <input
-                    id="target-url"
-                    name="target_url"
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={draftUrl}
-                    placeholder="http://127.0.0.1:5174/login"
-                    onChange={(event) => setDraftUrl(event.target.value)}
-                  />
-                </div>
-
-                <div className="actions">
-                  <button id="open-target" type="button" disabled={busy || !connected} onClick={() => void openTarget()}>
-                    Open target
-                  </button>
-                  <button
-                    id="close-target"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || !connected || targetState !== "open"}
-                    onClick={() => void closeTarget()}
-                  >
-                    Close target
-                  </button>
-                </div>
-
-                {openUrl !== null && targetState === "open" && (
-                  <p className="muted" id="target-open-url">
-                    Showing <code>{openUrl}</code>
-                  </p>
-                )}
-                {detail !== "" && (
-                  <p className="muted" id="target-detail">
-                    {detail}
-                  </p>
-                )}
-              </section>
-
-              <section className="panel" aria-labelledby="case-heading">
-                <div className="panel-head">
-                  <h2 id="case-heading">Case</h2>
-                </div>
-                {openCaseUuid !== null && (
-                  <p className="muted" id="open-case-id">
-                    {openTcid}
-                    {activeRevisionId === null ? " (unsaved)" : ` (v${history.at(-1)?.number ?? 1})`}
-                  </p>
-                )}
-                {draftPayload !== null && (
-                  <div className="panel-notice" role="alert" id="draft-recovery">
-                    <p>A recovered draft of this case is waiting. Recover it or discard it.</p>
-                    <div className="actions">
-                      <button
-                        type="button"
-                        id="recover-draft"
-                        onClick={() => {
-                          const recovered = JSON.parse(draftPayload) as Parameters<
-                            typeof workspace.replace
-                          >[0];
-                          workspace.replace({ ...recovered, dirty: true });
-                          setDraftPayload(null);
-                        }}
-                      >
-                        Recover draft
-                      </button>
-                      <button
-                        type="button"
-                        id="discard-draft"
-                        className="secondary"
-                        onClick={() => {
-                          if (openCaseUuid !== null) void send({ type: "discard-draft", caseUuid: openCaseUuid });
-                          setDraftPayload(null);
-                        }}
-                      >
-                        Discard draft
-                      </button>
-                    </div>
-                  </div>
-                )}
-                <div className="field">
-                  <label htmlFor="case-title">Case title</label>
-                  <input
-                    id="case-title"
-                    type="text"
-                    value={workspace.draft.title}
-                    onChange={(event) => workspace.setTitle(event.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="case-req-id">Req ID</label>
-                  <input
-                    id="case-req-id"
-                    type="text"
-                    value={workspace.draft.reqId ?? ""}
-                    onChange={(event) => workspace.setReqId(event.target.value)}
-                  />
-                  <p className="muted">
-                    The workbook requirement this case proves. A report row needs it.
-                  </p>
-                </div>
-                <div className="actions">
-                  <button
-                    id="save-case"
-                    type="button"
-                    disabled={busy || openCaseUuid === null}
-                    onClick={() => {
-                      if (openCaseUuid === null) return;
-                      if (focusFirstInvalid()) return;
-                      void send({
-                        type: "save-case",
-                        caseUuid: openCaseUuid,
-                        definition: draftToDefinition(workspace.draft, {
-                          uuid: openCaseUuid,
-                          id: openTcid,
-                          revisionId: newUuid(),
-                        }),
-                        expectedActiveRevisionId: activeRevisionId,
-                      }).then((result) => {
-                        if (result?.ok === true) workspace.markSaved();
-                      });
-                    }}
-                  >
-                    Save
-                  </button>
-                  <button
-                    id="autosave"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || openCaseUuid === null}
-                    onClick={() => {
-                      if (openCaseUuid === null) return;
-                      void send({
-                        type: "save-draft",
-                        caseUuid: openCaseUuid,
-                        payload: JSON.stringify(workspace.draft),
-                        baseRevisionId: activeRevisionId,
-                      });
-                    }}
-                  >
-                    Autosave draft
-                  </button>
-                  <button
-                    id="run-case"
-                    type="button"
-                    disabled={busy || running || openCaseUuid === null || targetState !== "open"}
-                    onClick={() => {
-                      if (openCaseUuid === null) return;
-                      setRunSteps([]);
-                      setRunSummary(null);
-                      setRunning(true);
-                      setTab("results");
-                      void (async () => {
-                        const params = new URLSearchParams({ token, case: openCaseUuid });
-                        const path = "/case-package/run-review?";
-                        try {
-                          const response = await fetch(path + params);
-                          const review = await response.json() as {
-                            required?: boolean; revisionId: string; origin: string; error?: string;
-                            credentialSteps: { field: string; reference: string }[];
-                          };
-                          if (!response.ok) throw new Error(review.error ?? "Run review failed.");
-                          if (review.required) {
-                            const mappings = review.credentialSteps.map(({ field, reference }) => field + " → " + reference);
-                            if (!window.confirm(["Run imported case against " + review.origin + "?", ...mappings].join("\n"))) return;
-                            params.set("revision", review.revisionId);
-                            params.set("origin", review.origin);
-                            const approval = await fetch(path + params, { method: "POST" });
-                            if (!approval.ok) throw new Error("The revision or target changed. Review the run again.");
-                          }
-                          await send({ type: "run-case", caseUuid: openCaseUuid });
-                        } catch (cause) {
-                          setError(cause instanceof Error ? cause.message : String(cause));
-                        } finally {
-                          setRunning(false);
-                        }
-                      })();
-                    }}
-                  >
-                    Run
-                  </button>
-                  <button
-                    id="cancel-run"
-                    type="button"
-                    className="secondary"
-                    disabled={!running}
-                    onClick={() => void send({ type: "cancel-run" })}
-                  >
-                    Cancel run
-                  </button>
-                  <button
-                    id="record"
-                    type="button"
-                    disabled={busy || !recordable || (mode === "recording" && !inspecting)}
-                    onClick={() => {
-                      setInspecting(false);
-                      void send({ type: mode === "paused" ? "resume-recording" : "start-recording" });
-                    }}
-                  >
-                    {mode === "paused" ? "Resume" : "Record"}
-                  </button>
-                  <button
-                    id="pause"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || mode !== "recording"}
-                    onClick={() => void send({ type: "pause-recording" })}
-                  >
-                    Pause
-                  </button>
-                  <button
-                    id="finish"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || (mode !== "recording" && mode !== "paused")}
-                    onClick={() => void send({ type: "finish-recording" })}
-                  >
-                    Finish
-                  </button>
-                  <button
-                    id="cancel-recording"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || (mode !== "recording" && mode !== "paused")}
-                    onClick={() => {
-                      setRecorderSteps([]);
-                      void send({ type: "cancel-recording" });
-                    }}
-                  >
-                    Cancel recording
-                  </button>
-                  <button
-                    id="screenshot"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || targetState !== "open"}
-                    onClick={() => void send({ type: "capture-checkpoint" })}
-                  >
-                    Screenshot
-                  </button>
-                  <button
-                    id="inspect"
-                    type="button"
-                    className="secondary"
-                    disabled={busy || targetState !== "open" || inspecting}
-                    onClick={() => {
-                      setInspecting(true);
-                      void send({ type: "inspect" });
-                    }}
-                  >
-                    Inspect
-                  </button>
-                </div>
-              </section>
-
-              {replacingStepId !== null && (mode === "recording" || mode === "paused") && (
-                <p role="status">Recording a replacement for {instructionOf(workspace, replacingStepId)}.
-                  Perform the replacement in the target browser, then click Finish and review it here.</p>
-              )}
-              {replacingStepId !== null && mode === "stopped" && (
-                <section className="panel" aria-labelledby="replace-heading">
-                  <div className="panel-head">
-                    <h2 id="replace-heading">Replace {replacingStepId}</h2>
-                  </div>
-                  <div className="workspace-columns">
-                    <div>
-                      <h3>Original</h3>
-                      <p id="replace-original">
-                        {workspace.draft.sections
-                          .flatMap((section) => section.steps)
-                          .find((step) => step.id === replacingStepId)?.description ??
-                          instructionOf(workspace, replacingStepId)}
-                      </p>
-                    </div>
-                    <div>
-                      <h3>Proposed</h3>
-                      {recorderSteps.length === 0 && <p>No replacement actions were captured. Cancel to keep the original step.</p>}
-                      <ol className="recorded-list" aria-label="Proposed steps">
-                        {recorderSteps.map((step, index) => (
-                          <li key={`${step.action ?? step.kind}-${index}`}>
-                            {`${step.action ?? step.kind} ${step.targetName ?? step.targetLabel ?? ""} ${step.value ?? ""}`}
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  </div>
-
-                  {brokenLinks.length > 0 && (
-                    <p className="error" role="alert" id="replace-links">
-                      {`${brokenLinks.length} linked step(s) pointed at what you replaced: ${brokenLinks
-                        .map((step) => step.id)
-                        .join(", ")}. Re-link them before saving.`}
-                    </p>
-                  )}
-
-                  <div className="actions">
-                    <button
-                      id="accept-replacement"
-                      type="button"
-                      disabled={!recorderSteps.some((step) => step.kind !== "screenshot")}
-                      onClick={() => {
-                        const broken = workspace.replaceRange(
-                          [replacingStepId],
-                          recorderSteps
-                            .filter((step) => step.kind !== "screenshot")
-                            .map((step) => ({
-                              kind: step.kind === "manual" ? ("manual" as const) : ("action" as const),
-                              ...(step.action === undefined ? {} : { action: step.action as never }),
-                              ...(step.targetName === undefined && step.targetLabel === undefined
-                                ? {}
-                                : {
-                                    target: {
-                                      ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
-                                      ...(step.targetName === undefined ? {} : { name: step.targetName }),
-                                      ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
-                                    },
-                                  }),
-                              ...(step.value === undefined ? {} : { value: step.value }),
-                              ...(step.unresolved === true ? { unresolved: true } : {}),
-                            })),
-                        );
-                        setBrokenLinks(broken.map((step) => ({ id: step.id })));
-                        setRecorderSteps([]);
-                        setReplacingStepId(null);
-                      }}
-                    >
-                      Accept the replacement
-                    </button>
-                    <button
-                      id="cancel-replacement"
-                      type="button"
-                      className="secondary"
-                      onClick={() => {
-                        setReplacingStepId(null);
-                        setRecorderSteps([]);
-                        void send({ type: "cancel-recording" });
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </section>
-              )}
-
-              <RecordingPanel
-                mode={mode === "disconnected" ? "paused" : mode}
-                steps={recorderSteps}
-                replacing={replacingStepId !== null}
-                gapFlagged={gapFlagged}
-                pauseReason={pauseReason}
-                credentialsSet={credentialsSet}
-                candidates={candidates}
-                targetOrigin={openUrl === null ? null : new URL(openUrl).origin}
-                busy={busy}
-                onSetCredentials={(username, password) =>
-                  void send({ type: "set-credentials", username, password })
-                }
-                onClearCredentials={() => {
-                  setCandidates([]);
-                  void send({ type: "clear-credentials" });
-                }}
-                onDiscoverFields={() => void send({ type: "discover-fields" })}
-                onFill={(mappings) => void send({ type: "fill-fields", mappings })}
-                onApplyEdits={(edits) => {
-                  void send({ type: "apply-field-edits", edits }).then((result) => {
-                    // Only refresh on success: a chained command would clear the error.
-                    if (result?.ok === true) void send({ type: "discover-fields" });
-                  });
-                }}
-                onInsert={() => {
-                  for (const step of recorderSteps) {
-                    // A screenshot step is already in the draft, added when it was
-                    // captured, and a gap is a manual step — neither is an action.
-                    if (step.kind === "screenshot") continue;
-                    if (step.kind === "manual") {
-                      workspace.add({
-                        kind: "manual",
-                        ...(step.value === undefined ? {} : { description: step.value }),
-                      });
-                      continue;
-                    }
-                    const target = {
-                      ...(step.targetRole === undefined ? {} : { role: step.targetRole }),
-                      ...(step.targetName === undefined ? {} : { name: step.targetName }),
-                      ...(step.targetLabel === undefined ? {} : { label: step.targetLabel }),
-                    };
-                    workspace.add({
-                      kind: "action",
-                      ...(step.action === undefined ? {} : { action: step.action as never }),
-                      ...(Object.keys(target).length === 0 ? {} : { target }),
-                      ...(step.value === undefined ? {} : { value: step.value }),
-                      ...(step.unresolved === true ? { unresolved: true } : {}),
-                    });
-                  }
-                  setRecorderSteps([]);
-                }}
-                onDiscard={() => {
-                  setRecorderSteps([]);
-                  void send({ type: "cancel-recording" });
-                }}
-              />
-
-              <div className="workspace-columns">
-                <StepList
-                onExtractBlock={(blockId, name, stepIds) =>
-                  void send({
-                    type: "extract-block",
-                    blockId,
-                    name,
-                    stepIds,
-                    definition: draftToDefinition(workspace.draft, {
-                      uuid: workspace.draft.uuid,
-                      id: openTcid ?? workspace.draft.uuid,
-                      revisionId: activeRevisionId ?? newUuid(),
-                    }),
-                  })
-                }
-                  workspace={workspace}
-                  canRecordOver={recordable && !busy && replacingStepId === null && mode !== "recording" && mode !== "paused"}
-                  onRecordOver={(stepId) => {
-                    setReplacingStepId(stepId);
-                    setBrokenLinks([]);
-                    setInspecting(false);
-                    void send({ type: "start-recording" }).then((result) => {
-                      if (result?.ok !== true) setReplacingStepId(null);
-                    });
-                  }}
-                  canRun={openCaseUuid !== null && targetState === "open" && !running}
-                  onRunToHere={(stepId) => {
-                    const plan = freezePlan(
-                      draftToDefinition(workspace.draft, {
-                        uuid: openCaseUuid ?? workspace.draft.uuid,
-                        id: openTcid,
-                        revisionId: activeRevisionId ?? newUuid(),
-                      }),
-                      { baseUrl: openUrl ?? "http://127.0.0.1", range: { throughStepId: stepId } },
-                    );
-                    setRangePreview({
-                      throughStepId: stepId,
-                      setup: plan.setupStepIds.map(
-                        (id) => plan.steps.find((planned) => planned.stepId === id)?.instruction ?? id,
-                      ),
-                      warnings: plan.repeatedSubmissions.map((entry) => entry.instruction),
-                    });
-                  }}
-                />
-                <PropertiesPanel
-                blocks={blocks}
-                expansion={
-                  expansion !== null && expansion.occurrenceId === selectedOccurrence
-                    ? expansion
-                    : undefined
-                }
-                onDetach={(occurrenceId) =>
-                  void send({
-                    type: "detach-block",
-                    occurrenceId,
-                    definition: draftToDefinition(workspace.draft, {
-                      uuid: workspace.draft.uuid,
-                      id: openTcid ?? workspace.draft.uuid,
-                      revisionId: activeRevisionId ?? newUuid(),
-                    }),
-                  })
-                }
-                onSwap={(occurrenceId, blockUuid) =>
-                  void send({
-                    type: "swap-block",
-                    occurrenceId,
-                    blockUuid,
-                    definition: draftToDefinition(workspace.draft, {
-                      uuid: workspace.draft.uuid,
-                      id: openTcid ?? workspace.draft.uuid,
-                      revisionId: activeRevisionId ?? newUuid(),
-                    }),
-                  })
-                }
-                onOpenSource={(blockUuid) => {
-                  setSourceBlockUuid(blockUuid);
-                  setPlace("blocks");
-                }}
-                  workspace={workspace}
-                  previewUrls={previewUrls}
-                  token={token}
-                  onRecapture={(checkpoint) =>
-                    void send({ type: "recapture-checkpoint", checkpoint })
-                  }
-                />
-              </div>
-
-              {rangePreview !== null && (
-                <section className="panel" aria-labelledby="range-heading">
-                  <div className="panel-head">
-                    <h2 id="range-heading">Run to {rangePreview.throughStepId}</h2>
-                  </div>
-                  <p className="muted" id="range-note">
-                    A partial range is diagnostic. It cannot earn a full pass.
-                  </p>
-                  {rangePreview.warnings.length > 0 && (
-                    <p className="error" role="alert" id="range-warning">
-                      {`This range repeats ${rangePreview.warnings.length} submission${rangePreview.warnings.length === 1 ? "" : "s"}: ${rangePreview.warnings.join("; ")}`}
-                    </p>
-                  )}
-                  <ol className="recorded-list" aria-label="Setup that will run first">
-                    {rangePreview.setup.map((instruction, index) => (
-                      <li key={`${instruction}-${index}`}>{instruction}</li>
-                    ))}
-                  </ol>
-                  <div className="actions">
-                    <button
-                      id="run-range"
-                      type="button"
-                      disabled={busy || running || openCaseUuid === null}
-                      onClick={() => {
-                        if (openCaseUuid === null) return;
-                        const stepId = rangePreview.throughStepId;
-                        setRangePreview(null);
-                        setRunSteps([]);
-                        setRunSummary(null);
-                        setRunning(true);
-                        setTab("results");
-                        void send({ type: "run-case", caseUuid: openCaseUuid, throughStepId: stepId }).then(
-                          () => setRunning(false),
-                        );
-                      }}
-                    >
-                      Run this range
-                    </button>
-                    <button
-                      id="cancel-range"
-                      type="button"
-                      className="secondary"
-                      onClick={() => setRangePreview(null)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </section>
-              )}
-
-              <section className="panel" aria-labelledby="views-heading">
-                <div className="panel-head">
-                  <h2 id="views-heading">Preview</h2>
-                </div>
-                <div className="tabs" role="tablist" aria-label="Preview">
-                  <button
-                    type="button"
-                    role="tab"
-                    id="tab-instructions"
-                    aria-selected={tab === "instructions"}
-                    aria-controls="panel-instructions"
-                    className={`tab${tab === "instructions" ? " current" : ""}`}
-                    onClick={() => setTab("instructions")}
-                  >
-                    Instructions
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    id="tab-results"
-                    aria-selected={tab === "results"}
-                    aria-controls="panel-results"
-                    className={`tab${tab === "results" ? " current" : ""}`}
-                    onClick={() => setTab("results")}
-                  >
-                    Results
-                  </button>
-                </div>
-                <div
-                  role="tabpanel"
-                  id={tab === "instructions" ? "panel-instructions" : "panel-results"}
-                  aria-labelledby={tab === "instructions" ? "tab-instructions" : "tab-results"}
-                  className="tabpanel"
-                >
-                  {tab === "instructions" ? (
-                    <InstructionsPanel workspace={workspace} />
-                  ) : (
-                    <ResultsPanel
-                      workspace={workspace}
-                      onGoToStep={goToStep}
-                      run={{
-                        summary: runSummary,
-                        steps: runSteps,
-                        running,
-                        progress: runProgress,
-                        readOnly: viewingPastRun,
-                        diagnostic,
-                      }}
-                    />
-                  )}
-                </div>
-              </section>
-            </>
+      {(server.error !== "" || offered !== null) && (
+        <div className="strips">
+          {server.error !== "" && (
+            <div className="notice bad split" role="alert" id="editor-error">
+              <span>{server.error}</span>
+              <button type="button" className="ghost compact" aria-label="Dismiss" onClick={() => setError("")}>
+                <Icon name="close" />
+              </button>
+            </div>
           )}
-        </main>
-      </div>
-    </div>
+          {offered !== null && (
+            <div className="notice warn split" role="status" id="offered-case">
+              <span>{offered.name} was saved. Showing it discards your unsaved changes to this block.</span>
+              <span className="flex">
+                <button type="button" className="ghost compact" onClick={() => setOffered(null)}>Stay here</button>
+                <button
+                  type="button"
+                  className="compact"
+                  onClick={() => {
+                    editing.closeBlock();
+                    void showCase(offered.uuid);
+                  }}
+                >
+                  Show the case
+                </button>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+      <BaseUrl.Provider value={environment?.baseUrl ?? null}>
+        <main ref={main} tabIndex={-1}>{screen()}</main>
+      </BaseUrl.Provider>
+      {gate.asking && current !== null && <EnvironmentSetup project={current} onAsk={gate.ask} onClose={gate.close} />}
+      {connecting !== null && (
+        <ConnectValuesDialog
+          {...connection}
+          needs={needsOf(connecting)}
+          onDone={() => closeConnecting(connecting, true)}
+          onClose={() => closeConnecting(connecting, false)}
+        />
+      )}
+      {runs.review !== null && (
+        <RunReview
+          review={runs.review}
+          busy={busy}
+          running={runs.running}
+          missingValues={missingValues(runs.review.preview.missing, runs.continueReview, runs.closeReview)}
+          onApprove={runs.approveDestinations}
+          onLaunch={runs.launchReviewed}
+          onClose={runs.closeReview}
+        />
+      )}
+      {runs.imported !== null && (
+        <ImportedRunReview review={runs.imported} onApprove={runs.approveImported} onClose={runs.closeImported} />
+      )}
+    </>
   );
 }

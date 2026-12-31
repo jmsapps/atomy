@@ -1,12 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  authoredAddressProblem,
   collectGraph,
   describeGraph,
+  environmentKey,
+  followsLatest,
+  holdsAddress,
+  isCredentialId,
+  readEnvironmentFields,
+  stepsIn,
   type EntityDefinition,
   type EntityKind,
+  type EnvironmentFields,
   type GraphRoot,
   type GraphSources,
   type GraphSummary,
+  type BlockDefinition,
+  type CaseDefinition,
+  MAX_BLOCK_DEPTH,
   type PackageGraph,
   PACKAGE_FORMAT,
   APP_VERSION,
@@ -34,10 +45,9 @@ export const payloadPath = (kind: EntityKind, revisionId: string): string =>
 export const assetPath = (assetId: string): string => `assets/${assetId}.png`;
 
 /** PKG-04: nothing that identifies a machine, a session or a person may travel. */
-const ALLOWED_ALIASES = new Set(["qa.username", "qa.password"]);
 const ANY_CREDENTIAL = /\{credential:\s*([^}]*)\}/g;
 const FORBIDDEN = [
-  { pattern: /https?:\/\//i, reason: "an absolute URL" },
+  { pattern: /https?:\/\/[^/\s"']*@/i, reason: "a URL with embedded credentials" },
   { pattern: /(^|[^A-Za-z0-9])(\/Users\/|\/home\/|[A-Za-z]:\\)/, reason: "a machine path" },
 ];
 
@@ -59,7 +69,7 @@ function scanForSensitive(definition: EntityDefinition, echoes: readonly string[
   }
   for (const match of source.matchAll(ANY_CREDENTIAL)) {
     const alias = (match[1] ?? "").trim();
-    if (!ALLOWED_ALIASES.has(alias)) {
+    if (!isCredentialId(alias)) {
       found.push(`${definition.kind} ${definition.id} names an unknown credential alias ${alias}`);
     }
   }
@@ -68,7 +78,18 @@ function scanForSensitive(definition: EntityDefinition, echoes: readonly string[
       found.push(`${definition.kind} ${definition.id} contains a session credential value`);
     }
   }
+  if (definition.kind === "case" || definition.kind === "block") {
+    found.push(...destinationProblems(definition));
+  }
   return found;
+}
+
+
+/** NAV-01: an address follows the environment as a path, or is a plain http(s) address. */
+function destinationProblems(definition: CaseDefinition | BlockDefinition): string[] {
+  return stepsIn(definition)
+    .filter((step) => holdsAddress(step) && authoredAddressProblem((step.kind === "action" ? step.value : step.expected) ?? "") !== null)
+    .map((step) => `${definition.kind} ${definition.id} step ${step.id} has an address that cannot be used safely`);
 }
 
 /**
@@ -86,7 +107,7 @@ export function reviewPackage(
   for (const asset of graph.assets) {
     const bytes = assets.readAsset(asset.assetId);
     if (bytes === null) {
-      missing.push(`image ${asset.assetId} for checkpoint ${asset.checkpointId} is not on disk`);
+      missing.push(`image ${asset.assetId} for check ${asset.stepId} is not on disk`);
       continue;
     }
     assetBytes += bytes.length;
@@ -104,6 +125,94 @@ export interface GraphPackage {
   readonly roots: readonly GraphRoot[];
   readonly entities: readonly { kind: EntityKind; definition: EntityDefinition }[];
   readonly assets: readonly { assetId: string; bytes: Buffer }[];
+  readonly history?: readonly unknown[];
+  /** PKG-01: the sender's group for each case, by revision. */
+  readonly groups?: ReadonlyMap<string, string>;
+  readonly environments: readonly EnvironmentFields[];
+}
+
+export interface PackageExtras {
+  readonly echoes?: readonly string[];
+  readonly history?: readonly unknown[];
+  readonly groups?: ReadonlyMap<string, string>;
+  readonly environments?: readonly EnvironmentFields[];
+}
+
+function environmentsOf(manifest: Record<string, unknown>): readonly EnvironmentFields[] {
+  const listed = manifest["environments"];
+  if (!Array.isArray(listed)) throw new Error("The package manifest lists no environments.");
+  const found = new Map<string, EnvironmentFields>();
+  for (const raw of listed) {
+    const { name, baseUrl, sites } = (raw ?? {}) as Partial<Record<keyof EnvironmentFields, unknown>>;
+    if (typeof name !== "string" || typeof baseUrl !== "string" || !Array.isArray(sites) || !sites.every((site) => typeof site === "string")) {
+      throw new Error("The package manifest has a malformed environment.");
+    }
+    const fields = readEnvironmentFields({ name, baseUrl, sites });
+    const key = environmentKey(fields.name);
+    if (found.has(key)) throw new Error(`The package lists the environment ${fields.name} twice.`);
+    found.set(key, fields);
+  }
+  return [...found.values()];
+}
+
+export const historyOf = (manifest: Record<string, unknown>): { history?: readonly unknown[] } =>
+  Array.isArray(manifest["history"]) ? { history: manifest["history"] } : {};
+
+export function groupsOf(manifest: Record<string, unknown>): { groups?: ReadonlyMap<string, string> } {
+  const listed = manifest["groups"];
+  if (!Array.isArray(listed)) return {};
+  return {
+    groups: new Map(listed.map((raw) => {
+      const entry = raw as { revisionId?: unknown; group?: unknown };
+      if (typeof entry.revisionId !== "string" || typeof entry.group !== "string" || entry.group.trim() === "") {
+        throw new Error("The package manifest has a malformed group.");
+      }
+      return [entry.revisionId, entry.group] as const;
+    })),
+  };
+}
+
+export function carriedSources(definitions: readonly EntityDefinition[], roots: readonly GraphRoot[]): GraphSources {
+  const byRevision = new Map(definitions.map((definition) => [definition.revisionId, definition]));
+  const shared = new Set(roots.map((root) => root.revisionId));
+  const read = <Kind extends EntityDefinition["kind"]>(kind: Kind) => (revisionId: string) => {
+    const found = byRevision.get(revisionId);
+    return found?.kind === kind ? (found as Extract<EntityDefinition, { kind: Kind }>) : null;
+  };
+  return {
+    readCase: read("case"),
+    readBlock: read("block"),
+    readDataset: read("dataset"),
+    readSuite: read("suite"),
+    resolveBlock: (binding) => {
+      const carried = definitions.filter(
+        (entry): entry is BlockDefinition => entry.kind === "block" && entry.uuid === binding.uuid,
+      );
+      return carried.find((entry) => shared.has(entry.revisionId)) ?? carried.at(-1) ?? null;
+    },
+  };
+}
+
+function resolutionsOf(graph: PackageGraph) {
+  const sources = carriedSources(graph.entities.map((entity) => entity.definition), graph.roots);
+  return graph.entities.flatMap(({ definition }) => {
+    if (definition.kind !== "case") return [];
+    const found: { root: string; occurrence: string; uuid: string; revisionId: string }[] = [];
+    const walk = (source: CaseDefinition | BlockDefinition, chain: readonly string[]): void => {
+      for (const step of stepsIn(source)) {
+        if (step.kind !== "block" || step.blockRef === undefined || chain.length >= MAX_BLOCK_DEPTH) continue;
+        const block = followsLatest(step.blockRef)
+          ? sources.resolveBlock!(step.blockRef)
+          : sources.readBlock(step.blockRef.revisionId);
+        if (block === null) continue;
+        const occurrence = [...chain, step.occurrenceId ?? step.id];
+        found.push({ root: definition.revisionId, occurrence: occurrence.join("/"), uuid: block.uuid, revisionId: block.revisionId });
+        walk(block, occurrence);
+      }
+    };
+    walk(definition, []);
+    return found;
+  });
 }
 
 function inventoryOf(path: string, payload: Buffer, entity?: EntityDefinition) {
@@ -126,7 +235,7 @@ function inventoryOf(path: string, payload: Buffer, entity?: EntityDefinition) {
 export async function writeGraphPackage(
   graph: PackageGraph,
   assets: AssetSource,
-  echoes: readonly string[] = [],
+  { echoes = [], history = [], groups = new Map<string, string>(), environments = [] }: PackageExtras = {},
 ): Promise<Buffer> {
   if (graph.problems.length > 0) {
     throw new Error(`This export is missing dependencies: ${graph.problems.join("; ")}`);
@@ -179,6 +288,12 @@ export async function writeGraphPackage(
         assets: graph.assets.map((asset) => ({ assetId: asset.assetId, sha256: asset.sha256 })),
       },
       files,
+      groups: [...groups]
+        .filter(([revisionId]) => graph.entities.some((entity) => entity.revisionId === revisionId))
+        .map(([revisionId, group]) => ({ revisionId, group })),
+      environments: environments.map(({ name, baseUrl, sites }) => ({ name, baseUrl, sites })),
+      resolutions: resolutionsOf(graph),
+      ...(history.length === 0 ? {} : { history }),
     }),
   );
 
@@ -314,10 +429,7 @@ export const decodePayload = (bytes: Buffer): string => decoder.decode(bytes);
  * outside the inventory may be in the archive.
  */
 export async function readGraphPackage(bytes: Buffer): Promise<GraphPackage> {
-  const { manifest, staged, paths } = await verifyGraphArchive(
-    bytes,
-    (found) => found === PACKAGE_FORMAT,
-  );
+  const { manifest, staged, paths } = await verifyGraphArchive(bytes, isGraphFormat);
 
   const entities: { kind: EntityKind; definition: EntityDefinition }[] = [];
   const assets: { assetId: string; bytes: Buffer }[] = [];
@@ -341,7 +453,39 @@ export async function readGraphPackage(bytes: Buffer): Promise<GraphPackage> {
     entities.some((entity) => entity.definition.revisionId === revisionId),
   );
 
-  return { roots: parsedRoots, entities, assets };
+  verifyComplete(parsedRoots, entities.map((entity) => entity.definition), assets);
+
+  return {
+    roots: parsedRoots,
+    entities,
+    assets,
+    environments: environmentsOf(manifest),
+    ...historyOf(manifest),
+    ...groupsOf(manifest),
+  };
+}
+
+const isGraphFormat = (found: unknown): boolean => found === PACKAGE_FORMAT;
+
+/** IMP-01: everything a carried definition needs has to be in the same archive. */
+export function verifyComplete(
+  roots: readonly GraphRoot[],
+  definitions: readonly EntityDefinition[],
+  assets: GraphPackage["assets"],
+): void {
+  const needed = collectGraph(roots, carriedSources(definitions, roots));
+  if (needed.problems.length > 0) throw new Error(`The package is incomplete: ${needed.problems.join("; ")}`);
+  for (const definition of definitions) {
+    if (definition.kind !== "case" && definition.kind !== "block") continue;
+    const unsafe = destinationProblems(definition);
+    if (unsafe.length > 0) throw new Error(unsafe.join("; "));
+  }
+  const carried = new Map(assets.map((asset) => [asset.assetId, createHash("sha256").update(asset.bytes).digest("hex")]));
+  for (const asset of needed.assets) {
+    if (carried.get(asset.assetId) !== asset.sha256) {
+      throw new Error(`The package is missing the approved image for check ${asset.stepId}, or it was altered.`);
+    }
+  }
 }
 
 /** Builds the graph for a selection and the sources it reads from. */

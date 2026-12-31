@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { WorkspaceStore } from "@atomy/backend";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startEditor, type RunningEditor } from "../support/editor.js";
+import { publishCase, saveStep, startEditor, type RunningEditor } from "../support/editor.js";
+import { editCase, expandStep, goBack, openBrowserAt, openEnvironments, openProject, runCase, saveCase, saveEnvironment, stepRows } from "../support/manager.js";
 import { PRACTICE_ACCOUNT, VITE_URL, resetPractice } from "../support/practice.js";
 
 const TARGETS = [
@@ -14,15 +15,19 @@ let editor: RunningEditor;
 let root: string;
 let store: WorkspaceStore;
 
-async function openLibrary(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Library", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+async function fillFromVault(targetPage: Page, label: string, value: string): Promise<void> {
+  const { panel } = editor;
+  await panel.pick(targetPage.getByLabel(label, { exact: true }));
+  await panel.click("Create saved value");
+  await panel.fill("Value", value);
+  await panel.click("Save and fill");
+  await expect(targetPage.getByLabel(label, { exact: true })).toHaveValue(value);
 }
 
 test.beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "atomy-walkthrough-"));
   store = new WorkspaceStore(join(root, "workspace.sqlite"));
-  editor = await startEditor({ store });
+  editor = await startEditor({ store, noEnvironment: true });
   editor.recorder.setArtifactsRoot(join(root, "previews"));
 });
 
@@ -34,88 +39,69 @@ test.afterEach(async () => {
 
 for (const target of TARGETS) {
   test.describe(`${target.name} customer evidence walkthrough (ST-9.6)`, () => {
-    test("follows the documented walkthrough from a blank case", async ({ page }) => {
+    test("follows the documented walkthrough from an empty project", async ({ page }) => {
       await resetPractice(page, target.url);
-      await page.goto(editor.url);
+      await openProject(page, editor);
+      await openEnvironments(page);
+      await page.getByRole("button", { name: "Add environment" }).click();
+      await saveEnvironment(page, { name: "LOCAL", url: target.url }, "Add environment");
+      await goBack(page);
+      await openBrowserAt(page, editor, `${target.url}/login`);
 
-      // 1. a blank case
-      await openLibrary(page);
-      await page.getByLabel("Case ID").fill("CUST-001");
-      await page.getByLabel("Title").fill("Edit a customer");
-      await page.getByRole("button", { name: "Create case" }).click();
-      await page.getByRole("button", { name: "Open CUST-001" }).click();
-
-      // 2. credentials and target
-      await page.getByLabel("Username / Email").fill(PRACTICE_ACCOUNT.email);
-      await page.getByLabel("Password", { exact: true }).fill(PRACTICE_ACCOUNT.password);
-      await page.getByRole("button", { name: "Use these credentials" }).click();
-      await page.getByLabel("Target URL").fill(`${target.url}/login`);
-      await page.getByRole("button", { name: "Open target" }).click();
-      await expect(page.getByText("Target open", { exact: true })).toBeVisible();
-
-      // 3. record the sign-in
+      const { panel } = editor;
       const targetPage = editor.controller.page!;
-      await page.getByRole("button", { name: "Record", exact: true }).click();
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      await page.getByRole("checkbox", { name: "Confirm Email" }).check();
-      await page.getByRole("checkbox", { name: "Confirm Password" }).check();
-      await page.getByRole("button", { name: "Fill selected fields" }).click();
-      await expect(targetPage.getByLabel("Email", { exact: true })).toHaveValue(
-        PRACTICE_ACCOUNT.email,
-      );
+      await panel.press("Record");
+      await fillFromVault(targetPage, "Email", PRACTICE_ACCOUNT.email);
+      await fillFromVault(targetPage, "Password", PRACTICE_ACCOUNT.password);
       await targetPage.getByRole("button", { name: "Sign in" }).click();
       await targetPage.getByRole("heading", { name: "Dashboard" }).waitFor();
+      await saveStep(editor, { instruction: "Sign in." });
 
-      // 4. reach the customer
       await targetPage.getByRole("button", { name: "Customers", exact: true }).click();
       await targetPage.getByRole("button", { name: "View Ada Fairweather" }).click();
       await targetPage.getByRole("heading", { name: "Ada Fairweather" }).waitFor();
-
-      // 5. edit ordinary fields through the confirmed path
-      await page.getByRole("button", { name: "Find form fields" }).click();
-      const ordinary = page.getByRole("table", { name: "Ordinary controls" });
-      await ordinary.getByLabel("Value for Full name").fill("Ada Reframed");
-      await ordinary.getByLabel("Value for Plan").selectOption("Starter");
-      await page.getByRole("button", { name: "Save as test data" }).click();
-      await expect(targetPage.getByLabel("Full name")).toHaveValue("Ada Reframed");
-
-      // 6. save in the target so the notice exists, then check it
+      await targetPage.getByLabel("Full name").fill("Ada Reframed");
+      await targetPage.getByLabel("Plan").focus();
+      await targetPage.keyboard.type("Starter");
+      await expect(targetPage.getByLabel("Plan")).toHaveValue("Starter");
       await targetPage.getByRole("button", { name: "Save changes" }).click();
-      await expect(targetPage.getByRole("status")).toHaveText("Customer saved.");
+      const notice = targetPage.getByRole("status");
+      await expect(notice).toHaveText("Customer saved.");
 
-      // 7. one-click evidence
-      await page.getByRole("button", { name: "Screenshot", exact: true }).click();
-      await expect(page.locator("#landmark-review")).toBeVisible();
-      await expect(page.locator("#checkpoint-preview")).toBeVisible();
+      await panel.pick(notice);
+      await panel.choose("Property", "Visibility");
+      await panel.check("Take a screenshot");
+      await panel.click("Add check");
+      await panel.waitForText("Check with screenshot added", "toast");
+      await saveStep(editor, { instruction: "Edit the customer." });
+      await panel.press("Stop");
+      await publishCase(editor, "Edit a customer", "CUST-001");
 
-      await page.getByRole("button", { name: "Finish" }).click();
-      await page.getByRole("button", { name: "Insert recorded steps" }).click();
+      await openProject(page, editor);
+      await editCase(page, "CUST-001");
+      await expandStep(page, 2);
+      await stepRows(page).filter({ hasText: "Customer saved." }).click();
+      await expect(page.getByRole("checkbox", { name: "Take a screenshot" })).toBeChecked();
+      await page.getByLabel("Screenshot caption").fill("The saved customer");
+      await saveCase(page);
 
-      await page.getByRole("button", { name: "Add check" }).click();
-      await page.getByLabel("Target element").fill("Customer saved.");
-      await expect(page.getByLabel("Property")).toHaveValue("visibility");
-
-      // 8. save and run
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByText("Unsaved changes")).toHaveCount(0);
-
-      await page.getByRole("button", { name: "Run", exact: true }).click();
-      await expect(page.locator("#run-outcome")).toContainText(/Passed|Failed|Incomplete/, {
+      await goBack(page);
+      await runCase(page, "CUST-001");
+      await expect(page.locator("#run-outcome")).toContainText("Passed", {
         timeout: 90_000,
       });
 
-      // The evidence checkpoint reports how much of its framing survived.
-      const results = page.getByRole("table", { name: "Run results" });
-      const evidence = results.getByRole("row").filter({ hasText: "Capture" });
-      await expect(evidence).toContainText(/\d+ of \d+ in frame/);
-
       const caseUuid = store.listCases(editor.workspaceId)[0]!.uuid;
       const run = store.readRun(store.listRuns(caseUuid)[0]!.runId)!;
-      const shot = run.steps.find((step) => step.instruction.startsWith("Capture"));
-      expect(shot).toBeDefined();
-      expect(shot!.observed).toMatch(/\d+ of \d+ in frame/);
+      const shot = run.steps.find((step) => step.screenshotRequested === true);
+      expect(shot?.status).toBe("passed");
+      expect(existsSync(shot!.evidencePath!)).toBe(true);
+      const saved = store.readActive(caseUuid)!.sections.flatMap((section) => section.steps);
+      expect(saved.filter((step) => step.action === "fill" || step.action === "select").map((step) => step.value).slice(2))
+        .toEqual(["Ada Reframed", "Starter"]);
       // Neither credential reached the stored evidence record.
       expect(JSON.stringify(run)).not.toContain(PRACTICE_ACCOUNT.password);
+      expect(JSON.stringify(run)).not.toContain(PRACTICE_ACCOUNT.email);
     });
   });
 }

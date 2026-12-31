@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <title>Atomy</title>
+  <defs>
+    <g id="block" stroke-width="2.6" stroke-linejoin="round">
+      <path fill="#a2f5df" stroke="#a2f5df" d="M0-23 17-13.2 0-3.4-17-13.2Z"/>
+      <path fill="#50d8bc" stroke="#50d8bc" d="M-20-8.1-3 1.7V21.3L-20 11.5Z"/>
+      <path fill="#22ac9b" stroke="#22ac9b" d="M20-8.1 3 1.7V21.3L20 11.5Z"/>
+    </g>
+  </defs>
+  <use href="#block" x="48" y="29"/>
+  <use href="#block" x="25" y="68.84"/>
+  <use href="#block" x="71" y="68.84"/>
+</svg>

@@ -132,22 +132,7 @@ function rowCase(uuid: string, dataset: { uuid: string; revisionId: string }): C
             property: "visibility",
             operator: "visible",
             target: { role: "button", name: "View {dataset: name}" },
-          },
-          {
-            id: "evidence",
-            kind: "screenshot",
-            enabled: true,
-            caption: "the filtered list",
-            checkpoint: {
-              id: "shot-1",
-              caption: "the filtered list",
-              viewport: { width: 1280, height: 720 },
-              recordedScroll: { x: 0, y: 0 },
-              landmarks: [],
-              required: [],
-              masks: [],
-              echoes: [],
-            },
+            screenshot: { area: "viewport", caption: "the filtered list" },
           },
         ],
       },
@@ -252,20 +237,20 @@ for (const target of TARGETS) {
     }
 
     // --- DATA-04: evidence paths stay distinct ------------------------------
-    const adaShot = ada.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
-    const brunoShot = bruno.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
+    const adaShot = ada.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
+    const brunoShot = bruno.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
     expect(adaShot).toBeTruthy();
     expect(brunoShot).toBeTruthy();
     expect(adaShot).not.toBe(brunoShot);
     // Folder names are slugs, so they are safe on every filesystem.
-    expect(adaShot).toContain(join("suite-001", "cust-001", "ada"));
-    expect(brunoShot).toContain(join("suite-001", "cust-001", "bruno"));
+    expect(adaShot).toContain(join("suite-001", "cust-001", ada.record.runId, "ada"));
+    expect(brunoShot).toContain(join("suite-001", "cust-001", bruno.record.runId, "bruno"));
     expect(existsSync(adaShot!)).toBe(true);
     expect(existsSync(brunoShot!)).toBe(true);
 
     // Every member wrote under its own case folder and nowhere else.
     expect(readdirSync(join(artifacts, "suite-001")).sort()).toEqual(["cust-001"]);
-    expect(readdirSync(join(artifacts, "suite-001", "cust-001")).sort()).toEqual(["ada", "bruno"]);
+    expect(readdirSync(join(artifacts, "suite-001", "cust-001")).sort()).toEqual([ada.record.runId, bruno.record.runId].sort());
   });
 }
 
@@ -410,12 +395,12 @@ test(`${TARGETS[0].name} runs disjoint rows in parallel without crossing them (S
   }
 
   // No artifact overwrite: two files, one per row, both present.
-  const adaShot = ada.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
-  const brunoShot = bruno.record.steps.find((step) => step.stepId === "evidence")?.evidencePath;
+  const adaShot = ada.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
+  const brunoShot = bruno.record.steps.find((step) => step.stepId === "listed")?.evidencePath;
   expect(adaShot).not.toBe(brunoShot);
   expect(existsSync(adaShot!)).toBe(true);
   expect(existsSync(brunoShot!)).toBe(true);
-  expect(readdirSync(join(artifacts, "suite-005", "cust-001")).sort()).toEqual(["ada", "bruno"]);
+  expect(readdirSync(join(artifacts, "suite-005", "cust-001")).sort()).toEqual([ada.record.runId, bruno.record.runId].sort());
 });
 
 test("cancelling a suite keeps what finished and starts nothing new (RUN-03)", async () => {
@@ -515,4 +500,33 @@ test("a suite refuses an entry with no pinned revision and a repeated entry", ()
   ).toEqual([]);
 
   expect(validateSuite({ ...base, entries: [] }).map((error) => error.field)).toContain("entries");
+});
+
+test("a following suite freezes the saved case revision at launch (ST-13.1, MVP-29)", async () => {
+  const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
+  const first = store.saveSnapshot(uuid, sectionedCase(uuid));
+  const suiteUuid = store.createSuite(workspace, "FOLLOW", "Following");
+  store.saveSuite(suiteUuid, {
+    schemaVersion: 2, kind: "suite", uuid: suiteUuid, id: "FOLLOW", name: "Following", revisionId: randomUUID(),
+    entries: [{ caseUuid: uuid, revisionId: first.revisionId, follow: true }],
+  });
+  const suite = store.readActiveSuite(suiteUuid)!;
+  const frozen = planSuite(suite, store.suiteSources(workspace), { baseUrl: VITE_URL });
+  const original = store.readActive(uuid)!;
+  const changed: CaseDefinition = {
+    ...original,
+    sections: original.sections.map((section) => ({
+      ...section,
+      steps: section.steps.map((step) => step.id === "dashboard"
+        ? { ...step, target: { role: "heading", name: "Missing heading" } }
+        : step),
+    })),
+  };
+  const next = store.saveSnapshot(uuid, changed, { expectedActiveRevisionId: first.revisionId });
+  const later = planSuite(suite, store.suiteSources(workspace), { baseUrl: VITE_URL });
+  expect(frozen.members[0]?.plan.revisionId).toBe(first.revisionId);
+  expect(later.members[0]?.plan.revisionId).toBe(next.revisionId);
+  const options = { credentials: { username: PRACTICE_ACCOUNT.email, password: PRACTICE_ACCOUNT.password }, headless: true, artifactsRoot: join(root, "runs"), timeoutMs: 1000 };
+  expect((await runSuite(frozen, options))[0]?.record.outcome).toBe("passed");
+  expect((await runSuite(later, options))[0]?.record.outcome).toBe("failed");
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { actualResultFor, actualResultForRows, caseFolder, relativeCasePath } from "@atomy/backend";
+import { actualResultFor, actualResultForRows } from "@atomy/backend";
 import type { StoredRun, StoredRunStep } from "@atomy/backend";
+import { useEnvironment } from "../support/environments.js";
 
 function step(over: Partial<StoredRunStep>): StoredRunStep {
   return {
@@ -63,10 +64,11 @@ describe("Actual Result text (REPORT-03, ST-11.1)", () => {
           step({ stepId: "later", status: "unexecuted", reason: "did not run" }),
         ],
       }),
+      new Map([["case/section/step", "2.1"]]),
     );
     expect(text).toContain("Failed");
     expect(text).toContain("expected 3 matches, observed 2");
-    expect(text).toContain("at step count");
+    expect(text).toContain("at step 2.1");
     expect(text).toContain("1 later step did not run");
   });
 
@@ -97,24 +99,6 @@ describe("Actual Result text (REPORT-03, ST-11.1)", () => {
     expect(text).not.toContain("Passed");
   });
 
-  it("carries a framing warning into the observation", () => {
-    const text = actualResultFor(
-      run({
-        outcome: "passed",
-        steps: [
-          step({ stepId: "heading", expected: "visible", observed: "visible" }),
-          step({
-            stepId: "shot",
-            observed: "1 of 4 in frame",
-            reason: "Framing changed: 1 of 4 landmarks remain (missing Two, Three, Four)",
-          }),
-        ],
-      }),
-    );
-    expect(text).toContain("Framing changed: 1 of 4");
-    expect(text).toContain("missing Two, Three, Four");
-  });
-
   it("never copies Expected as proof when nothing was observed", () => {
     const text = actualResultFor(
       run({
@@ -133,35 +117,6 @@ describe("Actual Result text (REPORT-03, ST-11.1)", () => {
   });
 });
 
-describe("safe case folders (REPORT-02)", () => {
-  it("derives a folder from sheet and TCID", () => {
-    expect(caseFolder("Login", "LOGIN-001", new Set())).toBe("login/login-001");
-  });
-
-  it("makes unsafe characters safe", () => {
-    expect(caseFolder("E2E / Smoke", "../../etc/passwd", new Set())).toBe("e2e-smoke/etc-passwd");
-    expect(caseFolder("Tab:1", "ID*?", new Set())).toBe("tab-1/id");
-  });
-
-  it("disambiguates similar identifiers that would collide", () => {
-    const taken = new Set<string>();
-    const first = caseFolder("Login", "LOGIN 001", taken);
-    taken.add(first);
-    const second = caseFolder("Login", "login-001", taken);
-    taken.add(second);
-    const third = caseFolder("Login", "LOGIN_001", taken);
-
-    expect(first).toBe("login/login-001");
-    expect(second).toBe("login/login-001-2");
-    expect(third).toBe("login/login-001-3");
-    expect(new Set([first, second, third]).size).toBe(3);
-  });
-
-  it("builds a relative path a reader can follow", () => {
-    expect(relativeCasePath("login/login-001")).toBe("login/login-001/Results.md");
-  });
-});
-
 describe("a report describes the run that happened (ST-11.1)", () => {
   it("is unchanged by a later edit to the case", async () => {
     const { WorkspaceStore } = await import("@atomy/backend");
@@ -173,6 +128,7 @@ describe("a report describes the run that happened (ST-11.1)", () => {
     const store = new WorkspaceStore(join(root, "workspace.sqlite"));
     try {
       const workspace = store.createWorkspace("Practice").id;
+      const environment = useEnvironment(store, workspace);
       const uuid = store.createCase(workspace, "LOGIN-001", "Successful login");
       const definition = {
         schemaVersion: 1,
@@ -207,6 +163,7 @@ describe("a report describes the run that happened (ST-11.1)", () => {
         tcid: "LOGIN-001",
         caseName: "Successful login",
         revisionId: saved.revisionId,
+        environmentId: environment,
         environmentLabel: "Practice",
         baseUrl: "http://127.0.0.1:5174",
         startedAt: "2026-12-17T10:00:00.000Z",
@@ -302,7 +259,7 @@ describe("a case that ran over several dataset rows (REPORT-03, ST-17.1)", () =>
 
   it("a blocked row also prevents the aggregate pass", () => {
     const blocked = actualResultForRows([row("ada", "passed"), row("bruno", "blocked")]);
-    expect(blocked).toContain("Failed — 2 rows");
+    expect(blocked).toContain("Blocked — 2 rows");
     expect(blocked).toContain("1 blocked");
   });
 

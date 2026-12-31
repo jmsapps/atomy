@@ -7,6 +7,7 @@ import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AssetVault,
+  compareIncoming,
   graphFor,
   payloadPath,
   readGraphPackage,
@@ -18,13 +19,15 @@ import {
   WorkspaceStore,
   type AssetSource,
 } from "@atomy/backend";
-import type {
-  BlockDefinition,
-  CaseDefinition,
-  DatasetDefinition,
-  GraphRoot,
-  SuiteDefinition,
+import {
+  PACKAGE_FORMAT,
+  type BlockDefinition,
+  type CaseDefinition,
+  type DatasetDefinition,
+  type GraphRoot,
+  type SuiteDefinition,
 } from "@atomy/core";
+import { compareCaseFields } from "../../packages/backend/src/graph-import.js";
 
 let root: string;
 let store: WorkspaceStore;
@@ -128,24 +131,13 @@ function caseUsing(
           },
           {
             id: "evidence",
-            kind: "screenshot",
+            kind: "assert",
             enabled: true,
-            caption: "the filtered list",
-            checkpoint: {
-              id: "shot-1",
+            target: { role: "table", name: "Customers" },
+            operator: "visible",
+            screenshot: {
+              area: "viewport",
               caption: "the filtered list",
-              purpose: "visual",
-              framing: "automatic",
-              scope: "viewport",
-              profile: "desktop",
-              viewport: { width: 1280, height: 720 },
-              landmarks: [],
-              required: [],
-              masks: [],
-              onFailure: "warn",
-              mustAlreadyBeInFrame: false,
-              timeoutMs: 5000,
-              recordedScroll: { x: 0, y: 0 },
               ...(withBaseline
                 ? { baseline: { assetId: "shot-1", sha256: IMAGE_SHA, approved: true } }
                 : {}),
@@ -240,7 +232,7 @@ describe("walking a dependency graph (PKG-02, ST-15.1)", () => {
     ]);
     // Dependencies come before the things that need them.
     expect(graph.entities.at(-1)?.kind).toBe("case");
-    expect(graph.assets).toEqual([{ assetId: "shot-1", sha256: IMAGE_SHA, checkpointId: "shot-1" }]);
+    expect(graph.assets).toEqual([{ assetId: "shot-1", sha256: IMAGE_SHA, stepId: "evidence" }]);
     expect(graph.credentials).toEqual(["qa.username"]);
   });
 
@@ -257,6 +249,16 @@ describe("walking a dependency graph (PKG-02, ST-15.1)", () => {
       "case",
       "suite",
     ]);
+  });
+
+  it("refuses to export a following suite until its active dependencies can be packaged", () => {
+    const seeded = seed();
+    const original = store.readSuiteRevision(seeded.suiteRevision)!;
+    const graph = graphFor([{ kind: "suite", revisionId: seeded.suiteRevision }], {
+      ...store.graphSources(),
+      readSuite: () => ({ ...original, entries: original.entries.map((entry) => ({ ...entry, follow: true })) }),
+    });
+    expect(graph.problems).toEqual([expect.stringContaining("export of following suites is not available")]);
   });
 
   it("writes every revision once, however many roots reach it", () => {
@@ -298,11 +300,11 @@ describe("walking a dependency graph (PKG-02, ST-15.1)", () => {
       sections: current.sections.map((section) => ({
         ...section,
         steps: section.steps.map((step) =>
-          step.kind === "screenshot"
+          step.screenshot !== undefined
             ? {
                 ...step,
-                checkpoint: {
-                  ...step.checkpoint!,
+                screenshot: {
+                  ...step.screenshot,
                   baseline: { assetId: "shot-1", sha256: IMAGE_SHA, approved: false },
                 },
               }
@@ -395,7 +397,7 @@ describe("the package itself (PKG-03, AT-11)", () => {
       requirements: { credentials: string[]; assets: { assetId: string; sha256: string }[] };
     };
 
-    expect(manifest.formatVersion).toBe(2);
+    expect(manifest.formatVersion).toBe(PACKAGE_FORMAT);
     expect(manifest.files).toHaveLength(5);
     expect(manifest.files.every((file) => file.sha256.length === 64 && file.bytes > 0)).toBe(true);
     expect(manifest.requirements.credentials).toEqual(["qa.username"]);
@@ -425,7 +427,7 @@ describe("the package itself (PKG-03, AT-11)", () => {
   it("refuses to export content that carries a session value (PKG-04)", async () => {
     const seeded = seed();
     const graph = graphFor([{ kind: "case", revisionId: seeded.caseRevision }], store.graphSources());
-    await expect(writeGraphPackage(graph, assets, ["Ada Fairweather"])).rejects.toThrow(
+    await expect(writeGraphPackage(graph, assets, { echoes: ["Ada Fairweather"] })).rejects.toThrow(
       /Review and remove private content/,
     );
   });
@@ -471,6 +473,43 @@ describe("the package itself (PKG-03, AT-11)", () => {
     await expect(
       readGraphPackage(await archive.generateAsync({ type: "nodebuffer" })),
     ).rejects.toThrow(/manifest does not declare/);
+  });
+
+  it("rejects symbolic links, duplicate names and oversized contents before expanding them", async () => {
+    const linked = new JSZip();
+    linked.file("manifest.json", "/tmp/file", { unixPermissions: 0o120777 });
+    await expect(readGraphPackage(await linked.generateAsync({ type: "nodebuffer", platform: "UNIX" }))).rejects.toThrow(/regular files/);
+
+    const doubled = new JSZip();
+    doubled.file("case.yaml", "first");
+    doubled.file("fake.yaml", "second");
+    const bytes = await doubled.generateAsync({ type: "nodebuffer" });
+    const first = bytes.indexOf("fake.yaml");
+    bytes.write("case.yaml", first);
+    bytes.write("case.yaml", bytes.indexOf("fake.yaml", first + 9));
+    await expect(readGraphPackage(bytes)).rejects.toThrow(/duplicate/);
+
+    const oversized = new JSZip();
+    oversized.file("manifest.json", "{}");
+    const declaring = await oversized.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+    const directoryEntry = declaring.indexOf(Buffer.from("PK\x01\x02", "latin1"));
+    const uncompressedSizeOffset = 24;
+    declaring.writeUInt32LE(50_000_001, directoryEntry + uncompressedSizeOffset);
+    await expect(readGraphPackage(declaring)).rejects.toThrow(/size limit/);
+  });
+
+  it.each([
+    ["no list", undefined, /lists no environments/],
+    ["a malformed entry", [{ name: "SIT" }], /malformed environment/],
+    ["credentials in an address", [{ name: "SIT", baseUrl: "https://qa:secret@sit.example.test", sites: [] }], /./],
+    ["an unsafe scheme", [{ name: "SIT", baseUrl: "file:///etc", sites: [] }], /./],
+    ["one name twice", [{ name: "SIT", baseUrl: "https://a.example.test", sites: [] }, { name: "sit", baseUrl: "https://b.example.test", sites: [] }], /twice/],
+  ])("rejects environments with %s", async (_label, environments, reason) => {
+    const graph = graphFor([{ kind: "case", revisionId: seed().caseRevision }], store.graphSources());
+    const archive = await JSZip.loadAsync(await writeGraphPackage(graph, assets));
+    const manifest = JSON.parse(await archive.file("manifest.json")!.async("string"));
+    archive.file("manifest.json", JSON.stringify({ ...manifest, environments }));
+    await expect(readGraphPackage(await archive.generateAsync({ type: "nodebuffer" }))).rejects.toThrow(reason);
   });
 
   it("rejects an unsafe path outright", async () => {
@@ -784,7 +823,7 @@ describe("recovering an interrupted import (STORE-03, AT-14)", () => {
       ...current,
       sections: current.sections.map((section) => ({
         ...section,
-        steps: section.steps.filter((step) => step.kind !== "screenshot"),
+        steps: section.steps.filter((step) => step.screenshot === undefined),
       })),
     });
 
@@ -803,4 +842,237 @@ describe("recovering an interrupted import (STORE-03, AT-14)", () => {
     expect(vault.sweep(referencedAssets(recipient, recipientWorkspace))).toEqual(["orphan"]);
     expect(vault.has("orphan")).toBe(false);
   });
+});
+
+describe("classifying incoming revisions (ST-15.2, TEAM-01)", () => {
+  let bob: WorkspaceStore;
+  let bobProject: string;
+
+  beforeEach(() => {
+    bob = new WorkspaceStore(join(root, "bob.sqlite"));
+    bobProject = bob.createWorkspace("Bob").id;
+  });
+  afterEach(() => bob.close());
+
+  function caseText(uuid: string, name: string, id = "LOGIN-001"): CaseDefinition {
+    return {
+      schemaVersion: 2,
+      kind: "case",
+      uuid,
+      id,
+      name,
+      revisionId: randomUUID(),
+      sections: [{ id: "main", name: "Main", steps: [{ id: "open", kind: "action", enabled: true, action: "goto", value: "/login" }] }],
+    };
+  }
+
+  function seed(id = "LOGIN-001"): { uuid: string; first: CaseDefinition } {
+    const uuid = store.createCase(workspace, id, "First");
+    const saved = store.saveSnapshot(uuid, caseText(uuid, "First", id));
+    return { uuid, first: store.readRevision(saved.revisionId)! };
+  }
+
+  function edit(target: WorkspaceStore, uuid: string, name: string): CaseDefinition {
+    const current = target.readActive(uuid)!;
+    const saved = target.saveSnapshot(uuid, { ...current, name });
+    return target.readRevision(saved.revisionId)!;
+  }
+
+  function share(snapshot: CaseDefinition): void {
+    bob.recordHistory({ snapshots: [snapshot], history: store.exportHistory([snapshot.revisionId]) });
+    bob.importEntityRevision(bobProject, "case", snapshot, false);
+  }
+
+  function compare(
+    target: WorkspaceStore,
+    project: string,
+    source: WorkspaceStore,
+    snapshot: CaseDefinition,
+    supplied: readonly CaseDefinition[] = [],
+  ) {
+    const result = compareIncoming(target, project, {
+      snapshots: [snapshot],
+      history: source.exportHistory([snapshot.revisionId]),
+      supplied,
+    });
+    if (!result.ok) throw new Error(result.problems.join("; "));
+    return result.items[0]!;
+  }
+
+  it("follows ancestry, not local numbering, through a shared revision and back", () => {
+    const { uuid } = seed();
+    edit(store, uuid, "Second");
+    const third = edit(store, uuid, "Third");
+
+    expect(compare(bob, bobProject, store, third)).toMatchObject({ outcome: "new", choices: ["add"] });
+    share(third);
+    expect(bob.history(uuid).map((row) => row.number)).toEqual([1]);
+    expect(compare(store, workspace, bob, third).outcome).toBe("unchanged");
+
+    edit(bob, uuid, "Bob once");
+    const twice = edit(bob, uuid, "Bob twice");
+    expect(compare(store, workspace, bob, twice)).toMatchObject({
+      outcome: "update",
+      choices: ["use-incoming", "keep-mine"],
+      localRevisionId: third.revisionId,
+    });
+    expect(compare(bob, bobProject, store, third).outcome).toBe("older");
+    expect(store.history(uuid)).toHaveLength(3);
+  });
+
+  it("asks for a choice when both sides changed, and compares content before that", () => {
+    const { uuid, first } = seed();
+    share(first);
+    const mine = edit(store, uuid, "Mine");
+    const theirs = edit(bob, uuid, "Theirs");
+
+    expect(compare(store, workspace, bob, theirs)).toMatchObject({
+      outcome: "both-edited",
+      choices: ["keep-mine", "use-incoming", "combine", "copy"],
+      sharedRevisions: [{ revisionId: first.revisionId, available: true }],
+    });
+    const same = edit(bob, uuid, mine.name);
+    expect(compare(store, workspace, bob, same)).toMatchObject({ outcome: "unchanged", choices: ["skip"] });
+  });
+
+  it("disables combining until the shared snapshot is supplied", () => {
+    const { uuid, first } = seed();
+    const omitted = edit(store, uuid, "Shared but not sent");
+    const latest = edit(store, uuid, "Sent");
+    share(latest);
+    edit(bob, uuid, "Theirs");
+    const fork = new WorkspaceStore(join(root, "fork.sqlite"));
+    const forkProject = fork.createWorkspace("Fork").id;
+    fork.recordHistory({ snapshots: [omitted], history: store.exportHistory([omitted.revisionId]) });
+    fork.importEntityRevision(forkProject, "case", omitted, false);
+    fork.recordHistory({ snapshots: [first] });
+    const forked = edit(fork, uuid, "Forked");
+
+    const without = compare(bob, bobProject, fork, forked);
+    expect(without.sharedRevisions).toEqual([{ revisionId: omitted.revisionId, available: false }]);
+    expect(without.choices).not.toContain("combine");
+    expect(without.reason).toContain(omitted.revisionId);
+    const impostor = { ...omitted, uuid: randomUUID() };
+    expect(compare(bob, bobProject, fork, forked, [impostor]).choices).not.toContain("combine");
+    expect(compare(bob, bobProject, fork, forked, [omitted]).choices).toContain("combine");
+    fork.close();
+  });
+
+  it("does not combine when there are two latest shared revisions", () => {
+    const uuid = store.createCase(workspace, "LOGIN-001", "First");
+    const [base, left, right, mine, theirs] = [1, 2, 3, 4, 5].map(() => randomUUID());
+    const record = (revisionId: string, parentRevisionIds: string[]) => ({ entityId: uuid, revisionId, parentRevisionIds });
+    const history = [record(base!, []), record(left!, [base!]), record(right!, [base!]), record(mine!, [left!, right!])];
+    const active = { ...caseText(uuid, "Mine"), revisionId: mine! };
+    store.recordHistory({ snapshots: [active], history });
+    store.importEntityRevision(workspace, "case", active, false);
+
+    const result = compareIncoming(store, workspace, {
+      snapshots: [{ ...caseText(uuid, "Theirs"), revisionId: theirs! }],
+      history: [...history.slice(0, 3), record(theirs!, [right!, left!])],
+    });
+
+    expect(result.ok && result.items[0]).toMatchObject({
+      outcome: "both-edited",
+      choices: ["keep-mine", "use-incoming", "copy"],
+      sharedRevisions: [{ revisionId: left! < right! ? left : right }, { revisionId: left! < right! ? right : left }],
+    });
+  });
+
+  it("requires review when history cannot establish a relationship", () => {
+    const { uuid } = seed();
+    const result = compareIncoming(store, workspace, { snapshots: [caseText(uuid, "Legacy")] });
+    expect(result.ok && result.items[0]).toMatchObject({
+      outcome: "history-unavailable",
+      choices: ["keep-mine", "use-incoming", "copy"],
+    });
+  });
+
+  it("never attaches history by business ID, and reports archived and duplicate matches", () => {
+    const { uuid, first } = seed();
+    const stranger = caseText(randomUUID(), "Stranger");
+    const renamed = { ...caseText(uuid, "Renamed id", "LOGIN-009") };
+    const outcome = (snapshots: CaseDefinition[]) => {
+      const result = compareIncoming(store, workspace, { snapshots });
+      return result.ok ? result.items.map((item) => [item.outcome, item.choices]) : result.problems;
+    };
+
+    expect(outcome([stranger])).toEqual([["identity-conflict", ["keep-mine", "copy"]]]);
+    expect(outcome([renamed])).toEqual([["identity-conflict", ["keep-mine", "copy"]]]);
+    const twins = [caseText(randomUUID(), "One", "NEW-1"), caseText(randomUUID(), "Two", "NEW-1")];
+    expect(outcome(twins)).toEqual([
+      ["identity-conflict", ["keep-mine", "copy"]],
+      ["identity-conflict", ["keep-mine", "copy"]],
+    ]);
+
+    store.setArchived(uuid, true);
+    expect(outcome([first])).toEqual([["archived-match", ["unarchive", "keep-mine"]]]);
+    expect(outcome([stranger])).toEqual([["identity-conflict", ["keep-mine", "copy", "unarchive"]]]);
+  });
+
+  it("separates a follower resolving elsewhere from an edit to the case, and still classifies a stored dependency", () => {
+    const blockUuid = store.createBlock(workspace, "BLK-CREDENTIALS", "Enter credentials");
+    const saveBlock = (name: string) => {
+      const saved = store.saveBlock(blockUuid, { ...innerBlock(blockUuid), name, revisionId: randomUUID() });
+      return store.readBlockRevision(saved.revisionId)!;
+    };
+    const shipped = saveBlock("Shipped");
+    const uuid = store.createCase(workspace, "LOGIN-001", "Uses block");
+    const definition: CaseDefinition = {
+      ...caseText(uuid, "Uses block"),
+      sections: [{ id: "main", name: "Main", steps: [{
+        id: "use", kind: "block", enabled: true, occurrenceId: "use",
+        blockRef: { uuid: blockUuid, revisionId: shipped.revisionId, follow: "latest" },
+        bindings: { username: "{credential: qa.username}" },
+      }] }],
+    };
+    const saved = store.readRevision(store.saveSnapshot(uuid, definition).revisionId)!;
+    const current = saveBlock("Current");
+
+    const result = compareIncoming(store, workspace, { snapshots: [shipped, saved], history: store.exportHistory([shipped.revisionId, saved.revisionId]) });
+    if (!result.ok) throw new Error(result.problems.join("; "));
+    const [block, owner] = result.items;
+
+    expect(block).toMatchObject({ outcome: "older", localRevisionId: current.revisionId });
+    expect(owner).toMatchObject({ outcome: "unchanged" });
+    expect(owner!.dependencyChanges).toEqual([
+      { slot: "use", uuid: blockUuid, change: "resolution", follow: "latest", localRevisionId: current.revisionId, incomingRevisionId: shipped.revisionId },
+    ]);
+
+    const pinned = {
+      ...saved,
+      revisionId: randomUUID(),
+      sections: [{ ...saved.sections[0]!, steps: [{ ...saved.sections[0]!.steps[0]!, blockRef: { uuid: blockUuid, revisionId: shipped.revisionId } }] }],
+    };
+    const changed = compareIncoming(store, workspace, { snapshots: [pinned] });
+    expect(changed.ok && changed.items[0]!.dependencyChanges[0]).toMatchObject({ change: "definition", follow: "pinned" });
+  });
+});
+
+it("compares changed values without counting section moves or revision IDs as field edits", () => {
+  const local = {
+    schemaVersion: 1,
+    kind: "case",
+    uuid: randomUUID(),
+    revisionId: randomUUID(),
+    id: "LOGIN-001",
+    name: "Login",
+    sections: [
+      { id: "login", name: "Login", steps: [] },
+      { id: "verification", name: "Verification", steps: [{
+        id: "check", kind: "assert", enabled: true, property: "text", operator: "equals", expected: "Dashboard",
+      }] },
+    ],
+  } as const;
+  const incoming = {
+    ...local,
+    revisionId: randomUUID(),
+    sections: [
+      { ...local.sections[1], steps: [{ ...local.sections[1].steps[0], expected: "Home" }] },
+      local.sections[0],
+    ],
+  };
+  expect(compareCaseFields(local, incoming)).toEqual([
+    { field: "Section[verification].Step[check].expected", before: '"Dashboard"', after: '"Home"' },
+  ]);
 });

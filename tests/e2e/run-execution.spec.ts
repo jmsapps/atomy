@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { freezePlan, preflight } from "@atomy/core";
+import { freezePlan, preflight, type Step } from "@atomy/core";
 import { runCase } from "@atomy/backend";
 import { PRACTICE_ACCOUNT, ALT_VITE_URL, VITE_URL } from "../support/practice.js";
 import { appendStep, loginCase, withSteps } from "../support/cases.js";
@@ -94,7 +94,7 @@ for (const target of TARGETS) {
             value: "{credential: qa.username}",
           },
         ]),
-        { baseUrl: target.url },
+        { baseUrl: target.url, approvedOrigins: [target.other] },
       );
 
       const record = await runCase(plan, { credentials: CREDENTIALS, headless: true });
@@ -108,13 +108,13 @@ for (const target of TARGETS) {
 
     test("blocks an unsupported step before any browser work", async () => {
       const plan = freezePlan(
-        appendStep(loginCase(), "submit", { id: "shot", kind: "screenshot", enabled: true }),
+        appendStep(loginCase(), "submit", { id: "video", kind: "video" as Step["kind"], enabled: true }),
         { baseUrl: target.url },
       );
 
       const record = await runCase(plan, { credentials: CREDENTIALS, headless: true });
       expect(record.outcome).toBe("blocked");
-      expect(record.reason).toContain("screenshot");
+      expect(record.reason).toContain("video");
     });
   });
 }

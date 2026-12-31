@@ -1,6 +1,8 @@
+import { credentialReferenceId } from "@atomy/core";
 import type { NewStep, StepTarget } from "@atomy/core";
-import { chromium, type Locator, type Page } from "playwright";
-import type { CredentialPair } from "./step-execution.js";
+import { type Locator, type Page } from "playwright";
+import { BrowserService } from "./browser-service.js";
+import { credentialValues, type CredentialPair, type CredentialValues } from "./step-execution.js";
 
 export interface ReplayStepResult {
   readonly index: number;
@@ -18,11 +20,12 @@ export interface ReplayResult {
 export interface ReplayOptions {
   readonly startUrl: string;
   readonly credentials?: CredentialPair;
+  readonly credentialValues?: CredentialValues;
   readonly headless?: boolean;
+  readonly browsers?: BrowserService;
   readonly timeoutMs?: number;
 }
 
-const CREDENTIAL_PATTERN = /^\{credential:\s*(qa\.username|qa\.password)\}$/;
 
 /** RUN-01: no downloaded scripts, no arbitrary JavaScript, no shell expressions. */
 const ALLOWED = new Set(["goto", "fill", "click", "select", "check", "uncheck", "press"]);
@@ -56,12 +59,13 @@ function locatorFor(page: Page, target: StepTarget | undefined): Locator {
   throw new Error("the step's target cannot be resolved");
 }
 
-function resolveValue(value: string | undefined, credentials: CredentialPair | undefined): string {
+function resolveValue(value: string | undefined, values: CredentialValues | undefined): string {
   if (value === undefined) return "";
-  const match = CREDENTIAL_PATTERN.exec(value);
-  if (match === null) return value;
-  if (credentials === undefined) throw new Error(`${value} is required but no credentials are set`);
-  return match[1] === "qa.username" ? credentials.username : credentials.password;
+  const id = credentialReferenceId(value);
+  if (id === null) return value;
+  const resolved = values?.get(id);
+  if (resolved === undefined) throw new Error(`${value} is required but is not bound in this project`);
+  return resolved;
 }
 
 /**
@@ -72,14 +76,18 @@ export async function replay(
   steps: readonly NewStep[],
   options: ReplayOptions,
 ): Promise<ReplayResult> {
-  const browser = await chromium.launch({ headless: options.headless ?? true });
+  const browsers =
+    options.browsers ??
+    new BrowserService({ settings: { authoring: options.headless === false ? "headed" : "headless" } });
+  const { browser, plan } = await browsers.launch("setup");
+  const values = options.credentialValues ?? credentialValues(options.credentials);
   const timeout = options.timeoutMs ?? 10_000;
   const results: ReplayStepResult[] = [];
   let finalUrl: string | null = null;
 
   try {
     // A fresh context: no addInitScript, no binding, nothing of Atomy's inside it.
-    const context = await browser.newContext();
+    const context = await browser.newContext({ viewport: plan.viewport });
     const page = await context.newPage();
     await page.goto(options.startUrl, { timeout, waitUntil: "domcontentloaded" });
 
@@ -93,7 +101,7 @@ export async function replay(
       try {
         switch (action) {
           case "goto": {
-            const value = resolveValue(step.value, options.credentials);
+            const value = resolveValue(step.value, values);
             await page.goto(new URL(value, options.startUrl).toString(), {
               timeout,
               waitUntil: "domcontentloaded",
@@ -101,7 +109,7 @@ export async function replay(
             break;
           }
           case "fill":
-            await locatorFor(page, step.target).fill(resolveValue(step.value, options.credentials), {
+            await locatorFor(page, step.target).fill(resolveValue(step.value, values), {
               timeout,
             });
             break;
@@ -109,7 +117,7 @@ export async function replay(
             await locatorFor(page, step.target).click({ timeout });
             break;
           case "select":
-            await locatorFor(page, step.target).selectOption(resolveValue(step.value, options.credentials), {
+            await locatorFor(page, step.target).selectOption(resolveValue(step.value, values), {
               timeout,
             });
             break;

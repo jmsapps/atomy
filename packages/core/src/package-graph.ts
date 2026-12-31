@@ -1,4 +1,5 @@
-import { MAX_BLOCK_DEPTH, type BlockBinding, type BlockDefinition } from "./blocks.js";
+import { canonicalCredentialId } from "./credentials.js";
+import { followsLatest, MAX_BLOCK_DEPTH, type BlockBinding, type BlockDefinition } from "./blocks.js";
 import type { CaseDefinition } from "./definition.js";
 import type { DatasetDefinition } from "./datasets.js";
 import type { SuiteDefinition } from "./suites.js";
@@ -20,12 +21,12 @@ export interface GraphEntity {
   readonly definition: EntityDefinition;
 }
 
-/** SHOT: an approved image a visual checkpoint compares against. */
+/** SHOT: an approved image a check's screenshot compares against. */
 export interface GraphAsset {
   readonly assetId: string;
   readonly sha256: string;
-  /** The checkpoint that asked for it, for a readable diagnostic. */
-  readonly checkpointId: string;
+  /** The check that asked for it, for a readable diagnostic. */
+  readonly stepId: string;
 }
 
 export interface GraphRoot {
@@ -38,6 +39,8 @@ export interface GraphSources {
   readonly readBlock: (revisionId: string) => BlockDefinition | null;
   readonly readDataset: (revisionId: string) => DatasetDefinition | null;
   readonly readSuite: (revisionId: string) => SuiteDefinition | null;
+  /** PROJ-05: a following reference exports whatever it resolves to now. */
+  readonly resolveBlock?: (binding: BlockBinding) => BlockDefinition | null;
 }
 
 export interface PackageGraph {
@@ -64,7 +67,7 @@ function credentialsIn(definition: EntityDefinition): readonly string[] {
   const scan = (value: string | undefined): void => {
     for (const match of (value ?? "").matchAll(CREDENTIAL_REFERENCE)) {
       const alias = match[1]?.trim();
-      if (alias !== undefined && alias !== "") found.push(alias);
+      if (alias !== undefined && alias !== "") found.push(canonicalCredentialId(alias));
     }
   };
 
@@ -107,18 +110,18 @@ export function collectGraph(
 
   const takeAssets = (definition: EntityDefinition, where: string): void => {
     for (const step of stepsOf(definition)) {
-      const baseline = step.checkpoint?.baseline;
+      const baseline = step.screenshot?.baseline;
       if (baseline === undefined) continue;
       if (seenAssets.has(baseline.assetId)) continue;
       seenAssets.add(baseline.assetId);
       if (!baseline.approved) {
-        problems.push(`${where} checkpoint ${step.checkpoint!.id} has a baseline that is not approved`);
+        problems.push(`${where} check ${step.id} has a baseline that is not approved`);
         continue;
       }
       assets.push({
         assetId: baseline.assetId,
         sha256: baseline.sha256,
-        checkpointId: step.checkpoint!.id,
+        stepId: step.id,
       });
     }
   };
@@ -128,15 +131,18 @@ export function collectGraph(
       problems.push(`${where} nests deeper than ${MAX_BLOCK_DEPTH} blocks`);
       return;
     }
-    if (seen.has(binding.revisionId)) return;
-    const block = sources.readBlock(binding.revisionId);
+    const block =
+      followsLatest(binding) && sources.resolveBlock !== undefined
+        ? sources.resolveBlock(binding)
+        : sources.readBlock(binding.revisionId);
     if (block === null) {
       problems.push(
         `${where} pins block ${binding.id ?? binding.uuid} revision ${binding.revisionId}, which is not available to export`,
       );
       return;
     }
-    seen.add(binding.revisionId);
+    if (seen.has(block.revisionId)) return;
+    seen.add(block.revisionId);
 
     // Depth first: a nested pin is written before the block that needs it.
     for (const step of block.steps) {
@@ -191,6 +197,10 @@ export function collectGraph(
       }
       seen.add(root.revisionId);
       for (const entry of suite.entries) {
+        if (entry.follow === true) {
+          problems.push(`suite ${suite.id} follows ${entry.id ?? entry.caseUuid}; export of following suites is not available yet`);
+          continue;
+        }
         walkCase(entry.revisionId, `suite ${suite.id} entry ${entry.id ?? entry.caseUuid}`);
       }
       emit("suite", suite);

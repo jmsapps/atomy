@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Atomy</title>
+  <style>
+    svg { fill: #006e60 }
+    @media (prefers-color-scheme: dark) { svg { fill: #50d8bc } }
+  </style>
+  <defs>
+    <path id="block" d="M0-7.8 6-4.4 0-1-6-4.4ZM-7-2.7-1 .7V7.5L-7 4.1ZM7-2.7 1 .7V7.5L7 4.1Z"/>
+  </defs>
+  <use href="#block" x="16" y="8.5"/>
+  <use href="#block" x="8" y="22.5"/>
+  <use href="#block" x="24" y="22.5"/>
+</svg>

@@ -18,6 +18,7 @@
     "test:e2e": "playwright test",
     "build": "npm run build --workspaces --if-present",
     "fixtures:vite": "npm run dev --workspace @atomy/fixture-vite-react",
+    "fixtures:vite:sit": "npm run dev --workspace @atomy/fixture-vite-react -- --port 5175",
     "build:gui": "npm run build --workspace @atomy/gui",
     "build:app": "npm run build:gui && npm run typecheck && node scripts/package-app.mjs",
     "check:kit": "node scripts/check-practice-kit.mjs",

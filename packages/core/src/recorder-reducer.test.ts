@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { reduceEvents } from "./recorder-reducer.js";
+import { isOverrideStale } from "./case-draft.js";
+import { reduceEvents, reviseOperations } from "./recorder-reducer.js";
 import type { RecorderEvent } from "./recorder.js";
 
 let sequence = 0;
@@ -119,5 +120,70 @@ describe("REC-01 reduction", () => {
     );
     expect(steps.map((entry) => entry.step.action)).toEqual(["goto", "fill", "fill", "click"]);
     expect(JSON.stringify(steps)).not.toContain("practice-password");
+  });
+});
+
+describe("coalescing an edit and the click that began it (REC-02, ST-7.1)", () => {
+  const base = { sessionId: "s", documentId: "d", frameUrl: "http://app.test/login" };
+  const field = { tag: "input", inputType: "text", label: "Email", matchCount: 1 };
+
+  it("reads a click into a field and its commit as one fill", () => {
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: field },
+      { ...base, sequence: 2, type: "input-commit", target: field, value: "qa@example.test" },
+    ]);
+
+    expect(reduced).toHaveLength(1);
+    expect(reduced[0]?.step).toMatchObject({ action: "fill", value: "qa@example.test" });
+    // The edit carries the operation; the click that only focused it does not.
+    expect(reduced[0]?.sequences).toEqual([2]);
+  });
+
+  it("keeps a click that acts on something, not just focuses it", () => {
+    const button = { tag: "button", role: "button", name: "Sign in", matchCount: 1 };
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: button },
+      { ...base, sequence: 2, type: "input-commit", target: field, value: "qa@example.test" },
+    ]);
+
+    expect(reduced.map((entry) => entry.step.action)).toEqual(["click", "fill"]);
+  });
+
+  it("coalesces a click and every commit the same edit produced", () => {
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: field },
+      { ...base, sequence: 2, type: "input-commit", target: field, value: "half" },
+      { ...base, sequence: 3, type: "input-commit", target: field, value: "qa@example.test" },
+    ]);
+
+    expect(reduced).toHaveLength(1);
+    expect(reduced[0]?.step).toMatchObject({ action: "fill", value: "qa@example.test" });
+  });
+
+  it("keeps a toggle's click and change as the one state action it already was", () => {
+    const checkbox = { tag: "input", inputType: "checkbox", label: "Remember me", matchCount: 1 };
+    const reduced = reduceEvents([
+      { ...base, sequence: 1, type: "click", target: checkbox },
+      { ...base, sequence: 2, type: "change", target: checkbox, checked: true },
+    ]);
+
+    expect(reduced).toHaveLength(1);
+    expect(reduced[0]?.step).toMatchObject({ action: "check" });
+  });
+});
+
+describe("addresses recorded in the selected environment (ST-28.4)", () => {
+  const opened = [{ sequences: [4], step: { kind: "action" as const, action: "goto" as const, value: "http://localhost:5174/login" } }];
+  const reworded = new Map([[4, { description: "Open the sign-in page." }]]);
+
+  it("keeps the wording current when the address becomes a path", () => {
+    const [entry] = reviseOperations(opened, reworded, "http://localhost:5174");
+    expect(entry?.step).toMatchObject({ value: "/login", description: "Open the sign-in page." });
+    expect(isOverrideStale({ id: "s1", enabled: true, ...entry!.step })).toBe(false);
+  });
+
+  it("leaves an address on another site alone", () => {
+    const [entry] = reviseOperations(opened, new Map(), "https://sit.example.test");
+    expect(entry?.step.value).toBe("http://localhost:5174/login");
   });
 });

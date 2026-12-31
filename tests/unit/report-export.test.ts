@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
-import { exportRunFolder, type ExportSelection, type StoredRun } from "@atomy/backend";
+import { writeRunWorkbook, type RunSource, type StoredRun, type StoredRunStep } from "@atomy/backend";
 import type { CaseDefinition } from "@atomy/core";
+import { readRunWorkbook } from "../support/run-workbook.js";
 
 let root: string;
 
@@ -60,10 +61,11 @@ function run(id: string, over: Partial<StoredRun> = {}): StoredRun {
     outcome: "passed",
     reason: null,
     stale: false,
+    datasetRowId: null,
     steps: [
-      { occurrence: "a", stepId: "open", instruction: "Open /login.", status: "passed", durationMs: 10 },
+      { occurrence: `uuid-${id}/only/open`, stepId: "open", instruction: "Open /login.", status: "passed", durationMs: 10 },
       {
-        occurrence: "b",
+        occurrence: `uuid-${id}/only/heading`,
         stepId: "heading",
         instruction: "Check the heading.",
         status: "passed",
@@ -76,187 +78,97 @@ function run(id: string, over: Partial<StoredRun> = {}): StoredRun {
   };
 }
 
-function anImage(name: string): string {
-  const directory = join(root, "artifacts");
-  mkdirSync(directory, { recursive: true });
-  const path = join(directory, name);
-  // A tiny valid PNG header is enough: the exporter copies bytes, it does not decode.
-  writeFileSync(path, Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
+const source = (runs: readonly StoredRun[], over: Partial<CaseDefinition> = {}): RunSource => ({
+  definition: definition("LOGIN-001", over),
+  groupName: "Login",
+  revisionNumber: 2,
+  runs,
+  resolveBlock: () => null,
+  dataset: null,
+});
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function picture(bytes = PNG): string {
+  const path = join(root, "shot-1.png");
+  writeFileSync(path, bytes);
   return path;
 }
 
-describe("exporting a run folder (REPORT-02, ST-11.4)", () => {
-  it("includes every selected case, even one that never ran", async () => {
-    const selections: ExportSelection[] = [
-      {
-        definition: definition("LOGIN-001"),
-        source: { sheet: "Login", sheetIndex: 1, row: 2, values: ["LOGIN-001", "DRS-2", "L", "", "", "s", "e"] },
-        run: run("LOGIN-001"),
-        revisionNumber: 2,
-      },
-      {
-        definition: definition("0007"),
-        source: { sheet: "E2E", sheetIndex: 0, row: 2, values: ["0007", "DRS-1", "E", "", "", "s", "e"] },
-        run: null,
-        revisionNumber: 1,
-      },
-    ];
+function shot(over: Partial<StoredRunStep>): StoredRunStep {
+  return {
+    occurrence: "uuid-LOGIN-001/only/heading",
+    stepId: "heading",
+    instruction: "Check that the dashboard is visible.",
+    screenshotRequested: true,
+    status: "passed",
+    observed: "visible",
+    durationMs: 30,
+    ...over,
+  };
+}
 
-    const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
+const exported = async (value: RunSource, secrets: readonly string[] = []) =>
+  readRunWorkbook(await writeRunWorkbook(value, secrets));
 
-    expect(result.cases.map((entry) => entry.folder)).toEqual(["login/login-001", "e2e/0007"]);
-    for (const entry of result.cases) {
-      expect(existsSync(join(result.folder, entry.folder, "Instructions.md"))).toBe(true);
-      expect(existsSync(join(result.folder, entry.folder, "Results.md"))).toBe(true);
-    }
-    expect(existsSync(result.workbook)).toBe(true);
+describe("one downloaded run (REPORT-02, ST-27.2)", () => {
+  it("carries its pictures inside the workbook, so nothing else is needed to read it", async () => {
+    const path = picture();
+    const file = await writeRunWorkbook(source([run("LOGIN-001", { steps: [shot({ evidencePath: path }), shot({ evidencePath: path })] })]));
+    rmSync(path);
+    const workbook = await readRunWorkbook(file);
 
-    // The case that never ran says so, rather than being omitted.
-    const notRun = readFileSync(join(result.folder, "e2e/0007/Results.md"), "utf8");
-    expect(notRun).toContain("Not executed");
+    expect(workbook.pictures).toBe(2);
+    expect(workbook.steps.map(([number]) => number)).toEqual(["2", "2"]);
+    expect(workbook.everything).toContain("xl/media/");
+    expect(workbook.everything).not.toContain(root);
+    expect(workbook.everything).not.toMatch(/TargetMode="External"|<hyperlink/);
   });
 
-  it("copies images beside their case and links them relatively", async () => {
-    const image = anImage("shot-1.png");
-    const selections: ExportSelection[] = [
-      {
-        definition: definition("LOGIN-001"),
-        source: null,
-        run: run("LOGIN-001", {
-          steps: [
-            ...run("LOGIN-001").steps,
-            {
-              occurrence: "c",
-              stepId: "shot",
-              instruction: "Capture the dashboard.",
-              status: "passed",
-              observed: "4 of 4 in frame",
-              evidencePath: image,
-              durationMs: 30,
-            },
-          ],
-        }),
-        revisionNumber: 1,
-      },
-    ];
-
-    const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
-    const folder = join(result.folder, result.cases[0]!.folder);
-
-    expect(result.cases[0]?.images).toBe(1);
-    expect(existsSync(join(folder, "Screenshots/01-shot-1.png"))).toBe(true);
-
-    const results = readFileSync(join(folder, "Results.md"), "utf8");
-    expect(results).toContain("[image](Screenshots/01-shot-1.png)");
-    // Relative only: the folder survives being moved.
-    const links = [...results.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]!);
-    expect(links.every((link) => !/^[a-z]+:\/\//.test(link) && !link.startsWith("/"))).toBe(true);
+  it.each([
+    { state: "was never taken", step: { status: "failed" as const, errorCategory: "capture" as const, reason: "a saved value shown on this page could not be hidden from the picture." }, note: "a saved value shown on this page could not be hidden from the picture." },
+    { state: "has expired", step: { evidencePath: "/nowhere/shot.png" }, note: "The screenshot has expired or was removed." },
+  ])("explains a picture that $state", async ({ step, note }) => {
+    const workbook = await exported(source([run("LOGIN-001", { steps: [shot(step)] })]));
+    expect(workbook.pictures).toBe(0);
+    expect(workbook.steps[0]![8]).toBe(note);
   });
 
-  it("explains a missing image rather than leaving a dead link", async () => {
-    const selections: ExportSelection[] = [
-      {
-        definition: definition("LOGIN-001"),
-        source: null,
-        run: run("LOGIN-001", {
-          outcome: "failed",
-          reason: "the capture was suppressed",
-          steps: [
-            {
-              occurrence: "c",
-              stepId: "shot",
-              instruction: "Capture the dashboard.",
-              status: "failed",
-              reason: "Capture suppressed: a mask could not be applied",
-              errorCategory: "capture",
-              durationMs: 10,
-            },
-          ],
-        }),
-        revisionNumber: 1,
-      },
-    ];
-
-    const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
-    const results = readFileSync(join(result.folder, result.cases[0]!.folder, "Results.md"), "utf8");
-
-    expect(results).toContain("no image: Capture suppressed");
-    expect(results).toContain("## Missing evidence");
-    expect(results).not.toContain("Screenshots/");
+  it("explains a picture that cannot be read", async () => {
+    const workbook = await exported(source([run("LOGIN-001", { steps: [shot({ evidencePath: picture(Buffer.from("not a picture")) })] })]));
+    expect(workbook.steps[0]![8]).toBe("The screenshot could not be read.");
   });
 
-  it("writes the workbook with the relative case path in Actual Result", async () => {
-    const selections: ExportSelection[] = [
-      {
-        definition: definition("LOGIN-001"),
-        source: { sheet: "Login", sheetIndex: 1, row: 2, values: ["LOGIN-001", "DRS-2", "L", "", "", "s", "e"] },
-        run: run("LOGIN-001"),
-        revisionNumber: 2,
-      },
-    ];
+  it("says where, when and which version ran", async () => {
+    const { details } = await exported(source([run("LOGIN-001")]));
+    const fact = (label: string) => details.find(([name]) => name === label)?.[1];
+    expect([fact("Case ID"), fact("Group"), fact("Case version"), fact("Environment"), fact("Site"), fact("Duration"), fact("Result")])
+      .toEqual(["LOGIN-001", "Login", "v2", "Practice", "http://127.0.0.1:5174", "500 ms", "Passed"]);
+  });
 
-    const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
+  it("refuses to write a saved value", async () => {
+    await expect(exported(source([run("LOGIN-001")], { description: "Sign in as practice-password" }), ["practice-password"]))
+      .rejects.toThrow(/its text contains a saved value/);
+  });
+
+  it("replaces credential references, local paths and internal ids with plain words", async () => {
+    const reason = `The picture at ${join(homedir(), "private", "shot.png")} of run-LOGIN-001 needs {credential: qa.username}`;
+    const { summary, everything } = await exported(source([run("LOGIN-001", { outcome: "blocked", reason, steps: [] })]));
+    expect(summary[7]).toBe("Blocked — The picture at a local file of this run needs a saved value");
+    for (const hidden of [homedir(), "qa.username", "run-LOGIN-001", "rev-LOGIN-001"]) expect(everything).not.toContain(hidden);
+  });
+
+  it("keeps text too long for one cell in full", async () => {
+    const long = `${"word ".repeat(8_000)}end`;
+    const file = await writeRunWorkbook(source([run("LOGIN-001")], { description: long }));
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.readFile(result.workbook);
-
-    const cell = workbook.getWorksheet("Login")!.getRow(2).getCell(8).text;
-    expect(cell).toContain("Passed");
-    expect(cell).toContain("login/login-001/Results.md");
-  });
-
-  it("gives similar identifiers their own folders", async () => {
-    const selections: ExportSelection[] = [
-      { definition: definition("LOGIN 001"), source: null, run: null, revisionNumber: 1 },
-      { definition: definition("login-001"), source: null, run: null, revisionNumber: 1 },
-    ];
-    const result = await exportRunFolder(selections, { destination: root, runId: "r1" });
-
-    expect(new Set(result.cases.map((entry) => entry.folder)).size).toBe(2);
-    expect(result.cases[1]?.folder).toBe("cases/login-001-2");
-  });
-
-  it("aborts rather than writing a folder containing a session value", async () => {
-    const selections: ExportSelection[] = [
-      {
-        definition: definition("LOGIN-001", { description: "Sign in as practice-password" }),
-        source: null,
-        run: run("LOGIN-001"),
-        revisionNumber: 1,
-      },
-    ];
-
-    await expect(
-      exportRunFolder(selections, {
-        destination: root,
-        runId: "r1",
-        secrets: ["practice-password"],
-      }),
-    ).rejects.toThrow(/contains a session value/);
-  });
-
-  it("confirms the redaction check ran when secrets were supplied", async () => {
-    const selections: ExportSelection[] = [
-      { definition: definition("LOGIN-001"), source: null, run: run("LOGIN-001"), revisionNumber: 1 },
-    ];
-    const result = await exportRunFolder(selections, {
-      destination: root,
-      runId: "r1",
-      secrets: ["practice-password", "qa@example.test"],
-    });
-    expect(result.redactionChecked).toBe(true);
-  });
-
-  it("reports progress for every case", async () => {
-    const seen: string[] = [];
-    const selections: ExportSelection[] = [
-      { definition: definition("A"), source: null, run: null, revisionNumber: 1 },
-      { definition: definition("B"), source: null, run: null, revisionNumber: 1 },
-    ];
-    await exportRunFolder(selections, {
-      destination: root,
-      runId: "r1",
-      onProgress: (done, total, tcid) => seen.push(`${done}/${total} ${tcid}`),
-    });
-    expect(seen).toEqual(["1/2 A", "2/2 B"]);
+    await workbook.xlsx.load(file as unknown as ArrayBuffer);
+    const sheet = workbook.getWorksheet("Continued text")!;
+    const text = Array.from({ length: sheet.rowCount - 1 }, (_, index) => sheet.getRow(index + 2).getCell(2).text).join("");
+    expect(text).toBe(long);
+    expect(workbook.getWorksheet("Summary")!.getRow(2).getCell(4).text).toContain("Continued in the “Continued text” sheet.");
   });
 });
